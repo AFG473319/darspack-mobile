@@ -68,7 +68,16 @@ jobs:
           distribution: 'temurin'
           java-version: '17'
 
-      - uses: android-actions/setup-android@v3
+      # GitHub's ubuntu runners already ship the Android SDK; install the
+      # exact platforms/build-tools Expo SDK 58 targets with sdkmanager
+      # directly. (android-actions/setup-android@v3 currently fails here
+      # trying to install the long-removed legacy `tools` package.)
+      - name: Install Android SDK packages
+        run: |
+          SDKMANAGER="$(command -v sdkmanager || find "${ANDROID_HOME:-/usr/local/lib/android/sdk}/cmdline-tools" -name sdkmanager -type f | head -n 1)"
+          echo "Using $SDKMANAGER"
+          yes | "$SDKMANAGER" --licenses > /dev/null || true
+          "$SDKMANAGER" "platform-tools" "platforms;android-36" "platforms;android-37" "build-tools;36.0.0" "build-tools;37.0.0"
 
       - name: Install dependencies
         run: npm install --no-audit --no-fund
@@ -115,9 +124,6 @@ jobs:
           gradle.write_text(text, encoding="utf-8")
           print("patched android/app/build.gradle: ABI splits + debug signing for release")
           PYEOF
-
-      - name: Accept Android SDK licenses
-        run: yes | sdkmanager --licenses > /dev/null || true
 
       - name: Build release APKs (arm64-v8a, armeabi-v7a, universal)
         working-directory: android
