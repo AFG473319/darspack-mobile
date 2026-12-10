@@ -14,7 +14,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      # No lockfile is committed yet, so npm caching is intentionally not
+      # No lockfile is committed yet, so npm caching is not
       # enabled here: setup-node's npm cache requires a lockfile to key on
       # and would fail before install. Enable `cache: npm` once
       # package-lock.json is committed.
@@ -42,3 +42,91 @@ jobs:
         env:
           CI: 'true'
         run: npx expo export --platform android --output-dir dist-export
+
+  # Installable test APKs: arm64-v8a and armeabi-v7a splits plus a
+  # universal APK. The native android/ project is generated here in CI
+  # (continuous native generation) and never committed.
+  #
+  # These artifacts are signed with the debug key: they install and run
+  # on a phone for testing, but they are NOT store/release builds. Real
+  # release signing (keystore secrets, Play/App Store upload) is a later
+  # step — see README.
+  android-apk:
+    needs: check
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - uses: android-actions/setup-android@v3
+
+      - name: Install dependencies
+        run: npm install --no-audit --no-fund
+
+      - name: Generate the native Android project (CI only)
+        env:
+          CI: 'true'
+        run: npx expo prebuild --platform android --no-install
+
+      # Enable ABI splits + universal APK, and debug-sign the release
+      # build so the artifacts are installable test builds. The script
+      # asserts both patches landed exactly once — if a future Expo
+      # template changes its Gradle layout, this fails loudly here
+      # instead of silently producing one unsigned universal APK.
+      - name: Configure ABI splits and test signing
+        run: |
+          python3 - <<'PYEOF'
+          import pathlib, re, sys
+
+          gradle = pathlib.Path("android/app/build.gradle")
+          text = gradle.read_text(encoding="utf-8")
+
+          splits = (
+              "    splits {\n"
+              "        abi {\n"
+              "            enable true\n"
+              "            reset()\n"
+              '            include "armeabi-v7a", "arm64-v8a"\n'
+              "            universalApk true\n"
+              "        }\n"
+              "    }\n"
+          )
+          text, n_splits = re.subn(
+              r"(?m)^[ \t]*android \{[ \t]*\n",
+              lambda m: m.group(0) + splits,
+              text, count=1)
+          n_sign = text.count("signingConfig signingConfigs.release")
+          if n_splits != 1 or n_sign != 1:
+              print(f"patch failed: splits={n_splits} release-signing={n_sign}", file=sys.stderr)
+              sys.exit(1)
+          text = text.replace(
+              "signingConfig signingConfigs.release",
+              "signingConfig signingConfigs.debug")
+          gradle.write_text(text, encoding="utf-8")
+          print("patched android/app/build.gradle: ABI splits + debug signing for release")
+          PYEOF
+
+      - name: Accept Android SDK licenses
+        run: yes | sdkmanager --licenses > /dev/null || true
+
+      - name: Build release APKs (arm64-v8a, armeabi-v7a, universal)
+        working-directory: android
+        run: ./gradlew assembleRelease --no-daemon --stacktrace
+
+      - name: Upload APK artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: darspack-mobile-android-${{ github.sha }}
+          path: android/app/build/outputs/apk/release/*.apk
+          if-no-files-found: error
+          retention-days: 30

@@ -28,6 +28,8 @@ npx expo-doctor     # non-blocking report
 npx expo export --platform android --output-dir dist-export  # Android bundle smoke check
 ```
 
+On every push to `main`, CI additionally builds installable Android test APKs (signed with the debug key — for testing on a phone, not store releases) and uploads them as workflow artifacts for 30 days: `arm64-v8a` and `armeabi-v7a` splits, plus a universal APK. The native `android/` project is generated in CI with `expo prebuild` and is not committed. Real release signing with a guarded keystore is planned for store builds later.
+
 To run the app interactively, use the usual Expo scripts once dependencies are installed:
 
 ```sh
