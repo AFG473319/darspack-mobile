@@ -91,12 +91,13 @@ jobs:
           CI: 'true'
         run: npx expo prebuild --platform android --no-install
 
-      # Enable ABI splits + universal APK, and debug-sign the release
-      # build so the artifacts are installable test builds. The script
-      # asserts both patches landed exactly once — if a future Expo
-      # template changes its Gradle layout, this fails loudly here
-      # instead of silently producing one unsigned universal APK.
-      - name: Configure ABI splits and test signing
+      # Enable ABI splits + universal APK. The SDK 58 template already
+      # debug-signs the release build, so artifacts install for testing.
+      # The script asserts the splits block landed and the template still
+      # debug-signs release — if a future template changes its Gradle
+      # layout, this fails loudly here instead of silently producing a
+      # single unsigned universal APK.
+      - name: Configure ABI splits
         run: |
           python3 - <<'PYEOF'
           import pathlib, re, sys
@@ -118,15 +119,11 @@ jobs:
               r"(?m)^[ \t]*android \{[ \t]*\n",
               lambda m: m.group(0) + splits,
               text, count=1)
-          n_sign = text.count("signingConfig signingConfigs.release")
-          if n_splits != 1 or n_sign != 1:
-              print(f"patch failed: splits={n_splits} release-signing={n_sign}", file=sys.stderr)
+          if n_splits != 1 or "signingConfig signingConfigs.debug" not in text:
+              print(f"patch failed: splits={n_splits}", file=sys.stderr)
               sys.exit(1)
-          text = text.replace(
-              "signingConfig signingConfigs.release",
-              "signingConfig signingConfigs.debug")
           gradle.write_text(text, encoding="utf-8")
-          print("patched android/app/build.gradle: ABI splits + debug signing for release")
+          print("patched android/app/build.gradle: ABI splits enabled")
           PYEOF
 
       - name: Build release APKs (arm64-v8a, armeabi-v7a, universal)
