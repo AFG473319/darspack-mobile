@@ -1,0 +1,17 @@
+# Private local agent instructions — never commit (enforced also via .git/info/exclude)
+AGENTS.md
+
+# Dependencies & Expo / build output
+node_modules/
+.expo/
+dist/
+dist-export/
+
+# Logs & OS files
+*.log
+.DS_Store
+
+# Local environment files
+.env
+.env.*
+!.env.example

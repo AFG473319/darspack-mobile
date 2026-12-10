@@ -1,0 +1,44 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      # No lockfile is committed yet, so npm caching is intentionally not
+      # enabled here: setup-node's npm cache requires a lockfile to key on
+      # and would fail before install. Enable `cache: npm` once
+      # package-lock.json is committed.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install dependencies
+        run: npm install --no-audit --no-fund
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Test
+        run: npm test
+
+      # Non-blocking: expo-doctor flags SDK/version mismatches we may want
+      # to review, but it must not fail the build on its own. Remove
+      # continue-on-error once the pinned versions are doctor-clean.
+      - name: Expo doctor (non-blocking)
+        continue-on-error: true
+        run: npx expo-doctor
+
+      - name: Android bundle export (smoke check)
+        env:
+          CI: 'true'
+        run: npx expo export --platform android --output-dir dist-export

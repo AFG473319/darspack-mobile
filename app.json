@@ -1,0 +1,34 @@
+{
+  "expo": {
+    "name": "درسپک",
+    "slug": "darspack-mobile",
+    "version": "0.1.0",
+    "scheme": "darspack",
+    "orientation": "portrait",
+    "icon": "./assets/icon.png",
+    "userInterfaceStyle": "dark",
+    "plugins": [
+      [
+        "expo-splash-screen",
+        {
+          "image": "./assets/icon.png",
+          "resizeMode": "contain",
+          "backgroundColor": "#000000"
+        }
+      ]
+    ],
+    "ios": {
+      "supportsTablet": false,
+      "bundleIdentifier": "ir.darspack.mobile",
+      "buildNumber": "1"
+    },
+    "android": {
+      "package": "ir.darspack.mobile",
+      "versionCode": 1,
+      "adaptiveIcon": {
+        "foregroundImage": "./assets/icon.png",
+        "backgroundColor": "#000000"
+      }
+    }
+  }
+}
