@@ -77,7 +77,11 @@ jobs:
           SDKMANAGER="$(command -v sdkmanager || find "${ANDROID_HOME:-/usr/local/lib/android/sdk}/cmdline-tools" -name sdkmanager -type f | head -n 1)"
           echo "Using $SDKMANAGER"
           yes | "$SDKMANAGER" --licenses > /dev/null || true
-          "$SDKMANAGER" "platform-tools" "platforms;android-36" "platforms;android-37" "build-tools;36.0.0" "build-tools;37.0.0"
+          "$SDKMANAGER" "platform-tools" "platforms;android-36" "build-tools;36.0.0"
+          # API 37 packages may still be preview-channel only; try without
+          # failing the job — Gradle auto-downloads missing SDK packages
+          # during the build when licenses are accepted.
+          "$SDKMANAGER" --channel=3 "platforms;android-37" "build-tools;37.0.0" || true
 
       - name: Install dependencies
         run: npm install --no-audit --no-fund
