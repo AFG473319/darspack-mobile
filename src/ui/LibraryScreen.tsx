@@ -447,7 +447,7 @@ export function LibraryScreen({
               <ActivityIndicator color={theme.accent} />
               <Text style={styles.emptyText}>در حال دریافت فایل‌ها…</Text>
             </View>
-          ) : error ? null : (
+          ) : error ? undefined : (
             <View style={styles.emptyBox}>
               <Text style={styles.emptyText}>فایلی پیدا نشد</Text>
               {hasActiveFilter ? (
@@ -465,7 +465,7 @@ export function LibraryScreen({
         ListFooterComponent={
           files.length > 0 ? (
             <Text style={styles.footer}>{footerText}</Text>
-          ) : null
+          ) : undefined
         }
       />
     </View>

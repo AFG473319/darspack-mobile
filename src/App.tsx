@@ -90,7 +90,7 @@ export default function App(): JSX.Element {
   return (
     <SafeAreaProvider>
       <SafeAreaView style={styles.root}>
-        <StatusBar style="light" backgroundColor={theme.background} />
+        <StatusBar style="light" />
         {!configLoaded ? (
           <View style={styles.loading}>
             <ActivityIndicator color={theme.accent} />
