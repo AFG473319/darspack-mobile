@@ -1,0 +1,140 @@
+/**
+ * One library file as an RTL list row: name, subject/kind/position/size
+ * meta line, and an unavailable state.
+ */
+import type { JSX } from 'react';
+import { Pressable, StyleSheet, Text, View } from 'react-native';
+import type { LibraryFile } from '../core/types';
+import { formatBytes } from '../core/format';
+import { persianDigits } from '../core/normalize';
+import { kindColor, theme } from './theme';
+
+export interface FileRowProps {
+  file: LibraryFile;
+  onPress: (file: LibraryFile) => void;
+}
+
+function positionText(file: LibraryFile): string {
+  const parts: string[] = [];
+  if (file.chapter != null) {
+    parts.push(`فصل ${persianDigits(String(file.chapter))}`);
+  }
+  if (file.lesson != null) {
+    parts.push(`درس ${persianDigits(String(file.lesson))}`);
+  }
+  return parts.join(' / ');
+}
+
+export function FileRow({ file, onPress }: FileRowProps): JSX.Element {
+  const metaParts: string[] = [file.subject ?? 'بدون درس'];
+  const position = positionText(file);
+  if (position) metaParts.push(position);
+  metaParts.push(formatBytes(file.size));
+
+  const badgeColor = file.kind ? kindColor(file.kind) : null;
+
+  return (
+    <Pressable
+      accessibilityRole="button"
+      onPress={() => onPress(file)}
+      style={({ pressed }) => [
+        styles.row,
+        pressed ? styles.rowPressed : null,
+        file.available ? null : styles.rowUnavailable,
+      ]}
+    >
+      <View style={styles.main}>
+        <Text
+          numberOfLines={2}
+          style={[styles.name, file.available ? null : styles.nameUnavailable]}
+        >
+          {file.name}
+        </Text>
+        <View style={styles.metaRow}>
+          <Text style={styles.meta}>{metaParts.join(' · ')}</Text>
+          {file.available ? null : (
+            <Text style={styles.missing}>در دسترس نیست</Text>
+          )}
+        </View>
+      </View>
+      {file.kind && badgeColor ? (
+        <View
+          style={[
+            styles.badge,
+            { borderColor: `${badgeColor}66`, backgroundColor: `${badgeColor}26` },
+          ]}
+        >
+          <Text style={[styles.badgeText, { color: badgeColor }]}>{file.kind}</Text>
+        </View>
+      ) : null}
+    </Pressable>
+  );
+}
+
+const styles = StyleSheet.create({
+  row: {
+    flexDirection: 'row-reverse',
+    alignItems: 'flex-start',
+    backgroundColor: theme.surface,
+    borderColor: theme.border,
+    borderWidth: 1,
+    borderRadius: theme.radius.md,
+    paddingHorizontal: theme.spacing.md,
+    paddingVertical: theme.spacing.md,
+    marginBottom: theme.spacing.sm + 2,
+  },
+  rowPressed: {
+    backgroundColor: theme.surface2,
+  },
+  rowUnavailable: {
+    opacity: 0.75,
+  },
+  main: {
+    flex: 1,
+    minWidth: 0,
+  },
+  name: {
+    color: theme.text,
+    fontFamily: theme.font.semiBold,
+    fontSize: 15,
+    lineHeight: 23,
+    textAlign: 'right',
+  },
+  nameUnavailable: {
+    color: theme.muted,
+  },
+  metaRow: {
+    flexDirection: 'row-reverse',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    marginTop: theme.spacing.xs,
+  },
+  meta: {
+    color: theme.muted,
+    fontFamily: theme.font.regular,
+    fontSize: 12.5,
+    lineHeight: 19,
+    textAlign: 'right',
+  },
+  missing: {
+    color: theme.danger,
+    fontFamily: theme.font.semiBold,
+    fontSize: 12,
+    lineHeight: 19,
+    textAlign: 'right',
+    marginStart: theme.spacing.sm,
+  },
+  badge: {
+    borderWidth: 1,
+    borderRadius: theme.radius.pill,
+    paddingHorizontal: theme.spacing.sm,
+    paddingVertical: 2,
+    marginStart: theme.spacing.sm,
+  },
+  badgeText: {
+    fontFamily: theme.font.medium,
+    fontSize: 11.5,
+    lineHeight: 17,
+    textAlign: 'right',
+  },
+});
