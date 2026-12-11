@@ -118,8 +118,8 @@ export function OnboardingScreen({ onFinish }: OnboardingScreenProps): JSX.Eleme
   const { theme } = useTheme();
   const styles = useMemo(() => createStyles(theme), [theme]);
   const [page, setPage] = useState(0);
-  // 1 = moving forward (the arrow points left in RTL, so the new page
-  // enters from the right and slides left); -1 = moving back.
+  // 1 = moving forward (RTL forward is leftward: the arrow points
+  // left and the new page enters from the left); -1 = moving back.
   const [direction, setDirection] = useState(1);
   const pageAnim = useRef(new Animated.Value(0)).current;
   const current = PAGES[page] ?? PAGES[0];
@@ -166,7 +166,7 @@ export function OnboardingScreen({ onFinish }: OnboardingScreenProps): JSX.Eleme
                 {
                   translateX: pageAnim.interpolate({
                     inputRange: [0, 1],
-                    outputRange: [direction * 56, 0],
+                    outputRange: [direction * -56, 0],
                   }),
                 },
               ],
@@ -312,7 +312,9 @@ function createStyles(theme: ThemeTokens) {
       gap: theme.spacing.md,
     },
     dots: {
-      flexDirection: 'row',
+      // RTL progress: the first page's dot sits at the right and the
+      // active dot travels leftward, matching the forward arrow.
+      flexDirection: 'row-reverse',
       justifyContent: 'center',
       alignItems: 'center',
       gap: theme.spacing.xs + 2,

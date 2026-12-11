@@ -99,7 +99,10 @@ export default function ShotsApp(): JSX.Element {
   return (
     <ThemeContext.Provider value={themeValue}>
       <StatusBar hidden />
-      <View style={{ flex: 1, backgroundColor: PALETTES[params.palette].background }}>
+      <View
+        key={`${params.scene}:${params.palette}`}
+        style={{ flex: 1, backgroundColor: PALETTES[params.palette].background }}
+      >
         {renderShotScene(params.scene)}
       </View>
     </ThemeContext.Provider>
