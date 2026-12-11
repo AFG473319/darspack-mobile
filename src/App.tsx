@@ -253,6 +253,9 @@ function AppShell(): JSX.Element {
     const detectSubjects = subjectChoices(catalogRef.current.files);
     let failed = 0;
     let firstError: string | null = null;
+    // Workers assign firstError from closures; reading it back through
+    // a call keeps the outer flow from narrowing it to its null init.
+    const readFirstError = (): string | null => firstError;
     let cursor = 0;
 
     const eraseStored = (storedName: string): void => {
@@ -376,9 +379,10 @@ function AppShell(): JSX.Element {
         failed === 1
           ? 'یک فایل خوانده نشد و افزوده نشد.'
           : `${persianDigits(String(failed))} فایل خوانده نشد و افزوده نشد.`;
+      const firstErrorMessage = readFirstError();
       Alert.alert(
         'افزودن فایل',
-        firstError ? `${summary}\n\n${firstError.slice(0, 200)}` : summary,
+        firstErrorMessage ? `${summary}\n\n${firstErrorMessage.slice(0, 200)}` : summary,
       );
     }
   };
