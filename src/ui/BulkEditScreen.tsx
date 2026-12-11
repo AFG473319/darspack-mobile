@@ -8,7 +8,7 @@
  *   leaving the screen. Only files actually touched are saved.
  */
 import { useEffect, useMemo, useRef, useState } from 'react';
-import type { JSX } from 'react';
+import type { ComponentRef, JSX } from 'react';
 import {
   Animated,
   Pressable,
@@ -18,7 +18,6 @@ import {
   TextInput,
   View,
 } from 'react-native';
-import type { NativeSyntheticEvent, TextInputFocusEventData } from 'react-native';
 import { ChevronDown } from 'lucide-react-native';
 import { formatBytes } from '../core/format';
 import { persianDigits } from '../core/normalize';
@@ -28,6 +27,7 @@ import { draftFromFile, parseChapterLesson } from '../library/classify';
 import type { BulkApplyValues, ClassifyValues } from '../library/classify';
 import { BackBar } from './BackBar';
 import { ClassifyForm } from './ClassifyForm';
+import type { MeasurableTarget } from './keyboard';
 import { useFocusedInputScroll, useKeyboardHeight } from './keyboard';
 import { useTheme } from './ThemeContext';
 import type { ThemeTokens } from './theme';
@@ -84,7 +84,7 @@ function NumberField({
   onText: (text: string) => void;
   styles: ReturnType<typeof createStyles>;
   faint: string;
-  onFieldFocus?: (target: TextInput) => void;
+  onFieldFocus?: (target: MeasurableTarget) => void;
 }): JSX.Element {
   return (
     <View style={[styles.field, styles.halfField]}>
@@ -105,8 +105,8 @@ function NumberField({
           keyboardType="number-pad"
           onFocus={
             onFieldFocus
-              ? (event: NativeSyntheticEvent<TextInputFocusEventData>) =>
-                  onFieldFocus(event.currentTarget as TextInput)
+              ? (event: { currentTarget: unknown }) =>
+                  onFieldFocus(event.currentTarget as MeasurableTarget)
               : undefined
           }
           style={styles.input}
@@ -172,11 +172,11 @@ export function BulkEditScreen({ files, subjects, onSaveSame, onSavePerFile, onB
   });
   const [touched, setTouched] = useState<ReadonlySet<number>>(new Set());
   const [expandedId, setExpandedId] = useState<number | null>(files[0]?.id ?? null);
-  const scrollRef = useRef<ScrollView>(null);
+  const scrollRef = useRef<ComponentRef<typeof ScrollView>>(null);
   const keyboardHeight = useKeyboardHeight();
   const focusScroll = useFocusedInputScroll(scrollRef, keyboardHeight);
-  const handleInputFocus = (event: NativeSyntheticEvent<TextInputFocusEventData>): void =>
-    focusScroll.onFieldFocus(event.currentTarget as TextInput);
+  const handleInputFocus = (event: { currentTarget: unknown }): void =>
+    focusScroll.onFieldFocus(event.currentTarget as MeasurableTarget);
 
   const handleSaveSame = (): void => {
     onSaveSame({

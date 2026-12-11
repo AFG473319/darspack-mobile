@@ -9,7 +9,7 @@
 import { useMemo, useState } from 'react';
 import type { JSX } from 'react';
 import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
-import type { NativeSyntheticEvent, TextInputFocusEventData } from 'react-native';
+import type { MeasurableTarget } from './keyboard';
 import { ALLOWED_KINDS } from '../core/types';
 import type { FileKind } from '../core/types';
 import { parseChapterLesson, parseTags } from '../library/classify';
@@ -24,7 +24,7 @@ export interface ClassifyFormProps {
   showName?: boolean;
   showSchoolYear?: boolean;
   /** Notified with the focused input so the host scroll view can reveal it. */
-  onFieldFocus?: (target: TextInput) => void;
+  onFieldFocus?: (target: MeasurableTarget) => void;
 }
 
 function ChoiceChip({ label, active, onPress, styles }: { label: string; active: boolean; onPress: () => void; styles: ReturnType<typeof createStyles> }): JSX.Element {
@@ -44,8 +44,8 @@ export function ClassifyForm({ values, onChange, subjects, showName, showSchoolY
   const { theme } = useTheme();
   const styles = useMemo(() => createStyles(theme), [theme]);
   const handleFocus = onFieldFocus
-    ? (event: NativeSyntheticEvent<TextInputFocusEventData>): void =>
-        onFieldFocus(event.currentTarget as TextInput)
+    ? (event: { currentTarget: unknown }): void =>
+        onFieldFocus(event.currentTarget as MeasurableTarget)
     : undefined;
   const [subjectText, setSubjectText] = useState(values.subject ?? '');
   const [tagsText, setTagsText] = useState(values.tags.join('، '));

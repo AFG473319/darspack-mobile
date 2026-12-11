@@ -8,7 +8,7 @@
  * file name pre-fill each form but are only applied on save.
  */
 import { useMemo, useRef, useState } from 'react';
-import type { JSX } from 'react';
+import type { ComponentRef, JSX } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { formatBytes } from '../core/format';
 import { persianDigits } from '../core/normalize';
@@ -78,7 +78,7 @@ export function ImportReviewScreen({ files, subjects, issues, detections, learne
   }, []);
 
   const [drafts, setDrafts] = useState<Map<number, ClassifyValues>>(initialDrafts);
-  const scrollRef = useRef<ScrollView>(null);
+  const scrollRef = useRef<ComponentRef<typeof ScrollView>>(null);
   const keyboardHeight = useKeyboardHeight();
   const focusScroll = useFocusedInputScroll(scrollRef, keyboardHeight);
 

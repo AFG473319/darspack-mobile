@@ -12,9 +12,17 @@ import {
   Keyboard,
   type NativeScrollEvent,
   type NativeSyntheticEvent,
-  type ScrollView,
-  type TextInput,
 } from 'react-native';
+
+/** Structural slice of a text input instance used for focus scrolling. */
+export interface MeasurableTarget {
+  measureInWindow(callback: (x: number, y: number, width: number, height: number) => void): void;
+}
+
+/** Structural slice of a scroll view instance used for focus scrolling. */
+export interface ScrollableView {
+  scrollTo(options: { y: number; animated?: boolean }): void;
+}
 
 export function useKeyboardHeight(): number {
   const [height, setHeight] = useState(0);
@@ -32,16 +40,16 @@ export function useKeyboardHeight(): number {
 }
 
 export interface FocusScrollHandlers {
-  onFieldFocus: (target: TextInput) => void;
+  onFieldFocus: (target: MeasurableTarget) => void;
   onScroll: (event: NativeSyntheticEvent<NativeScrollEvent>) => void;
 }
 
 export function useFocusedInputScroll(
-  scrollRef: RefObject<ScrollView | null>,
+  scrollRef: RefObject<ScrollableView | null>,
   keyboardHeight: number,
 ): FocusScrollHandlers {
   const offsetRef = useRef(0);
-  const focusedRef = useRef<TextInput | null>(null);
+  const focusedRef = useRef<MeasurableTarget | null>(null);
   const keyboardHeightRef = useRef(keyboardHeight);
 
   const scrollToFocused = (): void => {

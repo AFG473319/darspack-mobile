@@ -3,7 +3,7 @@
  * Saving goes back to the file's detail screen.
  */
 import { useMemo, useRef, useState } from 'react';
-import type { JSX } from 'react';
+import type { ComponentRef, JSX } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import type { LibraryFile } from '../core/types';
 import { draftFromFile } from '../library/classify';
@@ -25,7 +25,7 @@ export function EditScreen({ file, subjects, onSave, onBack }: EditScreenProps):
   const { theme } = useTheme();
   const styles = useMemo(() => createStyles(theme), [theme]);
   const [values, setValues] = useState<ClassifyValues>(() => draftFromFile(file));
-  const scrollRef = useRef<ScrollView>(null);
+  const scrollRef = useRef<ComponentRef<typeof ScrollView>>(null);
   const keyboardHeight = useKeyboardHeight();
   const focusScroll = useFocusedInputScroll(scrollRef, keyboardHeight);
 
