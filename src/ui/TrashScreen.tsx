@@ -17,7 +17,7 @@ export interface TrashScreenProps {
   onErase: (id: number) => void;
 }
 
-function deletedLabel(iso: string | undefined): string | null {
+function deletedLabel(iso: string | null | undefined): string | null {
   if (!iso) return null;
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) return null;
