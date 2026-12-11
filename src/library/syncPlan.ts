@@ -286,9 +286,9 @@ function mergePair(local: SyncMetaValues, remote: SyncMetaValues): PairMerge {
     const localBlank = isBlankField(field, localValue);
     const remoteBlank = isBlankField(field, remoteValue);
     if (localBlank && !remoteBlank) {
-      (toLocal as Record<string, unknown>)[field] = remoteValue;
+      (toLocal as unknown as Record<string, unknown>)[field] = remoteValue;
     } else if (remoteBlank && !localBlank) {
-      (toRemote as Record<string, unknown>)[field] = localValue;
+      (toRemote as unknown as Record<string, unknown>)[field] = localValue;
     } else if (!localBlank && !remoteBlank && !sameValue(field, localValue, remoteValue)) {
       conflicts.push({
         field,
@@ -310,11 +310,13 @@ function mergePair(local: SyncMetaValues, remote: SyncMetaValues): PairMerge {
 export function applyMetaFillLocal(file: LibraryFile, fill: MetaFill): LibraryFile {
   const next: LibraryFile = { ...file };
   let changed = false;
+  const fillValues = fill as unknown as Record<string, unknown>;
+  const writable = next as unknown as Record<string, unknown>;
   for (const field of SCALAR_FIELDS) {
-    const value = (fill as Record<string, unknown>)[field];
+    const value = fillValues[field];
     if (value === undefined) continue;
     if (!isBlankField(field, next[field])) continue;
-    (next as Record<string, unknown>)[field] = value;
+    writable[field] = value;
     changed = true;
   }
   if (fill.addTags.length > 0) {
@@ -361,9 +363,9 @@ function representative(group: LibraryFile[], usableOnly: boolean): LibraryFile 
   return best;
 }
 
-function byName(a: { name: string }, b: { name: string }): number {
-  const ka = matchKey(a.name);
-  const kb = matchKey(b.name);
+function compareNames(a: string, b: string): number {
+  const ka = matchKey(a);
+  const kb = matchKey(b);
   return ka < kb ? -1 : ka > kb ? 1 : 0;
 }
 
@@ -486,11 +488,11 @@ export function planSync(
     uploads.push({ sha256: hash, localId: rep.id, name: rep.name, size: rep.size });
   }
 
-  downloads.sort(byName);
-  uploads.sort(byName);
-  metadata.sort(byName);
-  skipped.sort(byName);
-  sameContentDifferentName.sort(byName);
+  downloads.sort((a, b) => compareNames(a.name, b.name));
+  uploads.sort((a, b) => compareNames(a.name, b.name));
+  metadata.sort((a, b) => compareNames(a.name, b.name));
+  skipped.sort((a, b) => compareNames(a.name, b.name));
+  sameContentDifferentName.sort((a, b) => compareNames(a.localName, b.localName));
 
   return {
     downloads,
