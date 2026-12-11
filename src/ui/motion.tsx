@@ -210,7 +210,10 @@ const styles = StyleSheet.create({
     // Fill the whole outer surface even when a caller's outer style
     // centres its children (which would shrink the touch area to the
     // content and leave the visual edges of the button dead).
-    width: '100%',
+    // Stretch, not width:'100%': a percentage width inside a
+    // content-sized outer surface (e.g. the header add button) has
+    // no definite basis and inflates the button.
+    alignSelf: 'stretch',
     alignItems: 'center',
     justifyContent: 'center',
   },

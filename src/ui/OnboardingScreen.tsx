@@ -154,7 +154,7 @@ export function OnboardingScreen({ onFinish }: OnboardingScreenProps): JSX.Eleme
       <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
         <FadeRise style={styles.brand}>
           <Image source={require('../../assets/icon.png')} style={styles.icon} />
-          <Text style={styles.brandName}>درس\u200cپک</Text>
+          <Text style={styles.brandName}>درس‌پک</Text>
         </FadeRise>
 
         <Animated.View

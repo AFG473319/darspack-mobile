@@ -148,10 +148,10 @@ export function SettingsScreen(props: SettingsScreenProps): JSX.Element {
         {downloadsUri ? (
           <FadeRise>
             <View style={styles.card}>
-              <Text style={styles.rowTitle}>پوشهٔ ذخیرهٔ فایل\u200cها</Text>
+              <Text style={styles.rowTitle}>پوشهٔ ذخیرهٔ فایل‌ها</Text>
               <Text style={styles.rowHint}>
-                وقتی «ذخیره در دانلودها» می\u200cزنی، فایل در پوشهٔ DarsPack داخل دانلودها قرار می\u200cگیرد؛
-               همچنین آن را می\u200cتونی از تنظیمات گوشی\u200cات هم پیدا کنی.
+                وقتی «ذخیره در دانلودها» می‌زنی، فایل در پوشهٔ DarsPack داخل دانلودها قرار می‌گیرد؛
+               همچنین آن را می‌تونی از تنظیمات گوشی‌ات هم پیدا کنی.
               </Text>
             </View>
           </FadeRise>
