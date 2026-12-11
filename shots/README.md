@@ -88,6 +88,7 @@ src/shots/            harness app code (fixtures, scenes, root, test)
   sceneIds.ts         scene id registry (pure data)
 shots/
   manifest.json       captures to make (scene x palette)
+  emulator-run.sh     boot wait + APK install + capture (one shell)
   capture.sh          adb driver (deep link -> settle -> screencap)
   crop.py             clean derivatives + contact sheet
 .github/workflows/screenshots.yml

@@ -143,14 +143,7 @@ jobs:
           emulator-boot-timeout: 900
           disable-animations: true
           emulator-options: -no-window -no-snapshot -no-boot-anim -no-audio -gpu swiftshader_indirect
-          script: |
-            set -euo pipefail
-            adb wait-for-device
-            until [ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = "1" ]; do sleep 2; done
-            APK="$(find android/app/build/outputs/apk/release -name '*.apk' | head -n 1)"
-            echo "Installing $APK"
-            adb install -r "$APK"
-            bash shots/capture.sh "$PWD/shots-out"
+          script: bash shots/emulator-run.sh
 
       - name: Derive clean images and contact sheet
         run: python3 shots/crop.py --raw shots-out/raw --out shots-out/clean
