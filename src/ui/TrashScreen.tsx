@@ -30,6 +30,11 @@ export interface TrashScreenProps {
   onErase: (id: number) => void;
   onEraseMany: (ids: number[]) => void;
   onEraseAll: () => void;
+  /** Optional starting UI state for preview harnesses; omitted in the app. */
+  initialConfirmId?: number | null;
+  initialSelectedIds?: readonly number[];
+  initialConfirmClear?: boolean;
+  initialConfirmBulk?: boolean;
 }
 
 function fa(n: number): string {
@@ -144,14 +149,14 @@ function EntranceRow({ index, children }: { index: number; children: React.React
   );
 }
 
-export function TrashScreen({ files, onBack, onRestore, onRestoreMany, onErase, onEraseMany, onEraseAll }: TrashScreenProps): JSX.Element {
+export function TrashScreen({ files, onBack, onRestore, onRestoreMany, onErase, onEraseMany, onEraseAll, initialConfirmId, initialSelectedIds, initialConfirmClear, initialConfirmBulk }: TrashScreenProps): JSX.Element {
   const { theme } = useTheme();
   const styles = useMemo(() => createStyles(theme), [theme]);
-  const [confirmId, setConfirmId] = useState<number | null>(null);
-  const [selectionMode, setSelectionMode] = useState(false);
-  const [selectedIds, setSelectedIds] = useState<ReadonlySet<number>>(new Set());
-  const [confirmBulk, setConfirmBulk] = useState(false);
-  const [confirmClear, setConfirmClear] = useState(false);
+  const [confirmId, setConfirmId] = useState<number | null>(initialConfirmId ?? null);
+  const [selectionMode, setSelectionMode] = useState((initialSelectedIds?.length ?? 0) > 0);
+  const [selectedIds, setSelectedIds] = useState<ReadonlySet<number>>(() => new Set(initialSelectedIds ?? []));
+  const [confirmBulk, setConfirmBulk] = useState(initialConfirmBulk ?? false);
+  const [confirmClear, setConfirmClear] = useState(initialConfirmClear ?? false);
 
   useEffect(() => {
     if (!selectionMode) return;

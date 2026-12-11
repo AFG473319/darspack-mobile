@@ -42,6 +42,8 @@ npx expo export --platform android --output-dir dist-export  # Android bundle sm
 
 CI additionally builds installable Android test APKs (signed with the debug key — for testing on a phone, not store releases) and uploads each one as its own workflow artifact for 30 days: an `arm64-v8a` APK, an `armeabi-v7a` APK and a universal APK, each named `darspack-mobile-<version>-<abi>.apk` and signature-verified before upload. The native `android/` project is generated in CI with `expo prebuild` and is not committed. Real release signing with a guarded keystore is planned for store builds later.
 
+Screenshots of every screen and state are produced by the **Screenshots** workflow: it builds the harness in `src/shots` (fixed scenes rendered on an Android emulator in CI) and uploads raw and clean PNGs as a workflow artifact — runnable manually at any time, and automatically on pull requests that touch UI code. See `shots/README.md` for how captures are made and how to add a scene.
+
 To run the app interactively, use the usual Expo scripts once dependencies are installed:
 
 ```sh

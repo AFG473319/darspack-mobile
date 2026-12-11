@@ -1,0 +1,4 @@
+# Shell/Python scripts run on Linux CI: keep LF endings everywhere.
+*.sh text eol=lf
+shots/crop.py text eol=lf
+.github/workflows/screenshots.yml text eol=lf

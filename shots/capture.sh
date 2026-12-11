@@ -1,0 +1,74 @@
+#!/usr/bin/env bash
+# Drive the shots build on a connected Android emulator and capture
+# one PNG per manifest entry (shots/manifest.json).
+#
+# Usage: bash shots/capture.sh [output-dir]   (default: shots-out)
+# Env:
+#   SHOTS_ONLY       comma-separated scene ids to capture (blank = all)
+#   SHOT_SETTLE_SEC  per-shot wait after the deep link (default: 2.5)
+set -euo pipefail
+
+OUT="${1:-shots-out}"
+SETTLE="${SHOT_SETTLE_SEC:-2.5}"
+PACKAGE="ir.darspack.mobile"
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+MANIFEST="$SCRIPT_DIR/manifest.json"
+
+mkdir -p "$OUT/raw"
+trap 'adb logcat -d > "$OUT/logcat.txt" 2>/dev/null || true' ERR
+
+# Wake the device and keep system bars out of the frame.
+adb shell input keyevent 224 || true
+adb shell wm dismiss-keyguard || true
+adb shell settings put global policy_control immersive.navigation=* || true
+adb shell settings put system screen_off_timeout 600000 || true
+
+adb shell am force-stop "$PACKAGE" || true
+
+ENTRIES="$(mktemp)"
+trap 'rm -f "$ENTRIES"; adb logcat -d > "$OUT/logcat.txt" 2>/dev/null || true' EXIT
+SHOTS_ONLY="${SHOTS_ONLY:-}" python3 - "$MANIFEST" > "$ENTRIES" <<'PYEOF'
+import json, os, sys
+
+only = {s.strip() for s in os.environ.get("SHOTS_ONLY", "").split(",") if s.strip()}
+with open(sys.argv[1], encoding="utf-8") as fh:
+    entries = json.load(fh)
+count = 0
+for entry in entries:
+    if only and entry["id"] not in only:
+        continue
+    print(f"{entry['id']}\t{entry['palette']}")
+    count += 1
+if count == 0:
+    print("no manifest entries matched", file=sys.stderr)
+    sys.exit(1)
+PYEOF
+
+launch() {
+  local id="$1" palette="$2"
+  adb shell am start -a android.intent.action.VIEW \
+    -d "'darspack://shots?scene=${id}&palette=${palette}'" > /dev/null
+}
+
+# Cold start is slow (process + JS bundle + fonts); warm up on the
+# first entry, then step through the rest of the manifest.
+FIRST_ID="$(head -n 1 "$ENTRIES" | cut -f 1)"
+FIRST_PALETTE="$(head -n 1 "$ENTRIES" | cut -f 2)"
+echo "warming up on $FIRST_ID ($FIRST_PALETTE)"
+launch "$FIRST_ID" "$FIRST_PALETTE"
+sleep 6
+
+count=0
+while IFS=$'\t' read -r id palette; do
+  echo "shot $id ($palette)"
+  launch "$id" "$palette"
+  sleep "$SETTLE"
+  adb exec-out screencap -p > "$OUT/raw/${id}__${palette}.png"
+  if [ ! -s "$OUT/raw/${id}__${palette}.png" ]; then
+    echo "empty capture for $id ($palette)" >&2
+    exit 1
+  fi
+  count=$((count + 1))
+done < "$ENTRIES"
+
+echo "captured $count screenshots into $OUT/raw"

@@ -45,6 +45,13 @@ export interface LibraryScreenProps {
   onBulkEdit: (ids: number[]) => void;
   onBulkTrash: (ids: number[]) => void;
   onCancelImport?: () => void;
+  /** Optional starting UI state for preview harnesses; omitted in the app. */
+  initialQuery?: string;
+  initialKindFilter?: FileKind | null;
+  initialSubjectFilter?: SubjectFilter;
+  initialFilterOpen?: boolean;
+  initialAddPanelOpen?: boolean;
+  initialSelectedIds?: readonly number[];
 }
 
 function fa(n: number): string {
@@ -167,16 +174,22 @@ export function LibraryScreen({
   onBulkEdit,
   onBulkTrash,
   onCancelImport,
+  initialQuery,
+  initialKindFilter,
+  initialSubjectFilter,
+  initialFilterOpen,
+  initialAddPanelOpen,
+  initialSelectedIds,
 }: LibraryScreenProps): JSX.Element {
   const { theme } = useTheme();
   const styles = useMemo(() => createStyles(theme), [theme]);
-  const [query, setQuery] = useState('');
-  const [kindFilter, setKindFilter] = useState<FileKind | null>(null);
-  const [subjectFilter, setSubjectFilter] = useState<SubjectFilter>(null);
-  const [filterOpen, setFilterOpen] = useState(false);
-  const [addPanelOpen, setAddPanelOpen] = useState(false);
-  const [selectionMode, setSelectionMode] = useState(false);
-  const [selectedIds, setSelectedIds] = useState<ReadonlySet<number>>(new Set());
+  const [query, setQuery] = useState(initialQuery ?? '');
+  const [kindFilter, setKindFilter] = useState<FileKind | null>(initialKindFilter ?? null);
+  const [subjectFilter, setSubjectFilter] = useState<SubjectFilter>(initialSubjectFilter ?? null);
+  const [filterOpen, setFilterOpen] = useState(initialFilterOpen ?? false);
+  const [addPanelOpen, setAddPanelOpen] = useState(initialAddPanelOpen ?? false);
+  const [selectionMode, setSelectionMode] = useState((initialSelectedIds?.length ?? 0) > 0);
+  const [selectedIds, setSelectedIds] = useState<ReadonlySet<number>>(() => new Set(initialSelectedIds ?? []));
 
   // Back with the filter sheet open only closes the sheet — it must
   // never fall through to the app-level handler and exit the app.

@@ -56,9 +56,12 @@ export interface SyncScreenProps {
   ) => Promise<SyncResult>;
   onCancel: () => void;
   onRememberAddress: (baseUrl: string) => void;
+  /** Optional starting phase for preview harnesses; omitted in the app. */
+  initialPhase?: SyncPhase;
+  initialErrorText?: string;
 }
 
-type Phase =
+export type SyncPhase =
   | { kind: 'connect' }
   | { kind: 'preview'; plan: SyncPlan }
   | { kind: 'running'; progress: SyncProgress }
@@ -104,19 +107,23 @@ function skippedReasonFa(item: SkippedFile): string {
 export function SyncScreen(props: SyncScreenProps): JSX.Element {
   const { theme } = useTheme();
   const styles = useMemo(() => createStyles(theme), [theme]);
-  const { initialAddress, onBack, onConnect, onExecute, onCancel, onRememberAddress } = props;
+  const { initialAddress, onBack, onConnect, onExecute, onCancel, onRememberAddress, initialPhase, initialErrorText } = props;
 
-  const [phase, setPhase] = useState<Phase>({ kind: 'connect' });
+  const [phase, setPhase] = useState<SyncPhase>(initialPhase ?? { kind: 'connect' });
   const [address, setAddress] = useState(initialAddress ?? '');
   const [pin, setPin] = useState('');
   const [connectedBaseUrl, setConnectedBaseUrl] = useState('');
   const [connectBusy, setConnectBusy] = useState(false);
-  const [errorText, setErrorText] = useState<string | null>(null);
+  const [errorText, setErrorText] = useState<string | null>(initialErrorText ?? null);
   const [scanning, setScanning] = useState(false);
   const [cameraPermission, requestCameraPermission] = useCameraPermissions();
   const scanHandledRef = useRef(false);
-  const [checkedDownloads, setCheckedDownloads] = useState<ReadonlySet<string>>(new Set());
-  const [checkedUploads, setCheckedUploads] = useState<ReadonlySet<string>>(new Set());
+  const [checkedDownloads, setCheckedDownloads] = useState<ReadonlySet<string>>(() =>
+    initialPhase?.kind === 'preview' ? new Set(initialPhase.plan.downloads.map((d) => d.sha256)) : new Set(),
+  );
+  const [checkedUploads, setCheckedUploads] = useState<ReadonlySet<string>>(() =>
+    initialPhase?.kind === 'preview' ? new Set(initialPhase.plan.uploads.map((u) => u.sha256)) : new Set(),
+  );
 
   const doConnect = async (): Promise<void> => {
     setErrorText(null);

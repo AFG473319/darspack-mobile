@@ -38,6 +38,8 @@ export interface BulkEditScreenProps {
   onSaveSame: (values: BulkApplyValues) => void;
   onSavePerFile: (items: Array<{ id: number; values: ClassifyValues }>) => void;
   onBack: () => void;
+  /** Optional starting mode for preview harnesses; omitted in the app. */
+  initialMode?: EditMode;
 }
 
 type SubjectMode = 'keep' | 'clear' | 'set';
@@ -150,11 +152,11 @@ function summaryOf(file: LibraryFile): string {
   return parts.join(' · ');
 }
 
-export function BulkEditScreen({ files, subjects, onSaveSame, onSavePerFile, onBack }: BulkEditScreenProps): JSX.Element {
+export function BulkEditScreen({ files, subjects, onSaveSame, onSavePerFile, onBack, initialMode }: BulkEditScreenProps): JSX.Element {
   const { theme } = useTheme();
   const styles = useMemo(() => createStyles(theme), [theme]);
 
-  const [mode, setMode] = useState<EditMode>('same');
+  const [mode, setMode] = useState<EditMode>(initialMode ?? 'same');
   const [subjectMode, setSubjectMode] = useState<SubjectMode>('keep');
   const [subjectText, setSubjectText] = useState('');
   const [kind, setKind] = useState<FileKind | undefined>(undefined);

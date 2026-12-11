@@ -34,7 +34,7 @@ const SCHEME_KEY = 'darspack.themeScheme';
 const FOLLOW_KEY = 'darspack.followSystem';
 const LEGACY_MODE_KEY = 'darspack.themeMode';
 
-const ThemeContext = createContext<ThemeContextValue>({
+export const ThemeContext = createContext<ThemeContextValue>({
   family: 'classic',
   scheme: 'dark',
   followSystem: false,

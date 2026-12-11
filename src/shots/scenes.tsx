@@ -1,0 +1,260 @@
+/**
+ * Screenshot scenes: one deterministic render per id, using the real
+ * screen components with fixture data and no-op callbacks. The shots
+ * build (ShotsApp) picks a scene from the deep-link query; CI drives
+ * it over adb and captures the emulator screen.
+ */
+import type { JSX } from 'react';
+import type { LibraryFile } from '../core/types';
+import { BulkEditScreen } from '../ui/BulkEditScreen';
+import { EditScreen } from '../ui/EditScreen';
+import { FileDetail } from '../ui/FileDetail';
+import { ImportReviewScreen } from '../ui/ImportReviewScreen';
+import { LibraryScreen } from '../ui/LibraryScreen';
+import type { LibraryScreenProps } from '../ui/LibraryScreen';
+import { SettingsScreen } from '../ui/SettingsScreen';
+import type { SettingsScreenProps } from '../ui/SettingsScreen';
+import { SyncScreen } from '../ui/SyncScreen';
+import type { SyncScreenProps } from '../ui/SyncScreen';
+import { TrashScreen } from '../ui/TrashScreen';
+import type { TrashScreenProps } from '../ui/TrashScreen';
+import {
+  SHOT_BULK_FILES,
+  SHOT_FILE_CONFLICT,
+  SHOT_FILE_DUPLICATE,
+  SHOT_FILE_FULL,
+  SHOT_FILE_MINIMAL,
+  SHOT_FILE_MISSING,
+  SHOT_FILE_UNCLASSIFIED,
+  SHOT_FILES,
+  SHOT_IMPORT_DETECTIONS,
+  SHOT_IMPORT_FILES,
+  SHOT_IMPORT_ISSUES,
+  SHOT_IMPORT_SINGLE,
+  SHOT_ISSUES,
+  SHOT_SUBJECTS,
+  SHOT_SYNC_ADDRESS,
+  SHOT_SYNC_ERROR,
+  SHOT_SYNC_PLAN,
+  SHOT_SYNC_PROGRESS,
+  SHOT_SYNC_RESULT,
+  SHOT_SYNC_RESULT_CANCELLED,
+  SHOT_TRASHED,
+} from './fixtures';
+import type { ShotSceneId } from './sceneIds';
+
+const noop = (): void => undefined;
+const resolved = async (): Promise<void> => undefined;
+
+function libraryScene(extra: Partial<LibraryScreenProps> = {}): JSX.Element {
+  return (
+    <LibraryScreen
+      files={SHOT_FILES}
+      issues={SHOT_ISSUES}
+      trashCount={SHOT_TRASHED.length}
+      busy={null}
+      onAddFiles={noop}
+      onAddFolder={noop}
+      onOpenTrash={noop}
+      onOpenSettings={noop}
+      onSelectFile={noop}
+      onRevalidate={noop}
+      onBulkEdit={noop}
+      onBulkTrash={noop}
+      {...extra}
+    />
+  );
+}
+
+function detailScene(file: LibraryFile): JSX.Element {
+  return (
+    <FileDetail
+      file={file}
+      issue={SHOT_ISSUES.get(file.id) ?? null}
+      onBack={noop}
+      onEdit={noop}
+      onTrash={noop}
+      onOpenFile={noop}
+      onShare={resolved}
+      onSaveToDownloads={resolved}
+    />
+  );
+}
+
+function settingsScene(extra: Partial<SettingsScreenProps> = {}): JSX.Element {
+  return (
+    <SettingsScreen
+      family="classic"
+      onFamilyChange={noop}
+      darkMode
+      onDarkModeChange={noop}
+      followSystem={false}
+      onFollowSystemChange={noop}
+      detectFromContent
+      onDetectFromContentChange={noop}
+      libraryUri={null}
+      libraryBusy={null}
+      onChangeLibraryDirectory={noop}
+      onResetLibraryDirectory={noop}
+      onExportBackup={noop}
+      onRestoreBackup={noop}
+      onOpenSync={noop}
+      stats={{
+        files: SHOT_FILES.length,
+        subjects: new Set(SHOT_FILES.map((f) => f.subject).filter(Boolean)).size,
+        trashed: SHOT_TRASHED.length,
+      }}
+      onBack={noop}
+      {...extra}
+    />
+  );
+}
+
+function syncScene(extra: Partial<SyncScreenProps> = {}): JSX.Element {
+  return (
+    <SyncScreen
+      initialAddress={SHOT_SYNC_ADDRESS}
+      onBack={noop}
+      onConnect={async () => SHOT_SYNC_PLAN}
+      onExecute={async () => SHOT_SYNC_RESULT}
+      onCancel={noop}
+      onRememberAddress={noop}
+      {...extra}
+    />
+  );
+}
+
+function trashScene(extra: Partial<TrashScreenProps> = {}): JSX.Element {
+  return (
+    <TrashScreen
+      files={SHOT_TRASHED}
+      onBack={noop}
+      onRestore={noop}
+      onRestoreMany={noop}
+      onErase={noop}
+      onEraseMany={noop}
+      onEraseAll={noop}
+      {...extra}
+    />
+  );
+}
+
+/** Render one harness scene by id. Unknown ids fall back to the populated library. */
+export function renderShotScene(id: ShotSceneId): JSX.Element {
+  switch (id) {
+    case 'library-empty':
+      return libraryScene({ files: [], trashCount: 0 });
+    case 'library-populated':
+      return libraryScene();
+    case 'library-search-results':
+      return libraryScene({ initialQuery: 'ریاضی' });
+    case 'library-search-empty':
+      return libraryScene({ initialQuery: 'فیزیک پیشرفته' });
+    case 'library-add-panel':
+      return libraryScene({ initialAddPanelOpen: true });
+    case 'library-filtersheet':
+      return libraryScene({ initialFilterOpen: true });
+    case 'library-filtersheet-active':
+      return libraryScene({
+        initialFilterOpen: true,
+        initialKindFilter: 'جزوه',
+        initialSubjectFilter: 'ریاضی',
+      });
+    case 'library-selection':
+      return libraryScene({ initialSelectedIds: [1, 4] });
+    case 'library-busy':
+      return libraryScene({ busy: 'در حال افزودن فایل‌ها…' });
+    case 'detail-full':
+      return detailScene(SHOT_FILE_FULL);
+    case 'detail-duplicate':
+      return detailScene(SHOT_FILE_DUPLICATE);
+    case 'detail-conflict':
+      return detailScene(SHOT_FILE_CONFLICT);
+    case 'detail-missing':
+      return detailScene(SHOT_FILE_MISSING);
+    case 'detail-minimal':
+      return detailScene(SHOT_FILE_MINIMAL);
+    case 'edit-filled':
+      return <EditScreen file={SHOT_FILE_FULL} subjects={SHOT_SUBJECTS} onSave={noop} onBack={noop} />;
+    case 'edit-empty':
+      return <EditScreen file={SHOT_FILE_UNCLASSIFIED} subjects={SHOT_SUBJECTS} onSave={noop} onBack={noop} />;
+    case 'import-review':
+      return (
+        <ImportReviewScreen
+          files={SHOT_IMPORT_FILES}
+          subjects={SHOT_SUBJECTS}
+          issues={SHOT_IMPORT_ISSUES}
+          detections={SHOT_IMPORT_DETECTIONS}
+          learned={{}}
+          onSaveAll={noop}
+          onBack={noop}
+        />
+      );
+    case 'import-review-single':
+      return (
+        <ImportReviewScreen
+          files={SHOT_IMPORT_SINGLE}
+          subjects={SHOT_SUBJECTS}
+          issues={new Map()}
+          detections={new Map()}
+          learned={{}}
+          onSaveAll={noop}
+          onBack={noop}
+        />
+      );
+    case 'bulkedit-same':
+      return (
+        <BulkEditScreen
+          files={SHOT_BULK_FILES}
+          subjects={SHOT_SUBJECTS}
+          onSaveSame={noop}
+          onSavePerFile={noop}
+          onBack={noop}
+        />
+      );
+    case 'bulkedit-single':
+      return (
+        <BulkEditScreen
+          files={SHOT_BULK_FILES}
+          subjects={SHOT_SUBJECTS}
+          onSaveSame={noop}
+          onSavePerFile={noop}
+          onBack={noop}
+          initialMode="single"
+        />
+      );
+    case 'trash-empty':
+      return trashScene({ files: [] });
+    case 'trash-populated':
+      return trashScene();
+    case 'trash-selection':
+      return trashScene({ initialSelectedIds: [21, 22] });
+    case 'trash-confirm-single':
+      return trashScene({ initialConfirmId: 22 });
+    case 'trash-confirm-bulk':
+      return trashScene({ initialSelectedIds: [21, 22], initialConfirmBulk: true });
+    case 'trash-confirm-clear':
+      return trashScene({ initialConfirmClear: true });
+    case 'settings-default':
+      return settingsScene();
+    case 'settings-custom-folder':
+      return settingsScene({ libraryUri: 'content://example/external/library' });
+    case 'settings-busy':
+      return settingsScene({ libraryBusy: 'در حال بازیابی پشتیبان…', onCancelBusy: noop });
+    case 'settings-follow-system':
+      return settingsScene({ followSystem: true });
+    case 'sync-connect':
+      return syncScene();
+    case 'sync-connect-error':
+      return syncScene({ initialErrorText: SHOT_SYNC_ERROR });
+    case 'sync-preview':
+      return syncScene({ initialPhase: { kind: 'preview', plan: SHOT_SYNC_PLAN } });
+    case 'sync-running':
+      return syncScene({ initialPhase: { kind: 'running', progress: SHOT_SYNC_PROGRESS } });
+    case 'sync-result':
+      return syncScene({ initialPhase: { kind: 'result', result: SHOT_SYNC_RESULT } });
+    case 'sync-result-cancelled':
+      return syncScene({ initialPhase: { kind: 'result', result: SHOT_SYNC_RESULT_CANCELLED } });
+  }
+  return libraryScene();
+}
