@@ -18,6 +18,8 @@ import { formatBytes } from '../core/format';
 import { persianDigits } from '../core/normalize';
 import type { LibraryFile } from '../core/types';
 import { BackBar } from './BackBar';
+import { AnimatedPressable, FadeRise } from './motion';
+import { SelectionDock } from './SelectionDock';
 import { useTheme } from './ThemeContext';
 import type { ThemeTokens } from './theme';
 
@@ -62,26 +64,22 @@ function ConfirmBox({
 }): JSX.Element {
   const { theme } = useTheme();
   return (
-    <View style={styles.confirmBox}>
+    <FadeRise rise={6} scaleFrom={0.97} style={styles.confirmBox}>
       <Text style={styles.confirmText}>{message}</Text>
       <View style={styles.confirmRow}>
-        <Pressable
-          accessibilityRole="button"
+        <AnimatedPressable
           onPress={onConfirm}
-          style={({ pressed }) => [styles.confirmButton, pressed ? styles.confirmButtonPressed : null]}
+          style={styles.confirmButton}
+          innerStyle={styles.confirmButtonInner}
         >
           <Trash2 size={16} color={theme.onAccent} strokeWidth={2} />
           <Text style={styles.confirmButtonText}>{confirmLabel}</Text>
-        </Pressable>
-        <Pressable
-          accessibilityRole="button"
-          onPress={onCancel}
-          style={({ pressed }) => [styles.cancelButton, pressed ? styles.cancelPressed : null]}
-        >
+        </AnimatedPressable>
+        <AnimatedPressable onPress={onCancel} style={styles.cancelButton}>
           <Text style={styles.cancelText}>لغو</Text>
-        </Pressable>
+        </AnimatedPressable>
       </View>
-    </View>
+    </FadeRise>
   );
 }
 
@@ -138,14 +136,14 @@ export function TrashScreen({ files, onBack, onRestore, onRestoreMany, onErase, 
 
       {files.length > 0 && !selectionMode ? (
         <View style={styles.clearWrap}>
-          <Pressable
-            accessibilityRole="button"
+          <AnimatedPressable
             onPress={() => setConfirmClear(true)}
-            style={({ pressed }) => [styles.clearAllButton, pressed ? styles.clearPressed : null]}
+            style={styles.clearAllButton}
+            innerStyle={styles.clearAllButtonInner}
           >
             <Trash2 size={17} color={theme.danger} strokeWidth={2} />
             <Text style={styles.clearAllText}>خالی کردن سطل زباله</Text>
-          </Pressable>
+          </AnimatedPressable>
           {confirmClear ? (
             <ConfirmBox
               message="همهٔ فایل‌های سطل زباله برای همیشه حذف می‌شوند و برنمی‌گردند."
@@ -162,66 +160,64 @@ export function TrashScreen({ files, onBack, onRestore, onRestoreMany, onErase, 
       ) : null}
 
       {selectionMode ? (
-        <View style={styles.selectionBar}>
-          <Text style={styles.selectionCount}>{fa(selectedIds.size)} انتخاب شده</Text>
-          <Pressable
-            accessibilityRole="button"
-            disabled={selectedIds.size === 0}
-            onPress={() => {
-              onRestoreMany([...selectedIds]);
-              exitSelection();
-            }}
-            style={({ pressed }) => [styles.selectionAction, pressed ? styles.restorePressed : null]}
-          >
-            <RotateCcw size={16} color={theme.accent} strokeWidth={2} />
-            <Text style={styles.selectionActionText}>بازیابی انتخاب‌ها</Text>
-          </Pressable>
-          <Pressable
-            accessibilityRole="button"
-            disabled={selectedIds.size === 0}
-            onPress={() => setConfirmBulk(true)}
-            style={({ pressed }) => [styles.selectionActionDanger, pressed ? styles.clearPressed : null]}
-          >
-            <Trash2 size={16} color={theme.danger} strokeWidth={2} />
-            <Text style={styles.selectionActionDangerText}>حذف همیشگی انتخاب‌ها</Text>
-          </Pressable>
-          <Pressable
-            accessibilityRole="button"
-            onPress={exitSelection}
-            style={({ pressed }) => [styles.selectionAction, pressed ? styles.cancelPressed : null]}
-          >
-            <Text style={styles.selectionActionText}>لغو انتخاب</Text>
-          </Pressable>
+        <>
+          <SelectionDock
+            count={selectedIds.size}
+            onClose={exitSelection}
+            actions={[
+              {
+                key: 'restore',
+                label: 'بازیابی',
+                Icon: RotateCcw,
+                disabled: selectedIds.size === 0,
+                onPress: () => {
+                  onRestoreMany([...selectedIds]);
+                  exitSelection();
+                },
+              },
+              {
+                key: 'erase',
+                label: 'حذف همیشگی',
+                Icon: Trash2,
+                danger: true,
+                disabled: selectedIds.size === 0,
+                onPress: () => setConfirmBulk(true),
+              },
+            ]}
+          />
           {confirmBulk && selectedIds.size > 0 ? (
-            <ConfirmBox
-              message={`${fa(selectedIds.size)} فایل انتخاب‌شده برای همیشه حذف می‌شوند و برنمی‌گردند.`}
-              confirmLabel="حذف همیشگی"
-              styles={styles}
-              onConfirm={() => {
-                onEraseMany([...selectedIds]);
-                exitSelection();
-              }}
-              onCancel={() => setConfirmBulk(false)}
-            />
+            <View style={styles.confirmWrap}>
+              <ConfirmBox
+                message={`${fa(selectedIds.size)} فایل انتخاب‌شده برای همیشه حذف می‌شوند و برنمی‌گردند.`}
+                confirmLabel="حذف همیشگی"
+                styles={styles}
+                onConfirm={() => {
+                  onEraseMany([...selectedIds]);
+                  exitSelection();
+                }}
+                onCancel={() => setConfirmBulk(false)}
+              />
+            </View>
           ) : null}
-        </View>
+        </>
       ) : null}
 
       <FlatList<LibraryFile>
         data={sorted}
         keyExtractor={(item) => String(item.id)}
-        contentContainerStyle={styles.listContent}
+        contentContainerStyle={[styles.listContent, selectionMode ? styles.listContentSelected : null]}
         showsVerticalScrollIndicator={false}
         ListEmptyComponent={
-          <View style={styles.emptyBox}>
+          <FadeRise style={styles.emptyBox}>
             <Text style={styles.emptyTitle}>سطل زباله خالی است</Text>
             <Text style={styles.emptyText}>فایل‌های حذف‌شده اینجا می‌مانند تا خودت برگردانی یا پاک کنی.</Text>
-          </View>
+          </FadeRise>
         }
-        renderItem={({ item }) => {
+        renderItem={({ item, index }) => {
           const deleted = deletedLabel(item.deletedAt);
           const selected = selectionMode && selectedIds.has(item.id);
           return (
+            <FadeRise delay={Math.min(index, 8) * 35}>
             <Pressable
               accessibilityRole="button"
               accessibilityState={{ selected }}
@@ -294,6 +290,7 @@ export function TrashScreen({ files, onBack, onRestore, onRestoreMany, onErase, 
                 </>
               ) : null}
             </Pressable>
+            </FadeRise>
           );
         }}
       />
@@ -310,6 +307,13 @@ function createStyles(theme: ThemeTokens) {
     listContent: {
       paddingTop: theme.spacing.sm,
       paddingBottom: theme.spacing.xl,
+    },
+    listContentSelected: {
+      paddingBottom: 120,
+    },
+    confirmWrap: {
+      paddingHorizontal: theme.spacing.lg,
+      paddingTop: theme.spacing.md,
     },
     emptyBox: {
       alignItems: 'center',
@@ -336,13 +340,15 @@ function createStyles(theme: ThemeTokens) {
       paddingTop: theme.spacing.md,
     },
     clearAllButton: {
+      borderRadius: theme.radius.md,
+      backgroundColor: theme.dangerBg,
+      minHeight: 50,
+    },
+    clearAllButtonInner: {
       flexDirection: 'row-reverse',
       alignItems: 'center',
       justifyContent: 'center',
       gap: theme.spacing.sm,
-      borderRadius: theme.radius.md,
-      backgroundColor: theme.dangerBg,
-      minHeight: 50,
       paddingHorizontal: theme.spacing.md,
     },
     clearPressed: {
@@ -353,58 +359,6 @@ function createStyles(theme: ThemeTokens) {
       fontFamily: theme.font.semiBold,
       fontSize: 14.5,
       lineHeight: 25,
-    },
-    selectionBar: {
-      flexDirection: 'row-reverse',
-      alignItems: 'center',
-      flexWrap: 'wrap',
-      gap: theme.spacing.xs,
-      backgroundColor: theme.surface2,
-      borderTopColor: theme.borderSoft,
-      borderTopWidth: 1,
-      borderBottomColor: theme.borderSoft,
-      borderBottomWidth: 1,
-      paddingHorizontal: theme.spacing.lg,
-      paddingVertical: theme.spacing.sm,
-      marginTop: theme.spacing.md,
-    },
-    selectionCount: {
-      color: theme.text,
-      fontFamily: theme.font.semiBold,
-      fontSize: 13.5,
-      lineHeight: 23,
-      textAlign: 'right',
-      marginEnd: theme.spacing.sm,
-    },
-    selectionAction: {
-      flexDirection: 'row-reverse',
-      alignItems: 'center',
-      gap: theme.spacing.xs + 2,
-      borderRadius: theme.radius.sm,
-      minHeight: 44,
-      justifyContent: 'center',
-      paddingHorizontal: theme.spacing.sm,
-    },
-    selectionActionDanger: {
-      flexDirection: 'row-reverse',
-      alignItems: 'center',
-      gap: theme.spacing.xs + 2,
-      borderRadius: theme.radius.sm,
-      minHeight: 44,
-      justifyContent: 'center',
-      paddingHorizontal: theme.spacing.sm,
-    },
-    selectionActionText: {
-      color: theme.text,
-      fontFamily: theme.font.medium,
-      fontSize: 13,
-      lineHeight: 22,
-    },
-    selectionActionDangerText: {
-      color: theme.danger,
-      fontFamily: theme.font.medium,
-      fontSize: 13,
-      lineHeight: 22,
     },
     confirmBox: {
       backgroundColor: theme.dangerBg,
@@ -427,15 +381,17 @@ function createStyles(theme: ThemeTokens) {
       marginTop: theme.spacing.md,
     },
     confirmButton: {
-      flexDirection: 'row-reverse',
-      alignItems: 'center',
-      gap: theme.spacing.sm,
       backgroundColor: theme.danger,
       borderRadius: theme.radius.sm,
       minHeight: 48,
-      justifyContent: 'center',
-      paddingHorizontal: theme.spacing.lg,
       flex: 1,
+    },
+    confirmButtonInner: {
+      flexDirection: 'row-reverse',
+      alignItems: 'center',
+      justifyContent: 'center',
+      gap: theme.spacing.sm,
+      paddingHorizontal: theme.spacing.lg,
     },
     confirmButtonPressed: {
       opacity: 0.8,

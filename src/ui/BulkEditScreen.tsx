@@ -7,9 +7,11 @@
  *   accordion list, so chapter/lesson can differ per file without
  *   leaving the screen. Only files actually touched are saved.
  */
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { JSX } from 'react';
 import {
+  Animated,
+  Easing,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -26,6 +28,8 @@ import { draftFromFile, parseChapterLesson } from '../library/classify';
 import type { BulkApplyValues, ClassifyValues } from '../library/classify';
 import { BackBar } from './BackBar';
 import { ClassifyForm } from './ClassifyForm';
+import { Chip } from './controls';
+import { AnimatedPressable, FadeRise, FocusBar } from './motion';
 import { useTheme } from './ThemeContext';
 import type { ThemeTokens } from './theme';
 
@@ -41,26 +45,67 @@ type SubjectMode = 'keep' | 'clear' | 'set';
 type NumberMode = 'keep' | 'clear' | 'set';
 type EditMode = 'same' | 'single';
 
-function Chip({
-  label,
+/** Segmented mode button whose fill and label cross-fade on selection. */
+function ModeButton({
   active,
   onPress,
   styles,
+  label,
 }: {
-  label: string;
   active: boolean;
   onPress: () => void;
   styles: ReturnType<typeof createStyles>;
+  label: string;
 }): JSX.Element {
+  const { theme } = useTheme();
+  const anim = useRef(new Animated.Value(active ? 1 : 0)).current;
+  useEffect(() => {
+    Animated.timing(anim, {
+      toValue: active ? 1 : 0,
+      duration: 180,
+      easing: Easing.out(Easing.cubic),
+      useNativeDriver: true,
+    }).start();
+  }, [active, anim]);
+  const backgroundColor = anim.interpolate({
+    inputRange: [0, 1],
+    outputRange: [theme.surface2, theme.text],
+  });
+  const color = anim.interpolate({
+    inputRange: [0, 1],
+    outputRange: [theme.muted, theme.background],
+  });
   return (
-    <Pressable
-      accessibilityRole="button"
-      accessibilityState={{ selected: active }}
-      onPress={onPress}
-      style={({ pressed }) => [styles.chip, active ? styles.chipActive : null, pressed ? styles.chipPressed : null]}
-    >
-      <Text style={[styles.chipText, active ? styles.chipTextActive : null]}>{label}</Text>
-    </Pressable>
+    <Animated.View style={[styles.modeButton, { backgroundColor }]}>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityState={{ selected: active }}
+        onPress={onPress}
+        style={styles.modeButtonPress}
+      >
+        <Animated.Text style={[styles.modeText, { color }]}>{label}</Animated.Text>
+      </Pressable>
+    </Animated.View>
+  );
+}
+
+/** Accordion chevron that turns as its section opens and closes. */
+function ExpandChevron({ expanded }: { expanded: boolean }): JSX.Element {
+  const { theme } = useTheme();
+  const anim = useRef(new Animated.Value(expanded ? 1 : 0)).current;
+  useEffect(() => {
+    Animated.spring(anim, {
+      toValue: expanded ? 1 : 0,
+      stiffness: 260,
+      damping: 22,
+      useNativeDriver: true,
+    }).start();
+  }, [expanded, anim]);
+  const rotate = anim.interpolate({ inputRange: [0, 1], outputRange: ['0deg', '180deg'] });
+  return (
+    <Animated.View style={{ transform: [{ rotate }] }}>
+      <ChevronDown size={20} color={theme.muted} strokeWidth={2.2} />
+    </Animated.View>
   );
 }
 
@@ -81,12 +126,13 @@ function NumberField({
   styles: ReturnType<typeof createStyles>;
   faint: string;
 }): JSX.Element {
+  const [focused, setFocused] = useState(false);
   return (
     <View style={[styles.field, styles.halfField]}>
       <Text style={styles.label}>{label}</Text>
       <View style={styles.chipWrap}>
-        <Chip label="بدون تغییر" active={mode === 'keep'} onPress={() => onMode('keep')} styles={styles} />
-        <Chip label="حذف" active={mode === 'clear'} onPress={() => onMode('clear')} styles={styles} />
+        <Chip label="بدون تغییر" active={mode === 'keep'} onPress={() => onMode('keep')} />
+        <Chip label="حذف" active={mode === 'clear'} onPress={() => onMode('clear')} />
       </View>
       {mode !== 'clear' ? (
         <TextInput
@@ -98,9 +144,12 @@ function NumberField({
           placeholder="—"
           placeholderTextColor={faint}
           keyboardType="number-pad"
+          onFocus={() => setFocused(true)}
+          onBlur={() => setFocused(false)}
           style={styles.input}
         />
       ) : null}
+      <FocusBar active={focused} />
     </View>
   );
 }
@@ -117,6 +166,7 @@ export function BulkEditScreen({ files, subjects, onSaveSame, onSavePerFile, onB
   const { theme } = useTheme();
   const styles = useMemo(() => createStyles(theme), [theme]);
 
+  const [focus, setFocus] = useState<string | null>(null);
   const [mode, setMode] = useState<EditMode>('same');
   const [subjectMode, setSubjectMode] = useState<SubjectMode>('keep');
   const [subjectText, setSubjectText] = useState('');
@@ -179,36 +229,18 @@ export function BulkEditScreen({ files, subjects, onSaveSame, onSavePerFile, onB
         </Text>
 
         <View style={styles.modeRow}>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityState={{ selected: mode === 'same' }}
-            onPress={() => setMode('same')}
-            style={[styles.modeButton, mode === 'same' ? styles.modeButtonActive : null]}
-          >
-            <Text style={[styles.modeText, mode === 'same' ? styles.modeTextActive : null]}>
-              یکسان برای همه
-            </Text>
-          </Pressable>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityState={{ selected: mode === 'single' }}
-            onPress={() => setMode('single')}
-            style={[styles.modeButton, mode === 'single' ? styles.modeButtonActive : null]}
-          >
-            <Text style={[styles.modeText, mode === 'single' ? styles.modeTextActive : null]}>
-              تک‌تک، فایل به فایل
-            </Text>
-          </Pressable>
+          <ModeButton label="یکسان برای همه" active={mode === 'same'} onPress={() => setMode('same')} styles={styles} />
+          <ModeButton label="تک‌تک، فایل به فایل" active={mode === 'single'} onPress={() => setMode('single')} styles={styles} />
         </View>
 
         {mode === 'same' ? (
-          <View>
+          <FadeRise>
             <View style={styles.field}>
               <Text style={styles.label}>درس</Text>
               <View style={styles.chipWrap}>
-                <Chip label="بدون تغییر" active={subjectMode === 'keep'} onPress={() => setSubjectMode('keep')} styles={styles} />
-                <Chip label="بدون درس" active={subjectMode === 'clear'} onPress={() => setSubjectMode('clear')} styles={styles} />
-                <Chip label="درسی تازه" active={subjectMode === 'set'} onPress={() => setSubjectMode('set')} styles={styles} />
+                <Chip label="بدون تغییر" active={subjectMode === 'keep'} onPress={() => setSubjectMode('keep')} />
+                <Chip label="بدون درس" active={subjectMode === 'clear'} onPress={() => setSubjectMode('clear')} />
+                <Chip label="درسی تازه" active={subjectMode === 'set'} onPress={() => setSubjectMode('set')} />
               </View>
               {subjectMode === 'set' ? (
                 <>
@@ -217,9 +249,12 @@ export function BulkEditScreen({ files, subjects, onSaveSame, onSavePerFile, onB
                     onChangeText={setSubjectText}
                     placeholder="نام درس را بنویسید"
                     placeholderTextColor={theme.faint}
+                    onFocus={() => setFocus('subject')}
+                    onBlur={() => setFocus(null)}
                     style={styles.input}
                     returnKeyType="done"
                   />
+                  <FocusBar active={focus === 'subject'} />
                   <View style={styles.chipWrap}>
                     {subjects.map((subject) => (
                       <Chip
@@ -227,7 +262,6 @@ export function BulkEditScreen({ files, subjects, onSaveSame, onSavePerFile, onB
                         label={subject}
                         active={subjectText === subject}
                         onPress={() => setSubjectText(subject)}
-                        styles={styles}
                       />
                     ))}
                   </View>
@@ -238,9 +272,9 @@ export function BulkEditScreen({ files, subjects, onSaveSame, onSavePerFile, onB
             <View style={styles.field}>
               <Text style={styles.label}>نوع فایل</Text>
               <View style={styles.chipWrap}>
-                <Chip label="بدون تغییر" active={kind === undefined} onPress={() => setKind(undefined)} styles={styles} />
+                <Chip label="بدون تغییر" active={kind === undefined} onPress={() => setKind(undefined)} />
                 {ALLOWED_KINDS.map((k: FileKind) => (
-                  <Chip key={k} label={k} active={kind === k} onPress={() => setKind(k)} styles={styles} />
+                  <Chip key={k} label={k} active={kind === k} onPress={() => setKind(k)} />
                 ))}
               </View>
             </View>
@@ -269,8 +303,8 @@ export function BulkEditScreen({ files, subjects, onSaveSame, onSavePerFile, onB
             <View style={styles.field}>
               <Text style={styles.label}>سال تحصیلی</Text>
               <View style={styles.chipWrap}>
-                <Chip label="بدون تغییر" active={!yearClear && !yearText.trim()} onPress={() => { setYearClear(false); setYearText(''); }} styles={styles} />
-                <Chip label="حذف" active={yearClear} onPress={() => { setYearClear(true); setYearText(''); }} styles={styles} />
+                <Chip label="بدون تغییر" active={!yearClear && !yearText.trim()} onPress={() => { setYearClear(false); setYearText(''); }} />
+                <Chip label="حذف" active={yearClear} onPress={() => { setYearClear(true); setYearText(''); }} />
               </View>
               {!yearClear ? (
                 <TextInput
@@ -278,18 +312,22 @@ export function BulkEditScreen({ files, subjects, onSaveSame, onSavePerFile, onB
                   onChangeText={setYearText}
                   placeholder="مثلاً ۱۴۰۴-۱۴۰۵ (خالی = بدون تغییر)"
                   placeholderTextColor={theme.faint}
+                  onFocus={() => setFocus('year')}
+                  onBlur={() => setFocus(null)}
                   style={styles.input}
                   returnKeyType="done"
                 />
               ) : null}
+              <FocusBar active={focus === 'year'} />
             </View>
-          </View>
+          </FadeRise>
         ) : (
-          files.map((file) => {
+          files.map((file, index) => {
             const expanded = expandedId === file.id;
             const draft = drafts.get(file.id) ?? draftFromFile(file);
             return (
-              <View key={file.id} style={styles.fileBlock}>
+              <FadeRise key={file.id} delay={Math.min(index, 8) * 40}>
+              <View style={styles.fileBlock}>
                 <Pressable
                   accessibilityRole="button"
                   accessibilityState={{ expanded }}
@@ -305,41 +343,38 @@ export function BulkEditScreen({ files, subjects, onSaveSame, onSavePerFile, onB
                       {summaryOf(file)} · {formatBytes(file.size)}
                     </Text>
                   </View>
-                  <ChevronDown
-                    size={20}
-                    color={theme.muted}
-                    strokeWidth={2.2}
-                    style={{ transform: [{ rotate: expanded ? '180deg' : '0deg' }] }}
-                  />
+                  <ExpandChevron expanded={expanded} />
                 </Pressable>
                 {expanded ? (
                   <View style={styles.fileForm}>
-                    <ClassifyForm
-                      values={draft}
-                      onChange={(next) => updateDraft(file.id, next)}
-                      subjects={subjects}
-                      showSchoolYear
-                    />
+                    <FadeRise rise={8}>
+                      <ClassifyForm
+                        values={draft}
+                        onChange={(next) => updateDraft(file.id, next)}
+                        subjects={subjects}
+                        showSchoolYear
+                      />
+                    </FadeRise>
                   </View>
                 ) : null}
               </View>
+              </FadeRise>
             );
           })
         )}
       </ScrollView>
 
       <View style={styles.footer}>
-        <Pressable
-          accessibilityRole="button"
+        <AnimatedPressable
           onPress={mode === 'same' ? handleSaveSame : handleSavePerFile}
-          style={({ pressed }) => [styles.saveButton, pressed ? styles.savePressed : null]}
+          style={styles.saveButton}
         >
           <Text style={styles.saveText}>
             {mode === 'same'
               ? 'اعمال روی انتخاب‌ها'
               : `ذخیرهٔ فایل‌های تغییرکرده (${persianDigits(String(touched.size))})`}
           </Text>
-        </Pressable>
+        </AnimatedPressable>
       </View>
     </View>
   );
@@ -375,22 +410,19 @@ function createStyles(theme: ThemeTokens) {
     modeButton: {
       flex: 1,
       minHeight: 48,
+      borderRadius: theme.radius.sm + 2,
+      overflow: 'hidden',
+    },
+    modeButtonPress: {
+      flex: 1,
       alignItems: 'center',
       justifyContent: 'center',
-      borderRadius: theme.radius.sm + 2,
-    },
-    modeButtonActive: {
-      backgroundColor: theme.text,
     },
     modeText: {
-      color: theme.muted,
       fontFamily: theme.font.semiBold,
       fontSize: 13.5,
       lineHeight: 23,
       textAlign: 'center',
-    },
-    modeTextActive: {
-      color: theme.background,
     },
     field: {
       marginBottom: theme.spacing.lg,
@@ -415,30 +447,6 @@ function createStyles(theme: ThemeTokens) {
       flexWrap: 'wrap',
       gap: theme.spacing.sm,
       marginBottom: theme.spacing.sm,
-    },
-    chip: {
-      backgroundColor: theme.surface2,
-      borderRadius: theme.radius.pill,
-      minHeight: 44,
-      justifyContent: 'center',
-      paddingHorizontal: theme.spacing.lg,
-      paddingVertical: theme.spacing.sm + 2,
-    },
-    chipActive: {
-      backgroundColor: theme.text,
-    },
-    chipPressed: {
-      opacity: 0.75,
-    },
-    chipText: {
-      color: theme.text,
-      fontFamily: theme.font.medium,
-      fontSize: 14,
-      lineHeight: 24,
-      textAlign: 'right',
-    },
-    chipTextActive: {
-      color: theme.background,
     },
     input: {
       backgroundColor: theme.surface2,

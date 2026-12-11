@@ -7,11 +7,12 @@
  */
 import { useMemo } from 'react';
 import type { JSX } from 'react';
-import { Modal, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Animated, Modal, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { persianDigits } from '../core/normalize';
 import { ALLOWED_KINDS } from '../core/types';
 import type { FileKind } from '../core/types';
 import { Check, X } from 'lucide-react-native';
+import { AnimatedPressable, FadeRise, usePop } from './motion';
 import { useTheme } from './ThemeContext';
 import type { ThemeTokens } from './theme';
 
@@ -49,6 +50,7 @@ function OptionRow({
   styles: ReturnType<typeof createStyles>;
 }): JSX.Element {
   const { theme } = useTheme();
+  const pop = usePop(active);
   return (
     <Pressable
       accessibilityRole="button"
@@ -59,7 +61,11 @@ function OptionRow({
       <Text style={[styles.optionText, active ? styles.optionTextActive : null]}>{label}</Text>
       <View style={styles.optionEnd}>
         {count != null ? <Text style={styles.optionCount}>{fa(count)}</Text> : null}
-        {active ? <Check size={17} color={theme.accent} strokeWidth={2.6} /> : null}
+        {active ? (
+          <Animated.View style={pop}>
+            <Check size={17} color={theme.accent} strokeWidth={2.6} />
+          </Animated.View>
+        ) : null}
       </View>
     </Pressable>
   );
@@ -88,28 +94,24 @@ export function FilterSheet({
           <View style={styles.handle} />
           <View style={styles.sheetHeader}>
             <Text style={styles.sheetTitle}>فیلتر</Text>
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel="بستن"
-              onPress={onClose}
-              style={({ pressed }) => [styles.closeButton, pressed ? styles.closePressed : null]}
-            >
+            <AnimatedPressable accessibilityLabel="بستن" onPress={onClose} style={styles.closeButton}>
               <X size={20} color={theme.muted} strokeWidth={2.2} />
-            </Pressable>
+            </AnimatedPressable>
           </View>
 
           <ScrollView contentContainerStyle={styles.sections} showsVerticalScrollIndicator={false}>
             <Text style={styles.sectionTitle}>نوع فایل</Text>
             <OptionRow label="همهٔ نوع‌ها" count={totalCount} active={kindFilter === null} onPress={() => onSelectKind(null)} styles={styles} />
-            {ALLOWED_KINDS.map((kind) => (
-              <OptionRow
-                key={kind}
-                label={kind}
-                count={kindCounts.get(kind) ?? 0}
-                active={kindFilter === kind}
-                onPress={() => onSelectKind(kind)}
-                styles={styles}
-              />
+            {ALLOWED_KINDS.map((kind, i) => (
+              <FadeRise key={kind} delay={Math.min(i, 8) * 35} rise={8}>
+                <OptionRow
+                  label={kind}
+                  count={kindCounts.get(kind) ?? 0}
+                  active={kindFilter === kind}
+                  onPress={() => onSelectKind(kind)}
+                  styles={styles}
+                />
+              </FadeRise>
             ))}
 
             <Text style={styles.sectionTitle}>درس</Text>
@@ -121,15 +123,16 @@ export function FilterSheet({
               onPress={() => onSelectSubject('unclassified')}
               styles={styles}
             />
-            {subjectCounts.map((subject) => (
-              <OptionRow
-                key={subject.name}
-                label={subject.name}
-                count={subject.count}
-                active={subjectFilter === subject.name}
-                onPress={() => onSelectSubject(subject.name)}
-                styles={styles}
-              />
+            {subjectCounts.map((subject, i) => (
+              <FadeRise key={subject.name} delay={Math.min(i + 4, 12) * 35} rise={8}>
+                <OptionRow
+                  label={subject.name}
+                  count={subject.count}
+                  active={subjectFilter === subject.name}
+                  onPress={() => onSelectSubject(subject.name)}
+                  styles={styles}
+                />
+              </FadeRise>
             ))}
           </ScrollView>
 
@@ -137,13 +140,9 @@ export function FilterSheet({
             <Pressable accessibilityRole="button" onPress={onClearAll} style={styles.clearButton}>
               <Text style={styles.clearText}>پاک‌کردن همهٔ فیلترها</Text>
             </Pressable>
-            <Pressable
-              accessibilityRole="button"
-              onPress={onClose}
-              style={({ pressed }) => [styles.showButton, pressed ? styles.showPressed : null]}
-            >
+            <AnimatedPressable onPress={onClose} style={styles.showButton}>
               <Text style={styles.showText}>نمایش</Text>
-            </Pressable>
+            </AnimatedPressable>
           </View>
         </View>
       </View>

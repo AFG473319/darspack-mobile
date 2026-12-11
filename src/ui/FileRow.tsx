@@ -3,15 +3,18 @@
  * line (subject · position · size). Rows are separated by a hairline
  * like lines in a notebook; the file's kind shows as a short coloured
  * spine at the start edge rather than a badge nobody needs to read.
+ * Rows rise in with a capped stagger, scale slightly toward the finger
+ * when pressed, and the selection check pops in.
  */
-import { useMemo } from 'react';
+import { useMemo, useRef } from 'react';
 import type { JSX } from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { Animated, Easing, Pressable, StyleSheet, Text, View } from 'react-native';
 import { Check } from 'lucide-react-native';
 import { formatBytes } from '../core/format';
 import { persianDigits } from '../core/normalize';
 import type { LibraryFile } from '../core/types';
 import type { FileIssueKind } from '../core/dedupe';
+import { useEnter, usePop } from './motion';
 import { useTheme } from './ThemeContext';
 import type { ThemeTokens } from './theme';
 
@@ -39,9 +42,12 @@ export function issueLabel(kind: FileIssueKind): string {
   return kind === 'duplicate' ? 'تکراری' : 'هم‌نام متفاوت';
 }
 
-export function FileRow({ file, issueKind, selected = false, onPress, onLongPress }: FileRowProps): JSX.Element {
+export function FileRow({ file, issueKind, index = 0, selected = false, onPress, onLongPress }: FileRowProps): JSX.Element {
   const { theme } = useTheme();
   const styles = useMemo(() => createStyles(theme), [theme]);
+  const enter = useEnter(Math.min(index, 8) * 35);
+  const checkPop = usePop(selected);
+  const pressScale = useRef(new Animated.Value(1)).current;
 
   const metaText = [file.subject ?? 'بدون درس', positionText(file), formatBytes(file.size)]
     .filter(Boolean)
@@ -49,36 +55,54 @@ export function FileRow({ file, issueKind, selected = false, onPress, onLongPres
   const badgeColor = file.kind ? theme.kindColors[file.kind] : null;
 
   return (
-    <Pressable
-      accessibilityRole="button"
-      accessibilityState={{ selected }}
-      onPress={() => onPress(file)}
-      onLongPress={() => onLongPress?.(file)}
-      style={({ pressed }) => [
-        styles.row,
-        pressed ? styles.rowPressed : null,
-        selected ? styles.rowSelected : null,
-      ]}
-    >
-      <View style={[styles.spine, badgeColor ? { backgroundColor: badgeColor } : null]} />
-      <View style={styles.main}>
-        <Text numberOfLines={2} style={[styles.name, file.available ? null : styles.nameUnavailable]}>
-          {file.name}
-        </Text>
-        <View style={styles.metaRow}>
-          <Text style={styles.meta} numberOfLines={1}>
-            {metaText}
+    <Animated.View style={[enter, { transform: [...enter.transform, { scale: pressScale }] }]}>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityState={{ selected }}
+        onPress={() => onPress(file)}
+        onLongPress={() => onLongPress?.(file)}
+        onPressIn={() =>
+          Animated.timing(pressScale, {
+            toValue: 0.985,
+            duration: 90,
+            easing: Easing.out(Easing.cubic),
+            useNativeDriver: true,
+          }).start()
+        }
+        onPressOut={() =>
+          Animated.timing(pressScale, {
+            toValue: 1,
+            duration: 140,
+            easing: Easing.out(Easing.cubic),
+            useNativeDriver: true,
+          }).start()
+        }
+        style={({ pressed }) => [
+          styles.row,
+          pressed ? styles.rowPressed : null,
+          selected ? styles.rowSelected : null,
+        ]}
+      >
+        <View style={[styles.spine, badgeColor ? { backgroundColor: badgeColor } : null]} />
+        <View style={styles.main}>
+          <Text numberOfLines={2} style={[styles.name, file.available ? null : styles.nameUnavailable]}>
+            {file.name}
           </Text>
-          {issueKind ? <Text style={styles.issue}>{issueLabel(issueKind)}</Text> : null}
-          {file.available ? null : <Text style={styles.missing}>در دسترس نیست</Text>}
+          <View style={styles.metaRow}>
+            <Text style={styles.meta} numberOfLines={1}>
+              {metaText}
+            </Text>
+            {issueKind ? <Text style={styles.issue}>{issueLabel(issueKind)}</Text> : null}
+            {file.available ? null : <Text style={styles.missing}>در دسترس نیست</Text>}
+          </View>
         </View>
-      </View>
-      {selected ? (
-        <View style={styles.checkBadge}>
-          <Check size={13} color={theme.onAccent} strokeWidth={3} />
-        </View>
-      ) : null}
-    </Pressable>
+        {selected ? (
+          <Animated.View style={[styles.checkBadge, checkPop]}>
+            <Check size={13} color={theme.onAccent} strokeWidth={3} />
+          </Animated.View>
+        ) : null}
+      </Pressable>
+    </Animated.View>
   );
 }
 

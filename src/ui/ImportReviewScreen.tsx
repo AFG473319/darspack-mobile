@@ -21,6 +21,7 @@ import type { ClassifyValues } from '../library/classify';
 import type { LearnedHint } from '../core/suggest';
 import { BackBar } from './BackBar';
 import { ClassifyForm } from './ClassifyForm';
+import { AnimatedPressable, FadeRise } from './motion';
 import { useTheme } from './ThemeContext';
 import type { ThemeTokens } from './theme';
 
@@ -97,7 +98,7 @@ export function ImportReviewScreen({ files, subjects, issues, detections, learne
           می‌توانی دسته‌بندی‌شان کنی.
         </Text>
 
-        {files.map((file) => {
+        {files.map((file, index) => {
           const draft = drafts.get(file.id) ?? suggestionDraft(file.name, subjects, learned);
           const detection = detections.get(file.id);
           const hint =
@@ -105,7 +106,8 @@ export function ImportReviewScreen({ files, subjects, issues, detections, learne
             suggestionHint(suggestionDraft(file.name, subjects, learned));
           const issue = issues.get(file.id);
           return (
-            <View key={file.id} style={styles.fileBlock}>
+            <FadeRise key={file.id} delay={Math.min(index, 6) * 60}>
+            <View style={styles.fileBlock}>
               <Text style={styles.fileName} numberOfLines={2}>
                 {file.name}
               </Text>
@@ -128,18 +130,15 @@ export function ImportReviewScreen({ files, subjects, issues, detections, learne
                 subjects={subjects}
               />
             </View>
+            </FadeRise>
           );
         })}
       </ScrollView>
 
       <View style={styles.footer}>
-        <Pressable
-          accessibilityRole="button"
-          onPress={() => onSaveAll(drafts)}
-          style={({ pressed }) => [styles.saveButton, pressed ? styles.savePressed : null]}
-        >
+        <AnimatedPressable onPress={() => onSaveAll(drafts)} style={styles.saveButton}>
           <Text style={styles.saveText}>ذخیره و پایان</Text>
-        </Pressable>
+        </AnimatedPressable>
       </View>
     </View>
   );

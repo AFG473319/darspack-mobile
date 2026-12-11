@@ -10,6 +10,7 @@ import { draftFromFile } from '../library/classify';
 import type { ClassifyValues } from '../library/classify';
 import { BackBar } from './BackBar';
 import { ClassifyForm } from './ClassifyForm';
+import { AnimatedPressable } from './motion';
 import { useTheme } from './ThemeContext';
 import type { ThemeTokens } from './theme';
 
@@ -40,13 +41,9 @@ export function EditScreen({ file, subjects, onSave, onBack }: EditScreenProps):
       </ScrollView>
 
       <View style={styles.footer}>
-        <Pressable
-          accessibilityRole="button"
-          onPress={() => onSave(values)}
-          style={({ pressed }) => [styles.saveButton, pressed ? styles.savePressed : null]}
-        >
+        <AnimatedPressable onPress={() => onSave(values)} style={styles.saveButton}>
           <Text style={styles.saveText}>ذخیره</Text>
-        </Pressable>
+        </AnimatedPressable>
       </View>
     </View>
   );

@@ -26,6 +26,8 @@ import type { FileKind, LibraryFile } from '../core/types';
 import type { FileIssue } from '../core/dedupe';
 import { ChevronLeft, FileUp, FolderOpen, Pencil, Plus, Search, Settings as SettingsIcon, SlidersHorizontal, Trash2, X } from 'lucide-react-native';
 import { FileRow } from './FileRow';
+import { AnimatedPressable, FadeRise } from './motion';
+import { SelectionDock } from './SelectionDock';
 import { FilterSheet } from './FilterSheet';
 import type { SubjectFilter } from './FilterSheet';
 import { useTheme } from './ThemeContext';
@@ -216,11 +218,10 @@ export function LibraryScreen({
             {fa(files.length)} فایل در کتابخانه
           </Text>
         </View>
-        <Pressable
-          accessibilityRole="button"
+        <AnimatedPressable
           accessibilityLabel="سطل زباله"
           onPress={onOpenTrash}
-          style={({ pressed }) => [styles.iconButton, pressed ? styles.ghostPressed : null]}
+          style={styles.iconButton}
         >
           <Trash2 size={20} color={theme.text} strokeWidth={1.9} />
           {trashCount > 0 ? (
@@ -228,97 +229,85 @@ export function LibraryScreen({
               <Text style={styles.trashBadgeText}>{fa(trashCount)}</Text>
             </View>
           ) : null}
-        </Pressable>
-        <Pressable
-          accessibilityRole="button"
+        </AnimatedPressable>
+        <AnimatedPressable
           accessibilityLabel="تنظیمات"
           onPress={onOpenSettings}
-          style={({ pressed }) => [styles.iconButton, pressed ? styles.ghostPressed : null]}
+          style={styles.iconButton}
         >
           <SettingsIcon size={20} color={theme.text} strokeWidth={1.9} />
-        </Pressable>
-        <Pressable
-          accessibilityRole="button"
+        </AnimatedPressable>
+        <AnimatedPressable
           accessibilityLabel="افزودن فایل"
           onPress={() => setAddPanelOpen((open) => !open)}
-          style={({ pressed }) => [styles.addButton, pressed ? styles.addPressed : null]}
+          style={styles.addButton}
+          innerStyle={styles.addButtonInner}
         >
           <Plus size={17} color={theme.onAccent} strokeWidth={2.6} />
           <Text style={styles.addText}>فایل</Text>
-        </Pressable>
+        </AnimatedPressable>
       </View>
 
       {selectionMode ? (
-        <View style={styles.selectionBar}>
-          <Text style={styles.selectionCount}>{fa(selectedIds.size)} انتخاب شده</Text>
-          <Pressable
-            accessibilityRole="button"
-            disabled={selectedIds.size === 0}
-            onPress={() => onBulkEdit([...selectedIds])}
-            style={({ pressed }) => [
-              styles.selectionAction,
-              selectedIds.size === 0 ? styles.selectionActionDisabled : null,
-              pressed ? styles.ghostPressed : null,
-            ]}
-          >
-            <Pencil size={16} color={theme.text} strokeWidth={2} />
-            <Text style={styles.selectionActionText}>ویرایش گروهی</Text>
-          </Pressable>
-          <Pressable
-            accessibilityRole="button"
-            disabled={selectedIds.size === 0}
-            onPress={() => {
-              onBulkTrash([...selectedIds]);
-              exitSelection();
-            }}
-            style={({ pressed }) => [
-              styles.selectionActionDanger,
-              selectedIds.size === 0 ? styles.selectionActionDisabled : null,
-              pressed ? styles.dangerPressedSoft : null,
-            ]}
-          >
-            <Trash2 size={16} color={theme.danger} strokeWidth={2} />
-            <Text style={styles.selectionActionDangerText}>سطل زباله</Text>
-          </Pressable>
-          <Pressable
-            accessibilityRole="button"
-            onPress={exitSelection}
-            style={({ pressed }) => [styles.selectionAction, pressed ? styles.ghostPressed : null]}
-          >
-            <Text style={styles.selectionActionText}>لغو انتخاب</Text>
-          </Pressable>
-        </View>
+        <SelectionDock
+          count={selectedIds.size}
+          onClose={exitSelection}
+          actions={[
+            {
+              key: 'edit',
+              label: 'ویرایش گروهی',
+              Icon: Pencil,
+              disabled: selectedIds.size === 0,
+              onPress: () => onBulkEdit([...selectedIds]),
+            },
+            {
+              key: 'trash',
+              label: 'سطل زباله',
+              Icon: Trash2,
+              danger: true,
+              disabled: selectedIds.size === 0,
+              onPress: () => {
+                onBulkTrash([...selectedIds]);
+                exitSelection();
+              },
+            },
+          ]}
+        />
       ) : null}
 
       {addPanelOpen ? (
         <View style={styles.addPanel}>
-          <AddOptionRow
-            styles={styles}
-            Icon={FileUp}
-            iconColor={theme.accent}
-            title="انتخاب فایل‌ها"
-            hint="یک یا چند فایل از گوشی"
-            onPress={() => {
-              setAddPanelOpen(false);
-              onAddFiles();
-            }}
-          />
-          <AddOptionRow
-            styles={styles}
-            Icon={FolderOpen}
-            iconColor={theme.accent}
-            title="انتخاب پوشه"
-            hint="همهٔ فایل‌های داخل یک پوشه"
-            onPress={() => {
-              setAddPanelOpen(false);
-              onAddFolder();
-            }}
-          />
+          <FadeRise delay={0} rise={10}>
+            <AddOptionRow
+              styles={styles}
+              Icon={FileUp}
+              iconColor={theme.accent}
+              title="انتخاب فایل‌ها"
+              hint="یک یا چند فایل از گوشی"
+              onPress={() => {
+                setAddPanelOpen(false);
+                onAddFiles();
+              }}
+            />
+          </FadeRise>
+          <FadeRise delay={60} rise={10}>
+            <AddOptionRow
+              styles={styles}
+              Icon={FolderOpen}
+              iconColor={theme.accent}
+              title="انتخاب پوشه"
+              hint="همهٔ فایل‌های داخل یک پوشه"
+              onPress={() => {
+                setAddPanelOpen(false);
+                onAddFolder();
+              }}
+            />
+          </FadeRise>
         </View>
       ) : null}
 
       {busy ? (
-        <View style={styles.busyRow}>
+        <FadeRise rise={6} style={styles.busyRow}>
           <ActivityIndicator color={theme.accent} />
           <Text style={styles.busyText}>{busy}</Text>
           {onCancelImport ? (
@@ -330,10 +319,11 @@ export function LibraryScreen({
               <Text style={styles.busyCancelText}>لغو افزودن</Text>
             </Pressable>
           ) : null}
-        </View>
+        </FadeRise>
       ) : null}
 
       {/* Search */}
+      <FadeRise delay={60} style={styles.searchMount}>
       <View style={styles.searchWrap}>
         <Search size={19} color={theme.faint} strokeWidth={2} />
         <TextInput
@@ -355,8 +345,10 @@ export function LibraryScreen({
           </Pressable>
         ) : null}
       </View>
+      </FadeRise>
 
       {/* Filter row (opens the sheet) */}
+      <FadeRise delay={120} style={styles.filterMount}>
       <Pressable
         accessibilityRole="button"
         onPress={() => setFilterOpen(true)}
@@ -369,33 +361,37 @@ export function LibraryScreen({
         </Text>
         <Text style={styles.filterAction}>فیلتر</Text>
       </Pressable>
+      </FadeRise>
 
       {unclassified > 0 && subjectFilter !== 'unclassified' ? (
-        <Pressable
-          accessibilityRole="button"
-          onPress={() => setSubjectFilter('unclassified')}
-          style={styles.nudgeRow}
-        >
-          <Text style={styles.nudgeText}>
-            {fa(unclassified)} فایل هنوز درس ندارد — نمایش آن‌ها
-          </Text>
-        </Pressable>
+        <FadeRise rise={6} style={styles.nudgeMount}>
+          <Pressable
+            accessibilityRole="button"
+            onPress={() => setSubjectFilter('unclassified')}
+            style={styles.nudgeRow}
+          >
+            <Text style={styles.nudgeText}>
+              {fa(unclassified)} فایل هنوز درس ندارد — نمایش آن‌ها
+            </Text>
+          </Pressable>
+        </FadeRise>
       ) : null}
 
       {/* File list */}
       <FlatList<LibraryFile>
         data={visibleFiles}
         keyExtractor={(item) => String(item.id)}
-        renderItem={({ item }) => (
+        renderItem={({ item, index }) => (
           <FileRow
             file={item}
             issueKind={issues.get(item.id)?.kind ?? null}
+            index={index}
             selected={selectionMode && selectedIds.has(item.id)}
             onPress={handleRowPress}
             onLongPress={enterSelection}
           />
         )}
-        contentContainerStyle={styles.listContent}
+        contentContainerStyle={[styles.listContent, selectionMode ? styles.listContentSelected : null]}
         refreshControl={
           <RefreshControl
             refreshing={false}
@@ -406,44 +402,32 @@ export function LibraryScreen({
         }
         ListEmptyComponent={
           files.length === 0 ? (
-            <View style={styles.emptyBox}>
+            <FadeRise style={styles.emptyBox}>
               <Text style={styles.emptyTitle}>کتابخانه‌ات خالی است</Text>
               <Text style={styles.emptyText}>
                 فایل‌های درسی‌ات را اضافه کن تا همیشه پیداشان کنی؛ مثلاً جزوه‌ها و نمونه‌سوال‌ها.
               </Text>
               <View style={styles.emptyButtons}>
-                <Pressable
-                  accessibilityRole="button"
-                  onPress={onAddFiles}
-                  style={({ pressed }) => [styles.emptyPrimary, pressed ? styles.primaryPressed : null]}
-                >
+                <AnimatedPressable onPress={onAddFiles} style={styles.emptyPrimary}>
                   <Text style={styles.emptyPrimaryText}>انتخاب فایل‌ها</Text>
-                </Pressable>
-                <Pressable
-                  accessibilityRole="button"
-                  onPress={onAddFolder}
-                  style={({ pressed }) => [styles.emptySecondary, pressed ? styles.ghostPressed : null]}
-                >
+                </AnimatedPressable>
+                <AnimatedPressable onPress={onAddFolder} style={styles.emptySecondary}>
                   <Text style={styles.emptySecondaryText}>انتخاب پوشه</Text>
-                </Pressable>
+                </AnimatedPressable>
               </View>
               <Text style={styles.emptyHint}>
                 از برنامه‌های دیگر هم می‌توانی با «اشتراک‌گذاری» فایل بفرستی به درس‌پک.
               </Text>
-            </View>
+            </FadeRise>
           ) : (
-            <View style={styles.emptyBox}>
+            <FadeRise style={styles.emptyBox}>
               <Text style={styles.emptyTitle}>فایلی پیدا نشد</Text>
               {hasActiveFilter ? (
-                <Pressable
-                  accessibilityRole="button"
-                  onPress={clearFilters}
-                  style={styles.clearFiltersButton}
-                >
+                <AnimatedPressable onPress={clearFilters} style={styles.clearFiltersButton}>
                   <Text style={styles.clearFiltersText}>پاک کردن فیلترها</Text>
-                </Pressable>
+                </AnimatedPressable>
               ) : null}
-            </View>
+            </FadeRise>
           )
         }
         ListFooterComponent={
@@ -540,15 +524,16 @@ function createStyles(theme: ThemeTokens) {
       textAlign: 'center',
     },
     addButton: {
-      flexDirection: 'row-reverse',
-      alignItems: 'center',
-      gap: theme.spacing.xs,
       backgroundColor: theme.accent,
       borderRadius: theme.radius.pill,
       minHeight: 40,
-      justifyContent: 'center',
-      paddingHorizontal: theme.spacing.lg,
       marginStart: theme.spacing.sm,
+    },
+    addButtonInner: {
+      flexDirection: 'row-reverse',
+      alignItems: 'center',
+      gap: theme.spacing.xs,
+      paddingHorizontal: theme.spacing.lg,
     },
     addPressed: {
       opacity: 0.85,
@@ -560,60 +545,20 @@ function createStyles(theme: ThemeTokens) {
       lineHeight: 23,
       textAlign: 'right',
     },
-    selectionBar: {
-      flexDirection: 'row-reverse',
-      alignItems: 'center',
-      flexWrap: 'wrap',
-      gap: theme.spacing.xs,
-      backgroundColor: theme.surface2,
-      borderTopColor: theme.borderSoft,
-      borderTopWidth: 1,
-      borderBottomColor: theme.borderSoft,
-      borderBottomWidth: 1,
-      paddingHorizontal: theme.spacing.lg,
-      paddingVertical: theme.spacing.sm,
-      marginTop: theme.spacing.sm,
+    listContentSelected: {
+      paddingBottom: 120,
     },
-    selectionCount: {
-      color: theme.text,
-      fontFamily: theme.font.semiBold,
-      fontSize: 13.5,
-      lineHeight: 23,
-      textAlign: 'right',
-      marginEnd: theme.spacing.sm,
+    searchMount: {
+      marginHorizontal: theme.spacing.lg,
+      marginTop: theme.spacing.md,
     },
-    selectionAction: {
-      flexDirection: 'row-reverse',
-      alignItems: 'center',
-      gap: theme.spacing.xs + 2,
-      borderRadius: theme.radius.sm,
-      minHeight: 44,
-      justifyContent: 'center',
-      paddingHorizontal: theme.spacing.sm,
+    filterMount: {
+      marginHorizontal: theme.spacing.lg,
+      marginTop: theme.spacing.xs,
     },
-    selectionActionDanger: {
-      flexDirection: 'row-reverse',
-      alignItems: 'center',
-      gap: theme.spacing.xs + 2,
-      borderRadius: theme.radius.sm,
-      minHeight: 44,
-      justifyContent: 'center',
-      paddingHorizontal: theme.spacing.sm,
-    },
-    selectionActionDisabled: {
-      opacity: 0.45,
-    },
-    selectionActionText: {
-      color: theme.text,
-      fontFamily: theme.font.medium,
-      fontSize: 13,
-      lineHeight: 22,
-    },
-    selectionActionDangerText: {
-      color: theme.danger,
-      fontFamily: theme.font.medium,
-      fontSize: 13,
-      lineHeight: 22,
+    nudgeMount: {
+      marginHorizontal: theme.spacing.lg,
+      marginTop: theme.spacing.xs,
     },
     dangerPressedSoft: {
       backgroundColor: theme.dangerBg,
@@ -690,8 +635,6 @@ function createStyles(theme: ThemeTokens) {
       backgroundColor: theme.surface2,
       borderRadius: theme.radius.md,
       minHeight: 54,
-      marginHorizontal: theme.spacing.lg,
-      marginTop: theme.spacing.md,
       paddingHorizontal: theme.spacing.md,
     },
     searchInput: {
@@ -715,8 +658,6 @@ function createStyles(theme: ThemeTokens) {
       alignItems: 'center',
       gap: theme.spacing.sm,
       minHeight: 48,
-      marginHorizontal: theme.spacing.lg,
-      marginTop: theme.spacing.xs,
       paddingHorizontal: theme.spacing.xs,
     },
     filterBarPressed: {
@@ -739,8 +680,6 @@ function createStyles(theme: ThemeTokens) {
     nudgeRow: {
       backgroundColor: theme.warningBg,
       borderRadius: theme.radius.sm,
-      marginHorizontal: theme.spacing.lg,
-      marginTop: theme.spacing.xs,
       minHeight: 44,
       justifyContent: 'center',
       paddingHorizontal: theme.spacing.md,

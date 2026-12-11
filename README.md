@@ -50,4 +50,4 @@ npm run ios         # expo start --ios
 
 ## Status · وضعیت
 
-Version 0.3.1: standalone on-device library — import by picker, folder or share intent; classification review with filename and content suggestions; Persian search and one filter sheet; paper-and-ink UI with ruled file lists and the eight family palettes, dark/light with system-following mode; movable library folder; ZIP backup and restore; duplicate/conflict flags; trash and restore.
+Version 0.3.2: standalone on-device library — import by picker, folder or share intent; classification review with filename and content suggestions; Persian search and one filter sheet; paper-and-ink UI with ruled file lists, motion throughout (screen transitions, list entrances, press and selection feedback, all respecting reduce-motion) and the eight family palettes, dark/light with system-following mode; movable library folder; ZIP backup and restore; duplicate/conflict flags; trash and restore.

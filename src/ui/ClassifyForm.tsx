@@ -9,11 +9,13 @@
  */
 import { useMemo, useState } from 'react';
 import type { JSX } from 'react';
-import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { StyleSheet, Text, TextInput, View } from 'react-native';
 import { ALLOWED_KINDS } from '../core/types';
 import type { FileKind } from '../core/types';
 import { parseChapterLesson, parseTags } from '../library/classify';
 import type { ClassifyValues } from '../library/classify';
+import { Chip } from './controls';
+import { FocusBar } from './motion';
 import { useTheme } from './ThemeContext';
 import type { ThemeTokens } from './theme';
 
@@ -25,22 +27,10 @@ export interface ClassifyFormProps {
   showSchoolYear?: boolean;
 }
 
-function ChoiceChip({ label, active, onPress, styles }: { label: string; active: boolean; onPress: () => void; styles: ReturnType<typeof createStyles> }): JSX.Element {
-  return (
-    <Pressable
-      accessibilityRole="button"
-      accessibilityState={{ selected: active }}
-      onPress={onPress}
-      style={({ pressed }) => [styles.chip, active ? styles.chipActive : null, pressed ? styles.chipPressed : null]}
-    >
-      <Text style={[styles.chipText, active ? styles.chipTextActive : null]}>{label}</Text>
-    </Pressable>
-  );
-}
-
 export function ClassifyForm({ values, onChange, subjects, showName, showSchoolYear }: ClassifyFormProps): JSX.Element {
   const { theme } = useTheme();
   const styles = useMemo(() => createStyles(theme), [theme]);
+  const [focus, setFocus] = useState<string | null>(null);
   const [subjectText, setSubjectText] = useState(values.subject ?? '');
   const [tagsText, setTagsText] = useState(values.tags.join('، '));
   const [yearText, setYearText] = useState(values.schoolYear ?? '');
@@ -57,9 +47,12 @@ export function ClassifyForm({ values, onChange, subjects, showName, showSchoolY
           <TextInput
             value={values.name}
             onChangeText={(text) => patch({ name: text })}
+            onFocus={() => setFocus('name')}
+            onBlur={() => setFocus(null)}
             style={styles.input}
             returnKeyType="done"
           />
+          <FocusBar active={focus === 'name'} />
         </View>
       ) : null}
 
@@ -73,22 +66,24 @@ export function ClassifyForm({ values, onChange, subjects, showName, showSchoolY
           }}
           placeholder="نام درس را بنویسید"
           placeholderTextColor={theme.faint}
+          onFocus={() => setFocus('subject')}
+          onBlur={() => setFocus(null)}
           style={styles.input}
           returnKeyType="done"
         />
+        <FocusBar active={focus === 'subject'} />
         <Text style={styles.hint}>یا از پیشنهادها انتخاب کنید؛ خالی یعنی بدون درس.</Text>
         <View style={styles.chipWrap}>
-          <ChoiceChip
+          <Chip
             label="بدون درس"
             active={values.subject === null}
             onPress={() => {
               setSubjectText('');
               patch({ subject: null });
             }}
-            styles={styles}
           />
           {subjects.map((subject) => (
-            <ChoiceChip
+            <Chip
               key={subject}
               label={subject}
               active={values.subject === subject}
@@ -96,7 +91,6 @@ export function ClassifyForm({ values, onChange, subjects, showName, showSchoolY
                 setSubjectText(subject);
                 patch({ subject });
               }}
-              styles={styles}
             />
           ))}
         </View>
@@ -106,7 +100,7 @@ export function ClassifyForm({ values, onChange, subjects, showName, showSchoolY
         <Text style={styles.label}>نوع فایل</Text>
         <View style={styles.chipWrap}>
           {ALLOWED_KINDS.map((kind: FileKind) => (
-            <ChoiceChip key={kind} label={kind} active={values.kind === kind} onPress={() => patch({ kind })} styles={styles} />
+            <Chip key={kind} label={kind} active={values.kind === kind} onPress={() => patch({ kind })} />
           ))}
         </View>
       </View>
@@ -120,8 +114,11 @@ export function ClassifyForm({ values, onChange, subjects, showName, showSchoolY
             placeholder="—"
             placeholderTextColor={theme.faint}
             keyboardType="number-pad"
+            onFocus={() => setFocus('chapter')}
+            onBlur={() => setFocus(null)}
             style={[styles.input, styles.centerInput]}
           />
+          <FocusBar active={focus === 'chapter'} />
         </View>
         <View style={[styles.field, styles.halfField]}>
           <Text style={styles.label}>درس کتاب</Text>
@@ -131,8 +128,11 @@ export function ClassifyForm({ values, onChange, subjects, showName, showSchoolY
             placeholder="—"
             placeholderTextColor={theme.faint}
             keyboardType="number-pad"
+            onFocus={() => setFocus('lesson')}
+            onBlur={() => setFocus(null)}
             style={[styles.input, styles.centerInput]}
           />
+          <FocusBar active={focus === 'lesson'} />
         </View>
       </View>
 
@@ -146,9 +146,12 @@ export function ClassifyForm({ values, onChange, subjects, showName, showSchoolY
           }}
           placeholder="با ویرگول جدا کنید"
           placeholderTextColor={theme.faint}
+          onFocus={() => setFocus('tags')}
+          onBlur={() => setFocus(null)}
           style={styles.input}
           returnKeyType="done"
         />
+        <FocusBar active={focus === 'tags'} />
       </View>
 
       <View style={styles.field}>
@@ -159,8 +162,11 @@ export function ClassifyForm({ values, onChange, subjects, showName, showSchoolY
           placeholder="یادداشت (اختیاری)"
           placeholderTextColor={theme.faint}
           style={[styles.input, styles.noteInput]}
+          onFocus={() => setFocus('note')}
+          onBlur={() => setFocus(null)}
           multiline
         />
+        <FocusBar active={focus === 'note'} />
       </View>
 
       {showSchoolYear ? (
@@ -174,9 +180,12 @@ export function ClassifyForm({ values, onChange, subjects, showName, showSchoolY
             }}
             placeholder="مثلاً ۱۴۰۴-۱۴۰۵"
             placeholderTextColor={theme.faint}
+            onFocus={() => setFocus('year')}
+            onBlur={() => setFocus(null)}
             style={styles.input}
             returnKeyType="done"
           />
+          <FocusBar active={focus === 'year'} />
         </View>
       ) : null}
     </View>
@@ -216,30 +225,6 @@ function createStyles(theme: ThemeTokens) {
       flexDirection: 'row-reverse',
       flexWrap: 'wrap',
       gap: theme.spacing.sm,
-    },
-    chip: {
-      backgroundColor: theme.surface2,
-      borderRadius: theme.radius.pill,
-      minHeight: 44,
-      justifyContent: 'center',
-      paddingHorizontal: theme.spacing.lg,
-      paddingVertical: theme.spacing.sm + 2,
-    },
-    chipActive: {
-      backgroundColor: theme.text,
-    },
-    chipPressed: {
-      opacity: 0.75,
-    },
-    chipText: {
-      color: theme.text,
-      fontFamily: theme.font.medium,
-      fontSize: 14,
-      lineHeight: 24,
-      textAlign: 'right',
-    },
-    chipTextActive: {
-      color: theme.background,
     },
     input: {
       backgroundColor: theme.surface2,

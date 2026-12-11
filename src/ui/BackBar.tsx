@@ -6,8 +6,9 @@
  */
 import { useMemo } from 'react';
 import type { JSX } from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { StyleSheet, Text, View } from 'react-native';
 import { ChevronRight } from 'lucide-react-native';
+import { AnimatedPressable } from './motion';
 import { useTheme } from './ThemeContext';
 import type { ThemeTokens } from './theme';
 
@@ -21,14 +22,9 @@ export function BackBar({ title, onBack }: BackBarProps): JSX.Element {
   const styles = useMemo(() => createStyles(theme), [theme]);
   return (
     <View style={styles.bar}>
-      <Pressable
-        accessibilityRole="button"
-        accessibilityLabel="بازگشت"
-        onPress={onBack}
-        style={({ pressed }) => [styles.backButton, pressed ? styles.backPressed : null]}
-      >
+      <AnimatedPressable accessibilityLabel="بازگشت" onPress={onBack} style={styles.backButton}>
         <ChevronRight size={22} color={theme.text} strokeWidth={2.2} />
-      </Pressable>
+      </AnimatedPressable>
       {title ? (
         <Text style={styles.title} numberOfLines={1}>
           {title}
@@ -55,12 +51,7 @@ function createStyles(theme: ThemeTokens) {
     backButton: {
       width: 44,
       height: 44,
-      alignItems: 'center',
-      justifyContent: 'center',
       borderRadius: theme.radius.pill,
-    },
-    backPressed: {
-      backgroundColor: theme.surface2,
     },
     title: {
       flex: 1,

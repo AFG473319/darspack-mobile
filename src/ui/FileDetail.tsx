@@ -20,6 +20,7 @@ import { persianDigits } from '../core/normalize';
 import { FolderOpen, Pencil, Trash2 } from 'lucide-react-native';
 import { openRecordFile } from '../library/files';
 import { BackBar } from './BackBar';
+import { AnimatedPressable, FadeRise } from './motion';
 import { useTheme } from './ThemeContext';
 import type { ThemeTokens } from './theme';
 
@@ -95,25 +96,27 @@ export function FileDetail({ file, issue, onBack, onEdit, onTrash, onOpenFile }:
       <BackBar title="جزئیات فایل" onBack={onBack} />
 
       <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
-        <Text style={styles.title}>{file.name}</Text>
+        <FadeRise>
+          <Text style={styles.title}>{file.name}</Text>
+        </FadeRise>
 
         {file.kind && badgeColor ? (
-          <View style={styles.kindRow}>
+          <FadeRise delay={40} style={styles.kindRow}>
             <View style={[styles.spine, { backgroundColor: badgeColor }]} />
             <Text style={[styles.kindText, { color: badgeColor }]}>{file.kind}</Text>
-          </View>
+          </FadeRise>
         ) : null}
 
         {!file.available ? (
-          <View style={styles.warning}>
+          <FadeRise delay={60} rise={6} style={styles.warning}>
             <Text style={styles.warningText}>
               این فایل روی گوشی پیدا نشد؛ نسخهٔ ذخیره‌شده در دسترس نیست.
             </Text>
-          </View>
+          </FadeRise>
         ) : null}
 
         {issue ? (
-          <View style={styles.issueBox}>
+          <FadeRise delay={60} rise={6} style={styles.issueBox}>
             <Text style={styles.issueTitle}>
               {issue.kind === 'duplicate' ? 'محتوای تکراری' : 'نسخه‌های متفاوت با نام یکسان'}
             </Text>
@@ -134,44 +137,40 @@ export function FileDetail({ file, issue, onBack, onEdit, onTrash, onOpenFile }:
                 </Text>
               </Pressable>
             ))}
-          </View>
+          </FadeRise>
         ) : null}
 
-        <View style={styles.metaList}>
+        <FadeRise delay={80} style={styles.metaList}>
           {metaItems(file).map((item) => (
             <View key={item.label} style={styles.metaRow}>
               <Text style={styles.metaLabel}>{item.label}</Text>
               <Text style={styles.metaValue}>{item.value}</Text>
             </View>
           ))}
-        </View>
+        </FadeRise>
 
         {file.note ? (
-          <View style={styles.noteBox}>
+          <FadeRise delay={120} style={styles.noteBox}>
             <Text style={styles.metaLabel}>یادداشت</Text>
             <Text style={styles.noteText}>{file.note}</Text>
-          </View>
+          </FadeRise>
         ) : null}
 
         {file.tags && file.tags.length > 0 ? (
-          <View style={styles.tags}>
+          <FadeRise delay={150} style={styles.tags}>
             {file.tags.map((tag) => (
               <View key={tag} style={styles.tag}>
                 <Text style={styles.tagText}>{tag}</Text>
               </View>
             ))}
-          </View>
+          </FadeRise>
         ) : null}
 
-        <Pressable
-          accessibilityRole="button"
+        <AnimatedPressable
           disabled={!canOpen || opening}
           onPress={handleOpen}
-          style={({ pressed }) => [
-            styles.primaryButton,
-            canOpen ? null : styles.primaryDisabled,
-            pressed && canOpen ? styles.primaryPressed : null,
-          ]}
+          style={[styles.primaryButton, canOpen ? null : styles.primaryDisabled]}
+          innerStyle={styles.primaryButtonInner}
         >
           {opening ? (
             <ActivityIndicator color={theme.onAccent} />
@@ -183,9 +182,9 @@ export function FileDetail({ file, issue, onBack, onEdit, onTrash, onOpenFile }:
               </Text>
             </>
           )}
-        </Pressable>
+        </AnimatedPressable>
 
-        <View style={styles.secondaryRow}>
+        <FadeRise delay={120} style={styles.secondaryRow}>
           <Pressable
             accessibilityRole="button"
             onPress={onEdit}
@@ -202,7 +201,7 @@ export function FileDetail({ file, issue, onBack, onEdit, onTrash, onOpenFile }:
             <Trash2 size={17} color={theme.danger} strokeWidth={2} />
             <Text style={styles.dangerText}>سطل زباله</Text>
           </Pressable>
-        </View>
+        </FadeRise>
 
         {openError ? <Text style={styles.errorText}>{openError}</Text> : null}
       </ScrollView>
@@ -359,15 +358,15 @@ function createStyles(theme: ThemeTokens) {
       textAlign: 'right',
     },
     primaryButton: {
-      flexDirection: 'row-reverse',
-      gap: theme.spacing.sm,
       backgroundColor: theme.accent,
       borderRadius: theme.radius.md,
-      alignItems: 'center',
-      justifyContent: 'center',
       minHeight: 54,
-      paddingVertical: theme.spacing.md,
       marginTop: theme.spacing.xl,
+    },
+    primaryButtonInner: {
+      flexDirection: 'row-reverse',
+      gap: theme.spacing.sm,
+      paddingVertical: theme.spacing.md,
     },
     primaryPressed: {
       opacity: 0.85,

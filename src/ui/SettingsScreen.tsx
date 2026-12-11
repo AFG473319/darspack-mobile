@@ -4,10 +4,12 @@
  * and library statistics. Sections are grouped rows on one filled
  * surface per section, separated by hairlines — no card-in-card borders.
  */
-import { useMemo } from 'react';
+import { useEffect, useMemo, useRef } from 'react';
 import type { JSX, ReactNode } from 'react';
 import {
   ActivityIndicator,
+  Animated,
+  Easing,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -18,6 +20,7 @@ import {
 import { Archive, FileUp, FolderOpen, Monitor, Moon } from 'lucide-react-native';
 import { persianDigits } from '../core/normalize';
 import { BackBar } from './BackBar';
+import { AnimatedPressable, FadeRise, usePop } from './motion';
 import { useTheme } from './ThemeContext';
 import { THEME_FAMILIES } from './theme';
 import type { ThemeFamily, ThemeTokens } from './theme';
@@ -42,6 +45,29 @@ export interface SettingsScreenProps {
   onBack: () => void;
 }
 
+/** Colour dot that pops when its family becomes the active one. */
+function Swatch({
+  active,
+  swatch,
+  styles,
+}: {
+  active: boolean;
+  swatch: string;
+  styles: ReturnType<typeof createStyles>;
+}): JSX.Element {
+  const { theme } = useTheme();
+  const pop = usePop(active);
+  return (
+    <Animated.View
+      style={[
+        styles.swatch,
+        pop,
+        { backgroundColor: swatch, borderColor: active ? theme.accent : theme.border },
+      ]}
+    />
+  );
+}
+
 function fa(n: number): string {
   return persianDigits(String(n));
 }
@@ -57,19 +83,31 @@ function Segment({
   styles: ReturnType<typeof createStyles>;
   children: ReactNode;
 }): JSX.Element {
+  const { theme } = useTheme();
+  const anim = useRef(new Animated.Value(active ? 1 : 0)).current;
+  useEffect(() => {
+    Animated.timing(anim, {
+      toValue: active ? 1 : 0,
+      duration: 180,
+      easing: Easing.out(Easing.cubic),
+      useNativeDriver: true,
+    }).start();
+  }, [active, anim]);
+  const backgroundColor = anim.interpolate({
+    inputRange: [0, 1],
+    outputRange: [theme.surface2, theme.accentDim],
+  });
   return (
-    <Pressable
-      accessibilityRole="button"
-      accessibilityState={{ selected: active }}
-      onPress={onPress}
-      style={({ pressed }) => [
-        styles.segment,
-        active ? styles.segmentActive : null,
-        pressed ? styles.segmentPressed : null,
-      ]}
-    >
-      {children}
-    </Pressable>
+    <Animated.View style={[styles.segment, { backgroundColor }]}>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityState={{ selected: active }}
+        onPress={onPress}
+        style={styles.segmentPress}
+      >
+        {children}
+      </Pressable>
+    </Animated.View>
   );
 }
 
@@ -101,6 +139,7 @@ export function SettingsScreen(props: SettingsScreenProps): JSX.Element {
       <BackBar title="تنظیمات" onBack={onBack} />
 
       <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
+        <FadeRise>
         <Text style={styles.sectionTitle}>تم رنگی</Text>
         <View style={styles.card}>
           <View style={styles.segmentRow}>
@@ -109,15 +148,7 @@ export function SettingsScreen(props: SettingsScreenProps): JSX.Element {
                 const active = family === key;
                 return (
                   <Segment key={key} active={active} onPress={() => onFamilyChange(key)} styles={styles}>
-                    <View
-                      style={[
-                        styles.swatch,
-                        {
-                          backgroundColor: entry.swatch,
-                          borderColor: active ? theme.accent : theme.border,
-                        },
-                      ]}
-                    />
+                    <Swatch active={active} swatch={entry.swatch} styles={styles} />
                     <Text style={[styles.segmentText, active ? styles.segmentTextActive : null]}>
                       {entry.label}
                     </Text>
@@ -127,7 +158,9 @@ export function SettingsScreen(props: SettingsScreenProps): JSX.Element {
             )}
           </View>
         </View>
+        </FadeRise>
 
+        <FadeRise delay={60}>
         <Text style={styles.sectionTitle}>حالت نمایش</Text>
         <View style={styles.card}>
           <View style={[styles.switchRow, followSystem ? styles.switchRowDimmed : null]}>
@@ -158,7 +191,9 @@ export function SettingsScreen(props: SettingsScreenProps): JSX.Element {
             />
           </View>
         </View>
+        </FadeRise>
 
+        <FadeRise delay={120}>
         <Text style={styles.sectionTitle}>تشخیص خودکار</Text>
         <View style={styles.card}>
           <View style={styles.switchRow}>
@@ -176,7 +211,9 @@ export function SettingsScreen(props: SettingsScreenProps): JSX.Element {
             />
           </View>
         </View>
+        </FadeRise>
 
+        <FadeRise delay={180}>
         <Text style={styles.sectionTitle}>پوشهٔ کتابخانه</Text>
         <View style={styles.card}>
           <Text style={styles.rowTitle}>
@@ -203,52 +240,56 @@ export function SettingsScreen(props: SettingsScreenProps): JSX.Element {
             </View>
           ) : (
             <View style={styles.buttonRow}>
-              <Pressable
-                accessibilityRole="button"
+              <AnimatedPressable
                 onPress={onChangeLibraryDirectory}
-                style={({ pressed }) => [styles.actionButton, pressed ? styles.actionPressed : null]}
+                style={styles.actionButton}
+                innerStyle={styles.actionButtonInner}
               >
                 <FolderOpen size={18} color={theme.text} strokeWidth={2} />
                 <Text style={styles.actionText}>تغییر پوشه</Text>
-              </Pressable>
+              </AnimatedPressable>
               {libraryUri ? (
-                <Pressable
-                  accessibilityRole="button"
+                <AnimatedPressable
                   onPress={onResetLibraryDirectory}
-                  style={({ pressed }) => [styles.actionButton, pressed ? styles.actionPressed : null]}
+                  style={styles.actionButton}
+                  innerStyle={styles.actionButtonInner}
                 >
                   <Text style={styles.actionText}>بازگشت به فضای داخلی</Text>
-                </Pressable>
+                </AnimatedPressable>
               ) : null}
             </View>
           )}
         </View>
+        </FadeRise>
 
+        <FadeRise delay={240}>
         <Text style={styles.sectionTitle}>پشتیبان</Text>
         <View style={styles.card}>
           <Text style={styles.rowHint}>
             یک فایل ZIP از همهٔ فایل‌ها و فهرست کتابخانه ساخته می‌شود؛ آن را جایی امن نگه دارید.
           </Text>
           <View style={styles.buttonRow}>
-            <Pressable
-              accessibilityRole="button"
+            <AnimatedPressable
               onPress={onExportBackup}
-              style={({ pressed }) => [styles.actionButton, pressed ? styles.actionPressed : null]}
+              style={styles.actionButton}
+              innerStyle={styles.actionButtonInner}
             >
               <Archive size={18} color={theme.text} strokeWidth={2} />
               <Text style={styles.actionText}>ساخت پشتیبان</Text>
-            </Pressable>
-            <Pressable
-              accessibilityRole="button"
+            </AnimatedPressable>
+            <AnimatedPressable
               onPress={onRestoreBackup}
-              style={({ pressed }) => [styles.actionButton, pressed ? styles.actionPressed : null]}
+              style={styles.actionButton}
+              innerStyle={styles.actionButtonInner}
             >
               <FileUp size={18} color={theme.text} strokeWidth={2} />
               <Text style={styles.actionText}>بازیابی پشتیبان</Text>
-            </Pressable>
+            </AnimatedPressable>
           </View>
         </View>
+        </FadeRise>
 
+        <FadeRise delay={300}>
         <Text style={styles.sectionTitle}>کتابخانه</Text>
         <View style={styles.card}>
           <View style={styles.statRow}>
@@ -264,8 +305,11 @@ export function SettingsScreen(props: SettingsScreenProps): JSX.Element {
             <Text style={styles.statValue}>{fa(stats.trashed)}</Text>
           </View>
         </View>
+        </FadeRise>
 
-        <Text style={styles.about}>درس‌پک موبایل — کتابخانهٔ درسی روی گوشی، آفلاین و فارسی.</Text>
+        <FadeRise delay={340}>
+          <Text style={styles.about}>درس‌پک موبایل — کتابخانهٔ درسی روی گوشی، آفلاین و فارسی.</Text>
+        </FadeRise>
       </ScrollView>
     </View>
   );
@@ -303,18 +347,15 @@ function createStyles(theme: ThemeTokens) {
     segment: {
       flex: 1,
       minHeight: 64,
-      backgroundColor: theme.surface2,
       borderRadius: theme.radius.md,
+      overflow: 'hidden',
+    },
+    segmentPress: {
+      flex: 1,
       alignItems: 'center',
       justifyContent: 'center',
       gap: theme.spacing.xs + 2,
       paddingVertical: theme.spacing.sm,
-    },
-    segmentActive: {
-      backgroundColor: theme.accentDim,
-    },
-    segmentPressed: {
-      opacity: 0.75,
     },
     segmentText: {
       color: theme.muted,
@@ -403,12 +444,15 @@ function createStyles(theme: ThemeTokens) {
       marginTop: theme.spacing.md,
     },
     actionButton: {
-      flexDirection: 'row-reverse',
-      alignItems: 'center',
-      gap: theme.spacing.sm,
       borderRadius: theme.radius.md,
       backgroundColor: theme.surface2,
       minHeight: 48,
+    },
+    actionButtonInner: {
+      flexDirection: 'row-reverse',
+      alignItems: 'center',
+      justifyContent: 'center',
+      gap: theme.spacing.sm,
       paddingHorizontal: theme.spacing.md,
       paddingVertical: theme.spacing.sm,
     },

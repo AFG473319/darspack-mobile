@@ -134,12 +134,16 @@ function AppShell(): JSX.Element {
 
   const learned = useMemo(() => loadHintsFromVotes(hintVotes), [hintVotes]);
 
-  // Screen transition: a short fade on change — nothing else moves.
+  // Screen transition: fade + slight rise on every screen change.
   const screenAnim = useRef(new Animated.Value(1)).current;
+  const screenTranslateY = useMemo(
+    () => screenAnim.interpolate({ inputRange: [0, 1], outputRange: [12, 0] }),
+    [screenAnim],
+  );
   const screenKey = `${screen.name}:${screen.name === 'detail' || screen.name === 'edit' ? screen.id : ''}:${screen.name === 'import' ? screen.ids.join(',') : ''}`;
   useEffect(() => {
     screenAnim.setValue(0);
-    Animated.timing(screenAnim, { toValue: 1, duration: 160, useNativeDriver: true }).start();
+    Animated.timing(screenAnim, { toValue: 1, duration: 220, useNativeDriver: true }).start();
   }, [screenKey, screenAnim]);
 
   const persist = (next: Catalog): void => {
@@ -737,7 +741,13 @@ function AppShell(): JSX.Element {
   return (
       <SafeAreaView style={styles.root}>
         <StatusBar style={isLightPalette(paletteName) ? 'dark' : 'light'} />
-        <Animated.View style={{ flex: 1, opacity: screenAnim }}>
+        <Animated.View
+          style={{
+            flex: 1,
+            opacity: screenAnim,
+            transform: [{ translateY: screenTranslateY }],
+          }}
+        >
         {!loaded ? (
           <View style={styles.loading}>
             <Text style={styles.loadingTitle}>درس‌پک</Text>
