@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """Derive clean app-only images from raw emulator captures.
 
-Raw captures are full-screen emulator screencaps. The clean set
-crops the system-bar strips (top/bottom pixel counts for the
-emulator profile used by the workflow; see shots/README.md) so the
-images show app content only, ready for the website/README. Raw
-captures are kept untouched for bug diagnosis.
+Raw captures are full-screen emulator screencaps. System bars are
+hidden at capture time (immersive mode plus the harness's hidden
+status bar), so the clean set crops nothing by default; --top and
+--bottom remain as tuning knobs for profiles where bars show
+(see shots/README.md). Raw captures are kept untouched for bug
+diagnosis.
 
 Also builds contact-sheet.png: a labeled thumbnail grid of the
 clean set for a quick whole-app overview.
@@ -48,8 +49,8 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--raw", required=True, help="directory of raw captures")
     parser.add_argument("--out", required=True, help="directory for clean images")
-    parser.add_argument("--top", type=int, default=64, help="pixels cropped from the top")
-    parser.add_argument("--bottom", type=int, default=56, help="pixels cropped from the bottom")
+    parser.add_argument("--top", type=int, default=0, help="pixels cropped from the top")
+    parser.add_argument("--bottom", type=int, default=0, help="pixels cropped from the bottom")
     parser.add_argument("--cols", type=int, default=6, help="contact-sheet columns")
     parser.add_argument("--thumb-width", type=int, default=270, help="contact-sheet thumbnail width")
     args = parser.parse_args()

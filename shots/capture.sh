@@ -20,7 +20,7 @@ trap 'adb logcat -d > "$OUT/logcat.txt" 2>/dev/null || true' ERR
 # Wake the device and keep system bars out of the frame.
 adb shell input keyevent 224 || true
 adb shell wm dismiss-keyguard || true
-adb shell settings put global policy_control immersive.navigation=* || true
+adb shell settings put global policy_control immersive.full=* || true
 adb shell settings put system screen_off_timeout 600000 || true
 
 adb shell am force-stop "$PACKAGE" || true
@@ -47,7 +47,7 @@ PYEOF
 launch() {
   local id="$1" palette="$2"
   adb shell am start -a android.intent.action.VIEW \
-    -d "'darspack://shots?scene=${id}&palette=${palette}'" > /dev/null
+    -d "'darspack://shots?scene=${id}&palette=${palette}'" > /dev/null < /dev/null
 }
 
 # Cold start is slow (process + JS bundle + fonts); warm up on the
@@ -58,17 +58,24 @@ echo "warming up on $FIRST_ID ($FIRST_PALETTE)"
 launch "$FIRST_ID" "$FIRST_PALETTE"
 sleep 6
 
+# Entries are read on fd 3: adb inside the loop inherits stdin, and
+# adb shell would consume the remaining entries if the loop read fd 0.
 count=0
-while IFS=$'\t' read -r id palette; do
+while IFS=$'\t' read -r id palette <&3; do
   echo "shot $id ($palette)"
   launch "$id" "$palette"
   sleep "$SETTLE"
-  adb exec-out screencap -p > "$OUT/raw/${id}__${palette}.png"
+  adb exec-out screencap -p > "$OUT/raw/${id}__${palette}.png" < /dev/null
   if [ ! -s "$OUT/raw/${id}__${palette}.png" ]; then
     echo "empty capture for $id ($palette)" >&2
     exit 1
   fi
   count=$((count + 1))
-done < "$ENTRIES"
+done 3< "$ENTRIES"
 
+expected="$(wc -l < "$ENTRIES" | tr -d ' ')"
+if [ "$count" -ne "$expected" ]; then
+  echo "captured $count of $expected manifest entries" >&2
+  exit 1
+fi
 echo "captured $count screenshots into $OUT/raw"

@@ -43,12 +43,13 @@ screens. Copy chosen `clean/` images wherever they are needed
 ## Emulator profile and crop tuning
 
 Profile: Pixel 6 class AVD, API 35, `google_apis`, x86_64,
-1080×2400. The clean set crops `--top`/`--bottom` pixels (defaults
-64/56 in `shots/crop.py`, sized for that profile's system bars; the
-driver also hides the bars via immersive mode). If a run shows
-bars still visible in `clean/` or the crop biting into app content,
-adjust the two defaults in `shots/crop.py` and re-run — `raw/` is
-never modified, so re-deriving needs no new captures.
+1080×2400. System bars are hidden at capture time (the harness
+root hides the status bar and the driver sets immersive-full on
+the emulator), so the clean set crops nothing by default
+(`--top`/`--bottom` 0/0 in `shots/crop.py`). If a profile change
+shows bars in `clean/`, set the two crop defaults in
+`shots/crop.py` and re-derive from the downloaded `raw/` set —
+no new capture run is needed for crop-only changes.
 
 ## Adding a scene
 
