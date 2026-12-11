@@ -8,7 +8,7 @@
  * cards: a hairline between files, a coloured spine for the kind.
  */
 import { useEffect, useMemo, useRef, useState } from 'react';
-import type { JSX } from 'react';
+import type { ComponentRef, JSX } from 'react';
 import {
   ActivityIndicator,
   Animated,
@@ -168,7 +168,7 @@ export function LibraryScreen({
   // anchor row and auto-scrolls near the list edges. Refs (not state)
   // drive the responder handlers so they never see stale values.
   const listRef = useRef<FlatList<LibraryFile> | null>(null);
-  const listWrapRef = useRef<View>(null);
+  const listWrapRef = useRef<ComponentRef<typeof View>>(null);
   const rowHeightsRef = useRef(new Map<number, number>());
   const scrollOffsetRef = useRef(0);
   const selectionModeRef = useRef(selectionMode);
@@ -365,7 +365,8 @@ export function LibraryScreen({
   const listPanResponder = useMemo(
     () =>
       PanResponder.create({
-        onPanResponderCapture: () => scrubArmedRef.current,
+        onStartShouldSetPanResponderCapture: () => scrubArmedRef.current,
+        onMoveShouldSetPanResponderCapture: () => scrubArmedRef.current,
         onPanResponderTerminationRequest: () => scrubArmedRef.current,
         onPanResponderGrant: (event) => scrubToPageY(event.nativeEvent.pageY),
         onPanResponderMove: (event) => scrubToPageY(event.nativeEvent.pageY),
