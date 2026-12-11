@@ -1,8 +1,9 @@
 /**
  * Settings (تنظیمات): appearance (system/dark/light/green), content
- * detection toggle, library directory, backup/restore, and library
- * statistics. Rows follow the modern settings-list pattern: grouped
- * sections, 56px rows, switches and segmented controls.
+ * detection toggle, library directory, backup/restore, LAN sync with
+ * the desktop app, and library statistics. Rows follow the modern
+ * settings-list pattern: grouped sections, 56px rows, switches and
+ * segmented controls.
  */
 import { useMemo, useRef } from 'react';
 import type { JSX, ReactNode } from 'react';
@@ -16,7 +17,7 @@ import {
   Text,
   View,
 } from 'react-native';
-import { Archive, FileUp, FolderOpen, Monitor, Moon } from 'lucide-react-native';
+import { Archive, FileUp, FolderOpen, Monitor, Moon, RefreshCw } from 'lucide-react-native';
 import { persianDigits } from '../core/normalize';
 import { BackBar } from './BackBar';
 import { useTheme } from './ThemeContext';
@@ -39,6 +40,7 @@ export interface SettingsScreenProps {
   onResetLibraryDirectory: () => void;
   onExportBackup: () => void;
   onRestoreBackup: () => void;
+  onOpenSync: () => void;
   stats: { files: number; subjects: number; trashed: number };
   onBack: () => void;
 }
@@ -107,6 +109,7 @@ export function SettingsScreen(props: SettingsScreenProps): JSX.Element {
     onCancelBusy,
     onExportBackup,
     onRestoreBackup,
+    onOpenSync,
     stats,
     onBack,
   } = props;
@@ -270,6 +273,25 @@ export function SettingsScreen(props: SettingsScreenProps): JSX.Element {
             >
               <FileUp size={18} color={theme.text} strokeWidth={2} />
               <Text style={styles.actionText}>بازیابی پشتیبان</Text>
+            </Pressable>
+          </View>
+        </View>
+
+        {/* LAN sync with the desktop app */}
+        <Text style={styles.sectionTitle}>همگام‌سازی</Text>
+        <View style={styles.card}>
+          <Text style={styles.rowHint}>
+            کتابخانهٔ گوشی و رایانه روی وای‌فای یکی می‌شوند: فایل‌های تازهٔ هر دو طرف ردوبدل
+            می‌شود و اطلاعات خالی کامل می‌شود. حذف‌ها همگام نمی‌شوند.
+          </Text>
+          <View style={styles.buttonRow}>
+            <Pressable
+              accessibilityRole="button"
+              onPress={onOpenSync}
+              style={({ pressed }) => [styles.actionButton, pressed ? styles.actionPressed : null]}
+            >
+              <RefreshCw size={18} color={theme.text} strokeWidth={2} />
+              <Text style={styles.actionText}>همگام‌سازی با رایانه</Text>
             </Pressable>
           </View>
         </View>
