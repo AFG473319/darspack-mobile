@@ -11,6 +11,7 @@ import { EditScreen } from '../ui/EditScreen';
 import { FileDetail } from '../ui/FileDetail';
 import { ImportReviewScreen } from '../ui/ImportReviewScreen';
 import { LibraryScreen } from '../ui/LibraryScreen';
+import { OnboardingScreen } from '../ui/OnboardingScreen';
 import type { LibraryScreenProps } from '../ui/LibraryScreen';
 import { SettingsScreen } from '../ui/SettingsScreen';
 import type { SettingsScreenProps } from '../ui/SettingsScreen';
@@ -93,6 +94,7 @@ function settingsScene(extra: Partial<SettingsScreenProps> = {}): JSX.Element {
       detectFromContent
       onDetectFromContentChange={noop}
       libraryUri={null}
+      downloadsUri="content://example/external/downloads"
       libraryBusy={null}
       onChangeLibraryDirectory={noop}
       onResetLibraryDirectory={noop}
@@ -255,6 +257,8 @@ export function renderShotScene(id: ShotSceneId): JSX.Element {
       return syncScene({ initialPhase: { kind: 'result', result: SHOT_SYNC_RESULT } });
     case 'sync-result-cancelled':
       return syncScene({ initialPhase: { kind: 'result', result: SHOT_SYNC_RESULT_CANCELLED } });
+    case 'onboarding':
+      return <OnboardingScreen onFinish={noop} />;
   }
   return libraryScene();
 }
