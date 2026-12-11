@@ -11,9 +11,25 @@
  * touched. Opening a file hands it to the platform viewer.
  */
 import { Directory, File, FileMode, Paths } from 'expo-file-system';
+import * as Sharing from 'expo-sharing';
 import type { LibraryFile } from '../core/types';
-import { decodeUtf8Lenient, officeSampleText, pdfSampleText } from './contentText';
-import { baseName, extensionOf } from './filenames';
+import {
+  decodeUtf8Lenient,
+  findZipEocd,
+  inflateZipEntry,
+  officeTextFromEntries,
+  officeWantedParts,
+  parseZipCentralDirectory,
+  pdfSampleText,
+  zipEntryDataOffset,
+} from './contentText';
+import {
+  baseName,
+  ensureExtension,
+  extensionOf,
+  mimeTypeOf,
+  sanitizeFileName,
+} from './filenames';
 
 const MAX_FOLDER_FILES = 500;
 const MAX_FOLDER_DEPTH = 4;
@@ -104,15 +120,41 @@ function isImportCancelled(e: unknown): boolean {
 }
 
 /**
- * Stream-copy fallback for sources the native copy cannot handle
- * (some SAF content:// providers): read the source through a read-only
- * handle and write the destination in chunks, so large files are never
- * held in memory whole. Checks the cancel token between chunks and
- * removes the partial destination when cancelled.
+ * Race a promise against a cancel token. Native operations (copy,
+ * digest) cannot be interrupted once started; this lets the caller
+ * stop waiting immediately on cancel while the native work finishes
+ * in the background, with `cleanup` run once it settles.
  */
-async function streamCopy(source: File, dest: File, token?: CancelToken): Promise<void> {
-  if (dest.exists) dest.delete();
-  dest.create();
+export async function raceWithCancellation<T>(
+  promise: Promise<T>,
+  token: CancelToken,
+  cleanup?: () => void,
+): Promise<T> {
+  let timer: ReturnType<typeof setInterval> | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<T>((_resolve, reject) => {
+        timer = setInterval(() => {
+          if (token.cancelled) {
+            if (cleanup) promise.then(cleanup, cleanup);
+            reject(new Error(IMPORT_CANCELLED));
+          }
+        }, 100);
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) clearInterval(timer);
+  }
+}
+
+/**
+ * Stream a source file onto an already-created destination in chunks,
+ * so large files are never held in memory whole. Checks the cancel
+ * token between chunks; the caller decides what happens to a partial
+ * destination.
+ */
+async function copyOntoExistingFile(source: File, dest: File, token?: CancelToken): Promise<void> {
   const sourceHandle = source.open(FileMode.ReadOnly);
   const destHandle = dest.open(FileMode.WriteOnly);
   let aborted = false;
@@ -122,7 +164,7 @@ async function streamCopy(source: File, dest: File, token?: CancelToken): Promis
         aborted = true;
         break;
       }
-      const chunk = await sourceHandle.readBytes(64 * 1024);
+      const chunk = await sourceHandle.readBytes(1024 * 1024);
       if (chunk.length === 0) break;
       await destHandle.writeBytes(chunk);
     }
@@ -139,8 +181,23 @@ async function streamCopy(source: File, dest: File, token?: CancelToken): Promis
     }
   }
   if (aborted) {
-    eraseQuiet(dest);
     throw new Error(IMPORT_CANCELLED);
+  }
+}
+
+/**
+ * Stream-copy fallback for sources the native copy cannot handle
+ * (some SAF content:// providers): writes a fresh destination and
+ * removes it again when the copy is cancelled.
+ */
+async function streamCopy(source: File, dest: File, token?: CancelToken): Promise<void> {
+  if (dest.exists) dest.delete();
+  dest.create();
+  try {
+    await copyOntoExistingFile(source, dest, token);
+  } catch (e) {
+    if (isImportCancelled(e)) eraseQuiet(dest);
+    throw e;
   }
 }
 
@@ -266,13 +323,128 @@ export async function writeStoredFile(
   return dest;
 }
 
-/** Open a stored file in the platform viewer (external app on Android). */
+/** URI of a record's stored copy (its on-device address). */
+export function recordFileUri(file: LibraryFile): string {
+  return recordFile(file).uri;
+}
+
+function mimeForRecord(file: LibraryFile, target: File): string | undefined {
+  const mime =
+    mimeTypeOf(file.name) ||
+    mimeTypeOf(file.originalName ?? '') ||
+    mimeTypeOf(storedNameOf(file)) ||
+    target.type;
+  return mime || undefined;
+}
+
+async function shareFileUri(uri: string, mime: string | undefined, title: string): Promise<void> {
+  if (!(await Sharing.isAvailableAsync())) {
+    throw new Error('اشتراک‌گذاری روی این گوشی در دسترس نیست.');
+  }
+  const options: { dialogTitle: string; mimeType?: string } = { dialogTitle: title };
+  if (mime) options.mimeType = mime;
+  await Sharing.shareAsync(uri, options);
+}
+
+/** Share a record's stored file through the system share sheet. */
+export async function shareRecordFile(file: LibraryFile): Promise<void> {
+  const target = recordFile(file);
+  if (!target.exists) {
+    throw new Error('فایل روی گوشی پیدا نشد.');
+  }
+  await shareFileUri(target.uri, mimeForRecord(file, target), file.name);
+}
+
+/**
+ * ASCII-named copy of a stored file in the cache directory. Some
+ * viewers and providers mishandle stored names with Persian text or
+ * spaces, so the open/share fallback hands them this plain name.
+ * Left in the cache (system-purgeable); never deleted right after
+ * hand-off because the receiving app may still be reading it.
+ */
+async function cacheCopyOf(file: LibraryFile, source: File): Promise<File> {
+  const ext = extensionOf(file.name) || extensionOf(file.originalName ?? '') || extensionOf(storedNameOf(file));
+  const dest = new File(Paths.cache, `darspack-${file.id}-${Date.now()}${ext}`);
+  await copyFileRobust(source, dest);
+  return dest;
+}
+
+/**
+ * Open a stored file in the platform viewer (external app on Android).
+ *
+ * The MIME type is passed explicitly: deriving it from the stored
+ * file fails for some locations (SAF folders, Persian names), which
+ * leaves Android with no app to open the file. When no viewer
+ * handles the type, fall back to a plainly-named cache copy and
+ * finally to the share sheet, so the file stays reachable either way.
+ */
 export async function openRecordFile(file: LibraryFile): Promise<void> {
   const target = recordFile(file);
   if (!target.exists) {
     throw new Error('فایل روی گوشی پیدا نشد.');
   }
-  await target.preview();
+  const mime = mimeForRecord(file, target);
+  let lastError: unknown = null;
+  try {
+    await target.preview({ title: file.name, mimeType: mime });
+    return;
+  } catch (e) {
+    lastError = e;
+  }
+  try {
+    const copy = await cacheCopyOf(file, target);
+    try {
+      await copy.preview({ title: file.name, mimeType: mime });
+      return;
+    } catch (e) {
+      lastError = e;
+    }
+    await shareFileUri(copy.uri, mime, file.name);
+    return;
+  } catch (e) {
+    lastError = e;
+  }
+  throw lastError instanceof Error ? lastError : new Error('باز کردن فایل ناموفق بود.');
+}
+
+/** System folder picker (used once to choose the Downloads folder). */
+export async function pickDownloadsDirectory(): Promise<Directory | null> {
+  const dir = await Directory.pickDirectoryAsync();
+  return dir ?? null;
+}
+
+/**
+ * Copy a record's stored file into a user-picked folder (the system
+ * Downloads folder) under its display name, keeping the extension
+ * from the stored name when the display name lost it. The picked
+ * folder is a SAF `content://` tree on Android, so the destination
+ * is created through the directory API and filled by streaming.
+ */
+export async function saveRecordToDirectory(file: LibraryFile, dirUri: string): Promise<File> {
+  const source = recordFile(file);
+  if (!source.exists) {
+    throw new Error('فایل روی گوشی پیدا نشد.');
+  }
+  const ext =
+    extensionOf(file.name) ||
+    extensionOf(file.originalName ?? '') ||
+    extensionOf(storedNameOf(file));
+  const destName = ensureExtension(sanitizeFileName(file.name), ext);
+  const mime = mimeTypeOf(destName) || mimeForRecord(file, source) || null;
+  const dir = new Directory(dirUri);
+  let dest: File;
+  try {
+    dest = dir.createFile(destName, mime);
+  } catch {
+    dest = new File(dir, destName);
+    if (dest.exists) dest.delete();
+    dest.create();
+  }
+  await copyOntoExistingFile(source, dest);
+  if (source.size > 0 && dest.size > 0 && dest.size !== source.size) {
+    throw new Error('کپی فایل کامل نشد؛ فضای کافی یا مجوز پوشه را بررسی کنید.');
+  }
+  return dest;
 }
 
 export interface PickedSource {
@@ -335,18 +507,23 @@ export async function pickFolderFiles(): Promise<PickedSource[] | null> {
 
 const TEXT_PREFIX_BYTES = 256 * 1024;
 const PDF_PREFIX_BYTES = 4 * 1024 * 1024;
-const OFFICE_MAX_BYTES = 64 * 1024 * 1024;
 const TEXT_SUFFIXES: readonly string[] = ['.txt', '.md', '.csv', '.json', '.log'];
 const OFFICE_SUFFIXES: readonly string[] = ['.docx', '.pptx', '.odt', '.odp'];
+// Tail window for the ZIP end-of-central-directory search (record +
+// maximum comment + Zip64 locator).
+const ZIP_TAIL_BYTES = 66000;
+const MAX_ZIP_CENTRAL_BYTES = 8 * 1024 * 1024;
+const MAX_ZIP_ENTRY_COMPRESSED = 32 * 1024 * 1024;
 
 /** Read up to `maxBytes` from the start of a file, in chunks. */
-export async function readFileBytes(file: File, maxBytes: number): Promise<Uint8Array> {
+export async function readFileBytes(file: File, maxBytes: number, token?: CancelToken): Promise<Uint8Array> {
   const handle = file.open(FileMode.ReadOnly);
   const chunks: Uint8Array[] = [];
   let total = 0;
   try {
     while (total < maxBytes) {
-      const want = Math.min(64 * 1024, maxBytes - total);
+      if (token?.cancelled) throw new Error(IMPORT_CANCELLED);
+      const want = Math.min(512 * 1024, maxBytes - total);
       const chunk = await handle.readBytes(want);
       if (chunk.length === 0) break;
       chunks.push(chunk);
@@ -369,26 +546,69 @@ export async function readFileBytes(file: File, maxBytes: number): Promise<Uint8
 }
 
 /**
+ * Read only the wanted Office parts out of a ZIP archive: the central
+ * directory (from the archive tail) locates them, and each part is
+ * seek-read and inflated on its own — the rest of the archive (media,
+ * embedded files) is never read or decompressed.
+ */
+async function readOfficeParts(file: File, ext: string, token?: CancelToken): Promise<Map<string, Uint8Array>> {
+  const wanted = new Set(officeWantedParts(ext));
+  const entries = new Map<string, Uint8Array>();
+  const size = file.size;
+  if (!size || wanted.size === 0) return entries;
+  const handle = file.open(FileMode.ReadOnly);
+  try {
+    const tailLen = Math.min(size, ZIP_TAIL_BYTES);
+    handle.offset = size - tailLen;
+    const tail = await handle.readBytes(tailLen);
+    const eocd = findZipEocd(tail, size - tailLen);
+    if (!eocd || eocd.cdSize > MAX_ZIP_CENTRAL_BYTES) return entries;
+    handle.offset = eocd.cdOffset;
+    const central = await handle.readBytes(eocd.cdSize);
+    for (const info of parseZipCentralDirectory(central)) {
+      if (!wanted.has(info.name) || info.compressedSize > MAX_ZIP_ENTRY_COMPRESSED) continue;
+      if (token?.cancelled) throw new Error(IMPORT_CANCELLED);
+      handle.offset = info.localOffset;
+      const headerLen = zipEntryDataOffset(await handle.readBytes(30));
+      if (headerLen === null) continue;
+      handle.offset = info.localOffset + headerLen;
+      const compressed = await handle.readBytes(info.compressedSize);
+      const inflated = inflateZipEntry(compressed, info.method, info.uncompressedSize);
+      if (inflated) entries.set(info.name, inflated);
+    }
+  } finally {
+    try {
+      handle.close();
+    } catch {
+      // Best-effort close.
+    }
+  }
+  return entries;
+}
+
+/**
  * A small text sample of a stored file for content detection: plain
  * text start, PDF /Title + first streams, or Office title + body.
- * '' when the file has no readable text layer. Never throws.
+ * '' when the file has no readable text layer. Throws only when the
+ * cancel token fires (so imports can abandon the sample at once).
  */
-export async function sampleTextFor(file: File, name: string): Promise<string> {
+export async function sampleTextFor(file: File, name: string, token?: CancelToken): Promise<string> {
   const ext = extensionOf(name);
   try {
     if (TEXT_SUFFIXES.includes(ext)) {
-      const bytes = await readFileBytes(file, TEXT_PREFIX_BYTES);
+      const bytes = await readFileBytes(file, TEXT_PREFIX_BYTES, token);
       return decodeUtf8Lenient(bytes).slice(0, 4000);
     }
     if (ext === '.pdf') {
-      const bytes = await readFileBytes(file, PDF_PREFIX_BYTES);
+      const bytes = await readFileBytes(file, PDF_PREFIX_BYTES, token);
       return pdfSampleText(bytes);
     }
     if (OFFICE_SUFFIXES.includes(ext)) {
-      const bytes = await readFileBytes(file, OFFICE_MAX_BYTES);
-      return officeSampleText(bytes, ext);
+      const entries = await readOfficeParts(file, ext, token);
+      return officeTextFromEntries(entries, ext);
     }
-  } catch {
+  } catch (e) {
+    if (isImportCancelled(e)) throw e;
     return '';
   }
   return '';

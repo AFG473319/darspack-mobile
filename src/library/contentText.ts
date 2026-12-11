@@ -7,7 +7,7 @@
  * normal (scanned page, CID-font glyph ids) and callers fall back to
  * the filename heuristic.
  */
-import { inflateSync, unzipSync } from 'fflate';
+import { inflateSync } from 'fflate';
 
 function bytesToLatin1(bytes: Uint8Array): string {
   let out = '';
@@ -102,15 +102,24 @@ function collectParenTexts(bodyLatin1: string, chunks: string[]): number {
   return added;
 }
 
-/** Join the text drawn by Tj/TJ operators, in stream order (see header). */
-export function pdfStreamText(data: Uint8Array, maxChars = 4000): string {
-  const latin1 = bytesToLatin1(data);
+// Streams larger than this are images/fonts, not page text; inflating
+// and scanning them costs seconds and yields nothing. The total cap
+// bounds the synchronous work done on the JS thread per file.
+const MAX_STREAM_RAW_BYTES = 512 * 1024;
+const MAX_TOTAL_STREAM_BYTES = 8 * 1024 * 1024;
+
+function pdfStreamTextFromLatin1(latin1: string, maxChars = 4000): string {
   const chunks: string[] = [];
   let total = 0;
+  let scannedBytes = 0;
   const streamRe = /stream[\r\n]+([\s\S]*?)[\r\n]+endstream/g;
   let match: RegExpExecArray | null;
   while ((match = streamRe.exec(latin1)) !== null) {
-    const raw = latin1ToBytes(match[1] ?? '');
+    const rawText = match[1] ?? '';
+    if (rawText.length > MAX_STREAM_RAW_BYTES) continue;
+    scannedBytes += rawText.length;
+    if (scannedBytes > MAX_TOTAL_STREAM_BYTES) break;
+    const raw = latin1ToBytes(rawText);
     let body: Uint8Array;
     try {
       body = inflateSync(raw);
@@ -121,6 +130,11 @@ export function pdfStreamText(data: Uint8Array, maxChars = 4000): string {
     if (total >= maxChars * 2) break;
   }
   return chunks.join(' ').replace(/\s+/g, ' ').trim();
+}
+
+/** Join the text drawn by Tj/TJ operators, in stream order (see header). */
+export function pdfStreamText(data: Uint8Array, maxChars = 4000): string {
+  return pdfStreamTextFromLatin1(bytesToLatin1(data), maxChars);
 }
 
 function decodeUtf8Strict(bytes: Uint8Array): string | null {
@@ -174,12 +188,7 @@ function decodePdfString(raw: Uint8Array): string {
   return decodeUtf8Strict(raw) ?? bytesToLatin1(raw);
 }
 
-/**
- * The document's /Title metadata, or '' — often correct in a
- * Word-exported PDF even when the body text is CID-garbled.
- */
-export function pdfTitle(data: Uint8Array): string {
-  const latin1 = bytesToLatin1(data);
+function pdfTitleFromLatin1(latin1: string): string {
   const hexMatch = /\/Title\s*<([0-9A-Fa-f\s]+)>/.exec(latin1);
   if (hexMatch) {
     let hex = (hexMatch[1] ?? '').replace(/\s+/g, '');
@@ -199,14 +208,24 @@ export function pdfTitle(data: Uint8Array): string {
   return '';
 }
 
+/**
+ * The document's /Title metadata, or '' — often correct in a
+ * Word-exported PDF even when the body text is CID-garbled.
+ */
+export function pdfTitle(data: Uint8Array): string {
+  return pdfTitleFromLatin1(bytesToLatin1(data));
+}
+
 /** PDF sample with the /Title first, so it lands in the title zone. */
 export function pdfSampleText(data: Uint8Array, maxChars = 4000): string {
-  const title = pdfTitle(data);
-  const body = pdfStreamText(data, maxChars);
+  // One latin1 pass over the prefix serves both scans.
+  const latin1 = bytesToLatin1(data);
+  const title = pdfTitleFromLatin1(latin1);
+  const body = pdfStreamTextFromLatin1(latin1, maxChars);
   return [title, body].filter(Boolean).join(' ').slice(0, maxChars);
 }
 
-const OFFICE_PARTS: Record<string, string[]> = {
+const OFFICE_PARTS: Record<string, readonly string[]> = {
   '.docx': ['docProps/core.xml', 'word/document.xml'],
   '.pptx': ['docProps/core.xml', 'ppt/slides/slide1.xml', 'ppt/slides/slide2.xml'],
   '.odt': ['meta.xml', 'content.xml'],
@@ -214,6 +233,152 @@ const OFFICE_PARTS: Record<string, string[]> = {
 };
 
 const OFFICE_PART_BYTES = 512 * 1024;
+
+// --- selective ZIP reading ---------------------------------------------------
+// Office files are ZIP archives. Inflating the whole archive (media
+// included) is the slowest way to sample one, so only the wanted
+// entries are located through the central directory and inflated.
+
+const ZIP_EOCD_SIG = 0x06054b50;
+const ZIP64_EOCD_SIG = 0x06064b50;
+const ZIP64_LOCATOR_SIG = 0x07064b50;
+const ZIP_CENTRAL_SIG = 0x02014b50;
+const ZIP_LOCAL_SIG = 0x04034b50;
+const MAX_ZIP_ENTRY_BYTES = 16 * 1024 * 1024;
+const MAX_ZIP_COMPRESSED_BYTES = 32 * 1024 * 1024;
+
+export interface ZipEntryInfo {
+  name: string;
+  method: number;
+  compressedSize: number;
+  uncompressedSize: number;
+  localOffset: number;
+}
+
+export interface ZipEocd {
+  cdOffset: number;
+  cdSize: number;
+  totalEntries: number;
+}
+
+function u16le(view: DataView, offset: number): number {
+  return view.getUint16(offset, true);
+}
+
+function u32le(view: DataView, offset: number): number {
+  return view.getUint32(offset, true);
+}
+
+/**
+ * Locate the End Of Central Directory record. `tail` is the last slice
+ * of the archive and `tailBase` its absolute offset in the file.
+ * Resolves the Zip64 record when the classic fields are saturated and
+ * the record itself lies inside `tail`.
+ */
+export function findZipEocd(tail: Uint8Array, tailBase: number): ZipEocd | null {
+  if (tail.length < 22) return null;
+  const view = new DataView(tail.buffer, tail.byteOffset, tail.byteLength);
+  let pos = -1;
+  for (let i = tail.length - 22; i >= 0; i -= 1) {
+    if (u32le(view, i) === ZIP_EOCD_SIG) {
+      pos = i;
+      break;
+    }
+  }
+  if (pos < 0) return null;
+  const total16 = u16le(view, pos + 10);
+  const cdSize32 = u32le(view, pos + 12);
+  const cdOffset32 = u32le(view, pos + 16);
+  if (total16 !== 0xffff && cdSize32 !== 0xffffffff && cdOffset32 !== 0xffffffff) {
+    return { cdOffset: cdOffset32, cdSize: cdSize32, totalEntries: total16 };
+  }
+  // Zip64: the locator sits immediately before this record.
+  const locPos = pos - 20;
+  if (locPos < 0 || u32le(view, locPos) !== ZIP64_LOCATOR_SIG) return null;
+  const recordOffset = Number(view.getBigUint64(locPos + 8, true));
+  const recordPos = recordOffset - tailBase;
+  if (!Number.isSafeInteger(recordOffset) || recordPos < 0 || recordPos + 56 > tail.length) return null;
+  if (u32le(view, recordPos) !== ZIP64_EOCD_SIG) return null;
+  const totalEntries = Number(view.getBigUint64(recordPos + 32, true));
+  const cdSize = Number(view.getBigUint64(recordPos + 40, true));
+  const cdOffset = Number(view.getBigUint64(recordPos + 48, true));
+  if (!Number.isSafeInteger(totalEntries) || !Number.isSafeInteger(cdSize) || !Number.isSafeInteger(cdOffset)) {
+    return null;
+  }
+  return { cdOffset, cdSize, totalEntries };
+}
+
+/** Parse central-directory bytes into entry metadata. */
+export function parseZipCentralDirectory(cd: Uint8Array): ZipEntryInfo[] {
+  const entries: ZipEntryInfo[] = [];
+  const view = new DataView(cd.buffer, cd.byteOffset, cd.byteLength);
+  let pos = 0;
+  while (pos + 46 <= cd.length) {
+    if (u32le(view, pos) !== ZIP_CENTRAL_SIG) break;
+    const method = u16le(view, pos + 10);
+    let uncompressedSize = u32le(view, pos + 24);
+    let compressedSize = u32le(view, pos + 20);
+    let localOffset = u32le(view, pos + 42);
+    const nameLen = u16le(view, pos + 28);
+    const extraLen = u16le(view, pos + 30);
+    const commentLen = u16le(view, pos + 32);
+    const nameStart = pos + 46;
+    const extraStart = nameStart + nameLen;
+    if (extraStart + extraLen > cd.length) break;
+    // Zip64 extra field (0x0001): values follow for saturated fields
+    // in the order uncompressed, compressed, offset, disk.
+    if (uncompressedSize === 0xffffffff || compressedSize === 0xffffffff || localOffset === 0xffffffff) {
+      let p = extraStart;
+      const extraEnd = extraStart + extraLen;
+      while (p + 4 <= extraEnd) {
+        const tag = u16le(view, p);
+        const size = u16le(view, p + 2);
+        if (tag === 0x0001) {
+          let q = p + 4;
+          const take = (): number => {
+            const value = Number(view.getBigUint64(q, true));
+            q += 8;
+            return value;
+          };
+          if (uncompressedSize === 0xffffffff) uncompressedSize = take();
+          if (compressedSize === 0xffffffff) compressedSize = take();
+          if (localOffset === 0xffffffff) localOffset = take();
+          break;
+        }
+        p += 4 + size;
+      }
+    }
+    const name = decodeUtf8Lenient(cd.subarray(nameStart, nameStart + nameLen));
+    entries.push({ name, method, compressedSize, uncompressedSize, localOffset });
+    pos = extraStart + extraLen + commentLen;
+  }
+  return entries;
+}
+
+/** Byte length of a local file header (30 bytes + name + extra), or null. */
+export function zipEntryDataOffset(localHeader: Uint8Array): number | null {
+  if (localHeader.length < 30) return null;
+  const view = new DataView(localHeader.buffer, localHeader.byteOffset, localHeader.byteLength);
+  if (u32le(view, 0) !== ZIP_LOCAL_SIG) return null;
+  return 30 + u16le(view, 26) + u16le(view, 28);
+}
+
+/** Inflate one ZIP entry; null for unsupported methods or oversized ones. */
+export function inflateZipEntry(data: Uint8Array, method: number, uncompressedSize: number): Uint8Array | null {
+  if (data.length > MAX_ZIP_COMPRESSED_BYTES || uncompressedSize > MAX_ZIP_ENTRY_BYTES) return null;
+  if (method === 0) return data;
+  if (method !== 8) return null;
+  try {
+    return inflateSync(data);
+  } catch {
+    return null;
+  }
+}
+
+/** ZIP parts sampled for an Office extension (empty when unsupported). */
+export function officeWantedParts(extension: string): readonly string[] {
+  return OFFICE_PARTS[extension.toLowerCase()] ?? [];
+}
 
 function xmlUnescape(text: string): string {
   return text
@@ -226,22 +391,17 @@ function xmlUnescape(text: string): string {
     .replace(/&amp;/g, '&');
 }
 
-/**
- * Text of a .docx/.pptx/.odt/.odp: title metadata first (it lands in
- * the title zone), then the first body parts. '' for broken files.
- */
-export function officeSampleText(data: Uint8Array, extension: string, maxChars = 4000): string {
+/** Sample text from already-extracted Office parts (title first). */
+export function officeTextFromEntries(
+  entries: ReadonlyMap<string, Uint8Array>,
+  extension: string,
+  maxChars = 4000,
+): string {
   const parts = OFFICE_PARTS[extension.toLowerCase()];
   if (!parts) return '';
-  let entries: Record<string, Uint8Array>;
-  try {
-    entries = unzipSync(data);
-  } catch {
-    return '';
-  }
   const pieces: string[] = [];
   for (const part of parts) {
-    const raw = entries[part];
+    const raw = entries.get(part);
     if (!raw) continue;
     const xml = decodeUtf8Lenient(raw.subarray(0, OFFICE_PART_BYTES));
     if (part === 'docProps/core.xml' || part === 'meta.xml') {
@@ -254,5 +414,31 @@ export function officeSampleText(data: Uint8Array, extension: string, maxChars =
     if (pieces.join('').length >= maxChars) break;
   }
   return pieces.join(' ').replace(/\s+/g, ' ').trim().slice(0, maxChars);
+}
+
+/**
+ * Text of a .docx/.pptx/.odt/.odp held whole in memory: title metadata
+ * first (it lands in the title zone), then the first body parts.
+ * Only the wanted ZIP entries are inflated. '' for broken files.
+ */
+export function officeSampleText(data: Uint8Array, extension: string, maxChars = 4000): string {
+  const wanted = new Set(officeWantedParts(extension));
+  if (wanted.size === 0) return '';
+  const eocd = findZipEocd(data, 0);
+  if (!eocd) return '';
+  const cd = data.subarray(eocd.cdOffset, eocd.cdOffset + eocd.cdSize);
+  const entries = new Map<string, Uint8Array>();
+  for (const info of parseZipCentralDirectory(cd)) {
+    if (!wanted.has(info.name)) continue;
+    const headerLen = zipEntryDataOffset(data.subarray(info.localOffset, info.localOffset + 30));
+    if (headerLen === null) continue;
+    const compressed = data.subarray(
+      info.localOffset + headerLen,
+      info.localOffset + headerLen + info.compressedSize,
+    );
+    const inflated = inflateZipEntry(compressed, info.method, info.uncompressedSize);
+    if (inflated) entries.set(info.name, inflated);
+  }
+  return officeTextFromEntries(entries, extension, maxChars);
 }
 

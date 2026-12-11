@@ -11,7 +11,7 @@
  */
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { JSX } from 'react';
-import { ActivityIndicator, Alert, Animated, BackHandler, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Alert, Animated, BackHandler, Pressable, StyleSheet, Text, View } from 'react-native';
 import { useFonts } from 'expo-font';
 import { StatusBar } from 'expo-status-bar';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
@@ -36,16 +36,21 @@ import {
   copyIntoLibrary,
   eraseRecordFile,
   hashOf,
+  libraryDir,
   migrateLibrary,
   moveRecordFile,
   pickBackupFile,
+  pickDownloadsDirectory,
   pickFiles,
   pickFolderFiles,
+  raceWithCancellation,
   readFileBytes,
   readStoredBytes,
   recordExists,
   sampleTextFor,
+  saveRecordToDirectory,
   setLibraryRoot,
+  shareRecordFile,
   storedFileFor,
   writeStoredFile,
 } from './library/files';
@@ -69,6 +74,7 @@ import {
   loadAppSettings,
   loadHintVotes,
   saveDetectFromContent,
+  saveDownloadsUri,
   saveHintVotes,
   saveLibraryUri,
   saveSyncAddress,
@@ -81,6 +87,7 @@ import { FileDetail } from './ui/FileDetail';
 import { ImportReviewScreen } from './ui/ImportReviewScreen';
 import { LibraryScreen } from './ui/LibraryScreen';
 import { TrashScreen } from './ui/TrashScreen';
+import { FadeRise } from './ui/motion';
 import { ThemeProvider, useTheme } from './ui/ThemeContext';
 import { isLightPalette } from './ui/theme';
 import type { ThemeTokens } from './ui/theme';
@@ -141,8 +148,10 @@ function AppShell(): JSX.Element {
   const catalogRef = useRef<Catalog>(catalog);
   const [screen, setScreen] = useState<Screen>({ name: 'home' });
   const [busy, setBusy] = useState<string | null>(null);
+  const [importProgress, setImportProgress] = useState<{ done: number; total: number; name: string } | null>(null);
   const [detectEnabled, setDetectEnabled] = useState(true);
   const [libraryUri, setLibraryUriState] = useState<string | null>(null);
+  const [downloadsUri, setDownloadsUriState] = useState<string | null>(null);
   const [syncAddress, setSyncAddress] = useState<string | null>(null);
   const [libraryBusy, setLibraryBusy] = useState<string | null>(null);
   const [detections, setDetections] = useState<Map<number, DetectionResult>>(new Map());
@@ -169,6 +178,22 @@ function AppShell(): JSX.Element {
     Animated.timing(screenAnim, { toValue: 1, duration: 220, useNativeDriver: true }).start();
   }, [screenKey, screenAnim]);
 
+  // Import progress bar fill eases toward the latest done/total.
+  const importBarAnim = useRef(new Animated.Value(0)).current;
+  const importDone = importProgress?.done ?? 0;
+  const importTotal = importProgress?.total ?? 0;
+  useEffect(() => {
+    Animated.timing(importBarAnim, {
+      toValue: importTotal > 0 ? Math.min(1, importDone / importTotal) : 0,
+      duration: 300,
+      useNativeDriver: false,
+    }).start();
+  }, [importDone, importTotal, importBarAnim]);
+  const importBarWidth = importBarAnim.interpolate({
+    inputRange: [0, 1],
+    outputRange: ['0%', '100%'],
+  });
+
   const persist = (next: Catalog): void => {
     catalogRef.current = next;
     setCatalog(next);
@@ -183,6 +208,7 @@ function AppShell(): JSX.Element {
         if (cancelled) return;
         setLibraryRoot(settings.libraryUri);
         setLibraryUriState(settings.libraryUri);
+        setDownloadsUriState(settings.downloadsUri);
         setDetectEnabled(settings.detectFromContent);
         setSyncAddress(settings.syncAddress);
         setHintVotes(votes);
@@ -219,6 +245,12 @@ function AppShell(): JSX.Element {
     catalog.files.find((file) => file.id === id);
 
   // ----- import -----
+  // Sources are processed by a small worker pool. Per file: copy into
+  // the library, then hash (native digest) and sample text for
+  // detection concurrently. Cancellation is honored at every phase:
+  // streaming copies check the token per chunk, samples check while
+  // reading, and native copy/digest waits are raced against the
+  // token so cancel responds immediately even mid-operation.
   const addSources = async (sources: PickedSource[]): Promise<void> => {
     if (sources.length === 0 || importingRef.current) return;
     importingRef.current = true;
@@ -226,81 +258,129 @@ function AppShell(): JSX.Element {
     importTokenRef.current = token;
     let cancelled = false;
     setBusy('در حال افزودن فایل‌ها…');
-    const added: LibraryFile[] = [];
+    const total = sources.length;
+    let doneCount = 0;
+    setImportProgress({ done: 0, total, name: sources[0]?.name ?? '' });
+    const baseId = catalogRef.current.nextId;
+    const nextId = baseId + total;
+    const slots: Array<LibraryFile | null> = sources.map(() => null);
     const foundDetections = new Map<number, DetectionResult>();
+    // Added files start unclassified (subject null), so the subject
+    // list for detection is the catalog's alone — compute it once.
+    const detectSubjects = subjectChoices(catalogRef.current.files);
     let failed = 0;
     let firstError: string | null = null;
-    let nextId = catalogRef.current.nextId;
-    try {
-      for (const source of sources) {
-        if (token.cancelled) {
-          cancelled = true;
-          break;
-        }
-        const id = nextId;
-        nextId += 1;
-        const storedName = storedNameFor(id, source.name);
-        try {
-          const dest = await copyIntoLibrary(source.uri, storedName, token);
-          const hash = await hashOf(dest);
+    // Workers assign firstError from closures; reading it back through
+    // a call keeps the outer flow from narrowing it to its null init.
+    const readFirstError = (): string | null => firstError;
+    let cursor = 0;
 
-          // Content detection (suggestion only for subject; chapter /
-          // lesson / kind at high confidence are stored right away).
-          let detected: DetectionResult | null = null;
-          if (detectEnabled) {
-            try {
-              const sample = await sampleTextFor(dest, source.name);
-              detected = detectFromText(
-                sample,
-                stemOf(source.name),
-                subjectChoices([...catalogRef.current.files, ...added]),
-              );
-            } catch {
-              detected = null;
-            }
-          }
-          const confident = (field: 'chapter' | 'lesson' | 'kind'): boolean =>
-            Boolean(
-              detected &&
-              detected.source !== 'none' &&
-              detected[field] !== null &&
-              (detected.fieldConfidence[field] ?? 0) >= STORE_CONFIDENCE,
-            );
-          if (detected && detected.source !== 'none') {
-            foundDetections.set(id, detected);
-          }
-
-          added.push({
-            id,
-            name: baseName(source.name) || source.name,
-            originalName: baseName(source.name) || source.name,
-            storedName,
-            subject: null,
-            chapter: confident('chapter') ? detected?.chapter ?? null : null,
-            lesson: confident('lesson') ? detected?.lesson ?? null : null,
-            kind: confident('kind') ? detected?.kind ?? null : null,
-            size: dest.size,
-            hash,
-            available: true,
-            importedAt: new Date().toISOString(),
-          });
-        } catch (e) {
-          if (e instanceof Error && e.message === IMPORT_CANCELLED) {
-            cancelled = true;
-            break;
-          }
-          failed += 1;
-          if (!firstError) {
-            firstError = e instanceof Error ? e.message : String(e);
-          }
-        }
+    const eraseStored = (storedName: string): void => {
+      try {
+        const target = new File(libraryDir(), storedName);
+        if (target.exists) target.delete();
+      } catch {
+        // Best-effort cleanup of a cancelled copy.
       }
+    };
+
+    const processSource = async (index: number): Promise<void> => {
+      const source = sources[index];
+      if (!source) return;
+      const id = baseId + index;
+      setImportProgress({ done: doneCount, total, name: source.name });
+      const storedName = storedNameFor(id, source.name);
+      try {
+        const dest = await raceWithCancellation(copyIntoLibrary(source.uri, storedName, token), token, () =>
+          eraseStored(storedName),
+        );
+        if (token.cancelled) {
+          eraseStored(storedName);
+          throw new Error(IMPORT_CANCELLED);
+        }
+        // Hash and text sample read the same file independently;
+        // running them together overlaps the native digest pass
+        // with the detection reads instead of stacking both waits.
+        const [hash, sample] = await Promise.all([
+          raceWithCancellation(hashOf(dest), token),
+          detectEnabled ? sampleTextFor(dest, source.name, token) : Promise.resolve(''),
+        ]);
+        if (token.cancelled) {
+          eraseStored(storedName);
+          throw new Error(IMPORT_CANCELLED);
+        }
+
+        // Content detection (suggestion only for subject; chapter /
+        // lesson / kind at high confidence are stored right away).
+        let detected: DetectionResult | null = null;
+        if (detectEnabled) {
+          try {
+            detected = detectFromText(sample, stemOf(source.name), detectSubjects);
+          } catch {
+            detected = null;
+          }
+        }
+        const confident = (field: 'chapter' | 'lesson' | 'kind'): boolean =>
+          Boolean(
+            detected &&
+            detected.source !== 'none' &&
+            detected[field] !== null &&
+            (detected.fieldConfidence[field] ?? 0) >= STORE_CONFIDENCE,
+          );
+        if (detected && detected.source !== 'none') {
+          foundDetections.set(id, detected);
+        }
+
+        slots[index] = {
+          id,
+          name: baseName(source.name) || source.name,
+          originalName: baseName(source.name) || source.name,
+          storedName,
+          subject: null,
+          chapter: confident('chapter') ? detected?.chapter ?? null : null,
+          lesson: confident('lesson') ? detected?.lesson ?? null : null,
+          kind: confident('kind') ? detected?.kind ?? null : null,
+          size: dest.size,
+          hash,
+          available: true,
+          importedAt: new Date().toISOString(),
+        };
+      } catch (e) {
+        if (e instanceof Error && e.message === IMPORT_CANCELLED) {
+          cancelled = true;
+          return;
+        }
+        failed += 1;
+        if (!firstError) {
+          firstError = e instanceof Error ? e.message : String(e);
+        }
+      } finally {
+        doneCount += 1;
+        setImportProgress((prev) => (prev ? { ...prev, done: doneCount } : prev));
+      }
+    };
+
+    const worker = async (): Promise<void> => {
+      for (;;) {
+        if (token.cancelled) return;
+        const index = cursor;
+        cursor += 1;
+        if (index >= total) return;
+        await processSource(index);
+      }
+    };
+
+    try {
+      const workerCount = Math.min(3, total);
+      await Promise.all(Array.from({ length: workerCount }, () => worker()));
     } finally {
       importingRef.current = false;
       if (importTokenRef.current === token) importTokenRef.current = null;
       setBusy(null);
+      setImportProgress(null);
     }
 
+    const added = slots.filter((slot): slot is LibraryFile => slot !== null);
     if (added.length > 0) {
       persist({
         files: [...catalogRef.current.files, ...added],
@@ -316,9 +396,10 @@ function AppShell(): JSX.Element {
         failed === 1
           ? 'یک فایل خوانده نشد و افزوده نشد.'
           : `${persianDigits(String(failed))} فایل خوانده نشد و افزوده نشد.`;
+      const firstErrorMessage = readFirstError();
       Alert.alert(
         'افزودن فایل',
-        firstError ? `${summary}\n\n${firstError.slice(0, 200)}` : summary,
+        firstErrorMessage ? `${summary}\n\n${firstErrorMessage.slice(0, 200)}` : summary,
       );
     }
   };
@@ -575,6 +656,52 @@ function AppShell(): JSX.Element {
       available: recordExists(file),
     }));
     persist({ ...catalogRef.current, files });
+  };
+
+  // ----- file actions from the detail screen -----
+  const handleShareFile = async (file: LibraryFile): Promise<void> => {
+    await shareRecordFile(file);
+  };
+
+  /** One-time explanation before the system folder picker opens. */
+  const confirmPickDownloadsFolder = (): Promise<boolean> =>
+    new Promise((resolve) => {
+      Alert.alert(
+        'ذخیره در دانلودها',
+        'پوشهٔ «دانلودها» (Downloads) گوشی را انتخاب کنید؛ فقط همین یک بار لازم است و فایل‌ها از این به بعد مستقیم آنجا ذخیره می‌شوند.',
+        [
+          { text: 'لغو', style: 'cancel', onPress: () => resolve(false) },
+          { text: 'انتخاب پوشه', onPress: () => resolve(true) },
+        ],
+      );
+    });
+
+  const handleSaveToDownloads = async (file: LibraryFile): Promise<void> => {
+    if (!file.available) {
+      throw new Error('فایل روی گوشی پیدا نشد.');
+    }
+    let uri = downloadsUri;
+    if (!uri) {
+      if (!(await confirmPickDownloadsFolder())) return;
+      const dir = await pickDownloadsDirectory();
+      if (!dir) return;
+      uri = dir.uri;
+      setDownloadsUriState(uri);
+      await saveDownloadsUri(uri);
+    }
+    try {
+      const dest = await saveRecordToDirectory(file, uri);
+      Alert.alert('ذخیره در دانلودها', `فایل «${dest.name}» در پوشهٔ دانلودها ذخیره شد.`);
+    } catch (e) {
+      // The picked folder may have lost access; forget it so the next
+      // tap asks for the folder again instead of failing forever.
+      setDownloadsUriState(null);
+      await saveDownloadsUri(null);
+      const message = e instanceof Error ? e.message : String(e);
+      throw new Error(
+        `ذخیره در دانلودها ناموفق بود؛ پوشهٔ انتخاب‌شده در دسترس نیست و دفعهٔ بعد دوباره انتخابش می‌کنی.\n\n${message.slice(0, 200)}`,
+      );
+    }
   };
 
   // ----- settings: detection, library directory, backup -----
@@ -1113,6 +1240,8 @@ function AppShell(): JSX.Element {
             onEdit={() => setScreen({ name: 'edit', id: detailFile.id })}
             onTrash={() => handleTrash(detailFile.id)}
             onOpenFile={(id) => setScreen({ name: 'detail', id })}
+            onShare={handleShareFile}
+            onSaveToDownloads={handleSaveToDownloads}
           />
         ) : (
           <LibraryScreen
@@ -1128,10 +1257,35 @@ function AppShell(): JSX.Element {
             onRevalidate={handleRevalidate}
             onBulkEdit={(ids) => setScreen({ name: 'bulkEdit', ids })}
             onBulkTrash={handleBulkTrash}
-            onCancelImport={handleCancelImport}
           />
         )}
         </Animated.View>
+        {importProgress ? (
+          <View style={styles.importOverlay} pointerEvents="box-none">
+            <FadeRise rise={16} scaleFrom={0.98} style={styles.importCard}>
+              <ActivityIndicator color={theme.accent} />
+              <View style={styles.importCardText}>
+                <Text style={styles.importTitle}>در حال افزودن فایل‌ها…</Text>
+                <Text style={styles.importMeta}>
+                  {persianDigits(String(importProgress.done))} از {persianDigits(String(importProgress.total))} فایل
+                </Text>
+                <Text style={styles.importName} numberOfLines={1}>
+                  {importProgress.name}
+                </Text>
+                <View style={styles.importTrack}>
+                  <Animated.View style={[styles.importFill, { width: importBarWidth }]} />
+                </View>
+              </View>
+              <Pressable
+                accessibilityRole="button"
+                onPress={handleCancelImport}
+                style={({ pressed }) => [styles.importCancel, pressed ? styles.importCancelPressed : null]}
+              >
+                <Text style={styles.importCancelText}>لغو</Text>
+              </Pressable>
+            </FadeRise>
+          </View>
+        ) : null}
       </SafeAreaView>
   );
 }
@@ -1179,6 +1333,80 @@ function createStyles(theme: ThemeTokens) {
     fontSize: 14,
     lineHeight: 24,
     textAlign: 'right',
+  },
+  importOverlay: {
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    bottom: 0,
+    paddingHorizontal: theme.spacing.lg,
+    paddingBottom: theme.spacing.lg,
+  },
+  importCard: {
+    flexDirection: 'row-reverse',
+    alignItems: 'center',
+    gap: theme.spacing.md,
+    backgroundColor: theme.surface,
+    borderColor: theme.border,
+    borderWidth: 1,
+    borderRadius: theme.radius.lg + 4,
+    padding: theme.spacing.md,
+    shadowColor: '#000000',
+    shadowOpacity: 0.22,
+    shadowRadius: 14,
+    shadowOffset: { width: 0, height: 6 },
+    elevation: 8,
+  },
+  importTrack: {
+    height: 3,
+    borderRadius: theme.radius.pill,
+    backgroundColor: theme.surface2,
+    overflow: 'hidden',
+    marginTop: theme.spacing.sm,
+  },
+  importFill: {
+    height: '100%',
+    backgroundColor: theme.accent,
+  },
+  importCardText: {
+    flex: 1,
+    minWidth: 0,
+  },
+  importTitle: {
+    color: theme.text,
+    fontFamily: theme.font.semiBold,
+    fontSize: 14,
+    lineHeight: 23,
+    textAlign: 'right',
+  },
+  importMeta: {
+    color: theme.muted,
+    fontFamily: theme.font.regular,
+    fontSize: 12.5,
+    lineHeight: 21,
+    textAlign: 'right',
+  },
+  importName: {
+    color: theme.faint,
+    fontFamily: theme.font.regular,
+    fontSize: 12,
+    lineHeight: 20,
+    textAlign: 'right',
+  },
+  importCancel: {
+    borderRadius: theme.radius.sm,
+    minHeight: 44,
+    justifyContent: 'center',
+    paddingHorizontal: theme.spacing.sm,
+  },
+  importCancelPressed: {
+    backgroundColor: theme.dangerBg,
+  },
+  importCancelText: {
+    color: theme.danger,
+    fontFamily: theme.font.medium,
+    fontSize: 13.5,
+    lineHeight: 23,
   },
   });
 }

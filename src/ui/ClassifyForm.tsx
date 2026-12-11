@@ -10,6 +10,7 @@
 import { useMemo, useState } from 'react';
 import type { JSX } from 'react';
 import { StyleSheet, Text, TextInput, View } from 'react-native';
+import type { MeasurableTarget } from './keyboard';
 import { ALLOWED_KINDS } from '../core/types';
 import type { FileKind } from '../core/types';
 import { parseChapterLesson, parseTags } from '../library/classify';
@@ -25,12 +26,22 @@ export interface ClassifyFormProps {
   subjects: readonly string[];
   showName?: boolean;
   showSchoolYear?: boolean;
+  /** Notified with the focused input so the host scroll view can reveal it. */
+  onFieldFocus?: (target: MeasurableTarget) => void;
 }
 
-export function ClassifyForm({ values, onChange, subjects, showName, showSchoolYear }: ClassifyFormProps): JSX.Element {
+export function ClassifyForm({ values, onChange, subjects, showName, showSchoolYear, onFieldFocus }: ClassifyFormProps): JSX.Element {
   const { theme } = useTheme();
   const styles = useMemo(() => createStyles(theme), [theme]);
   const [focus, setFocus] = useState<string | null>(null);
+  // Focus both raises this field's underline and lets the host scroll
+  // view reveal the field above the keyboard.
+  const handleFieldFocus =
+    (field: string) =>
+    (event: { currentTarget: unknown }): void => {
+      setFocus(field);
+      onFieldFocus?.(event.currentTarget as MeasurableTarget);
+    };
   const [subjectText, setSubjectText] = useState(values.subject ?? '');
   const [tagsText, setTagsText] = useState(values.tags.join('، '));
   const [yearText, setYearText] = useState(values.schoolYear ?? '');
@@ -47,7 +58,7 @@ export function ClassifyForm({ values, onChange, subjects, showName, showSchoolY
           <TextInput
             value={values.name}
             onChangeText={(text) => patch({ name: text })}
-            onFocus={() => setFocus('name')}
+            onFocus={handleFieldFocus('name')}
             onBlur={() => setFocus(null)}
             style={styles.input}
             returnKeyType="done"
@@ -66,7 +77,7 @@ export function ClassifyForm({ values, onChange, subjects, showName, showSchoolY
           }}
           placeholder="نام درس را بنویسید"
           placeholderTextColor={theme.faint}
-          onFocus={() => setFocus('subject')}
+          onFocus={handleFieldFocus('subject')}
           onBlur={() => setFocus(null)}
           style={styles.input}
           returnKeyType="done"
@@ -114,7 +125,7 @@ export function ClassifyForm({ values, onChange, subjects, showName, showSchoolY
             placeholder="—"
             placeholderTextColor={theme.faint}
             keyboardType="number-pad"
-            onFocus={() => setFocus('chapter')}
+            onFocus={handleFieldFocus('chapter')}
             onBlur={() => setFocus(null)}
             style={[styles.input, styles.centerInput]}
           />
@@ -128,7 +139,7 @@ export function ClassifyForm({ values, onChange, subjects, showName, showSchoolY
             placeholder="—"
             placeholderTextColor={theme.faint}
             keyboardType="number-pad"
-            onFocus={() => setFocus('lesson')}
+            onFocus={handleFieldFocus('lesson')}
             onBlur={() => setFocus(null)}
             style={[styles.input, styles.centerInput]}
           />
@@ -146,7 +157,7 @@ export function ClassifyForm({ values, onChange, subjects, showName, showSchoolY
           }}
           placeholder="با ویرگول جدا کنید"
           placeholderTextColor={theme.faint}
-          onFocus={() => setFocus('tags')}
+          onFocus={handleFieldFocus('tags')}
           onBlur={() => setFocus(null)}
           style={styles.input}
           returnKeyType="done"
@@ -161,9 +172,9 @@ export function ClassifyForm({ values, onChange, subjects, showName, showSchoolY
           onChangeText={(text) => patch({ note: text })}
           placeholder="یادداشت (اختیاری)"
           placeholderTextColor={theme.faint}
-          style={[styles.input, styles.noteInput]}
-          onFocus={() => setFocus('note')}
+          onFocus={handleFieldFocus('note')}
           onBlur={() => setFocus(null)}
+          style={[styles.input, styles.noteInput]}
           multiline
         />
         <FocusBar active={focus === 'note'} />
@@ -180,7 +191,7 @@ export function ClassifyForm({ values, onChange, subjects, showName, showSchoolY
             }}
             placeholder="مثلاً ۱۴۰۴-۱۴۰۵"
             placeholderTextColor={theme.faint}
-            onFocus={() => setFocus('year')}
+            onFocus={handleFieldFocus('year')}
             onBlur={() => setFocus(null)}
             style={styles.input}
             returnKeyType="done"

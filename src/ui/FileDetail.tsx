@@ -1,7 +1,8 @@
 /**
  * Detail view for one stored file: a plain definition list of its
  * metadata, tags, the duplicate / conflict explanation with links to
- * the grouped files, and the open / edit / trash actions.
+ * the grouped files, the stored file's on-device address, and the
+ * open / share / save-to-Downloads / edit / trash actions.
  */
 import { useMemo, useState } from 'react';
 import type { JSX } from 'react';
@@ -17,8 +18,8 @@ import type { LibraryFile } from '../core/types';
 import type { FileIssue } from '../core/dedupe';
 import { formatBytes } from '../core/format';
 import { persianDigits } from '../core/normalize';
-import { FolderOpen, Pencil, Trash2 } from 'lucide-react-native';
-import { openRecordFile } from '../library/files';
+import { Download, FolderOpen, Pencil, Share2, Trash2 } from 'lucide-react-native';
+import { openRecordFile, recordFileUri } from '../library/files';
 import { BackBar } from './BackBar';
 import { AnimatedPressable, FadeRise } from './motion';
 import { useTheme } from './ThemeContext';
@@ -31,6 +32,8 @@ export interface FileDetailProps {
   onEdit: () => void;
   onTrash: () => void;
   onOpenFile: (id: number) => void;
+  onShare: (file: LibraryFile) => Promise<void>;
+  onSaveToDownloads: (file: LibraryFile) => Promise<void>;
 }
 
 interface MetaItem {
@@ -71,23 +74,47 @@ function metaItems(file: LibraryFile): MetaItem[] {
   return items;
 }
 
-export function FileDetail({ file, issue, onBack, onEdit, onTrash, onOpenFile }: FileDetailProps): JSX.Element {
+type BusyAction = 'open' | 'share' | 'save';
+
+export function FileDetail({ file, issue, onBack, onEdit, onTrash, onOpenFile, onShare, onSaveToDownloads }: FileDetailProps): JSX.Element {
   const { theme } = useTheme();
   const styles = useMemo(() => createStyles(theme), [theme]);
-  const [openError, setOpenError] = useState<string | null>(null);
-  const [opening, setOpening] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [busyAction, setBusyAction] = useState<BusyAction | null>(null);
   const canOpen = file.available;
+  const filePath = recordFileUri(file);
 
-  const handleOpen = (): void => {
-    if (!canOpen || opening) return;
-    setOpenError(null);
-    setOpening(true);
-    openRecordFile(file)
-      .catch(() => {
-        setOpenError('باز کردن فایل ناموفق بود؛ برنامه‌ای برای این نوع فایل پیدا نشد.');
+  const runAction = (action: BusyAction, run: () => Promise<void>, fallback: string): void => {
+    if (!canOpen || busyAction) return;
+    setActionError(null);
+    setBusyAction(action);
+    run()
+      .catch((e: unknown) => {
+        setActionError(e instanceof Error && e.message ? e.message : fallback);
       })
-      .finally(() => setOpening(false));
+      .finally(() => setBusyAction(null));
   };
+
+  const handleOpen = (): void =>
+    runAction(
+      'open',
+      async () => {
+        try {
+          await openRecordFile(file);
+        } catch {
+          throw new Error(
+            'باز کردن فایل ناموفق بود؛ برنامه‌ای برای این نوع فایل پیدا نشد. از «اشتراک‌گذاری» یا «ذخیره در دانلودها» هم می‌توانی استفاده کنی.',
+          );
+        }
+      },
+      'باز کردن فایل ناموفق بود؛ برنامه‌ای برای این نوع فایل پیدا نشد. از «اشتراک‌گذاری» یا «ذخیره در دانلودها» هم می‌توانی استفاده کنی.',
+    );
+
+  const handleShare = (): void =>
+    runAction('share', () => onShare(file), 'اشتراک‌گذاری فایل ناموفق بود.');
+
+  const handleSaveToDownloads = (): void =>
+    runAction('save', () => onSaveToDownloads(file), 'ذخیرهٔ فایل در دانلودها ناموفق بود.');
 
   const badgeColor = file.kind ? theme.kindColors[file.kind] : null;
 
@@ -166,13 +193,22 @@ export function FileDetail({ file, issue, onBack, onEdit, onTrash, onOpenFile }:
           </FadeRise>
         ) : null}
 
+        <FadeRise delay={170} style={styles.pathBox}>
+          <Text style={styles.metaLabel}>مسیر فایل روی گوشی</Text>
+          <Text style={styles.pathText} selectable>
+            {filePath}
+          </Text>
+          <Text style={styles.pathHint}>برای کپی کردن مسیر نگهش دارید</Text>
+        </FadeRise>
+
         <AnimatedPressable
-          disabled={!canOpen || opening}
+          disabled={!canOpen || busyAction !== null}
+          accessibilityState={{ disabled: !canOpen || busyAction !== null }}
           onPress={handleOpen}
           style={[styles.primaryButton, canOpen ? null : styles.primaryDisabled]}
           innerStyle={styles.primaryButtonInner}
         >
-          {opening ? (
+          {busyAction === 'open' ? (
             <ActivityIndicator color={theme.onAccent} />
           ) : (
             <>
@@ -184,26 +220,57 @@ export function FileDetail({ file, issue, onBack, onEdit, onTrash, onOpenFile }:
           )}
         </AnimatedPressable>
 
-        <FadeRise delay={120} style={styles.secondaryRow}>
-          <Pressable
-            accessibilityRole="button"
-            onPress={onEdit}
-            style={({ pressed }) => [styles.secondaryButton, pressed ? styles.secondaryPressed : null]}
+        <FadeRise delay={140} style={styles.actionRow}>
+          <AnimatedPressable
+            disabled={!canOpen || busyAction !== null}
+            accessibilityState={{ disabled: !canOpen || busyAction !== null }}
+            onPress={handleShare}
+            style={[styles.secondaryButton, styles.actionButton, !canOpen ? styles.primaryDisabled : null]}
+            innerStyle={styles.secondaryButtonInner}
           >
-            <Pencil size={17} color={theme.text} strokeWidth={2} />
-            <Text style={styles.secondaryText}>ویرایش اطلاعات</Text>
-          </Pressable>
-          <Pressable
-            accessibilityRole="button"
-            onPress={onTrash}
-            style={({ pressed }) => [styles.dangerButton, pressed ? styles.dangerPressed : null]}
+            {busyAction === 'share' ? (
+              <ActivityIndicator color={theme.text} />
+            ) : (
+              <>
+                <Share2 size={17} color={canOpen ? theme.text : theme.muted} strokeWidth={2} />
+                <Text style={[styles.secondaryText, canOpen ? null : styles.primaryTextDisabled]}>
+                  اشتراک‌گذاری
+                </Text>
+              </>
+            )}
+          </AnimatedPressable>
+          <AnimatedPressable
+            disabled={!canOpen || busyAction !== null}
+            accessibilityState={{ disabled: !canOpen || busyAction !== null }}
+            onPress={handleSaveToDownloads}
+            style={[styles.secondaryButton, styles.actionButton, !canOpen ? styles.primaryDisabled : null]}
+            innerStyle={styles.secondaryButtonInner}
           >
-            <Trash2 size={17} color={theme.danger} strokeWidth={2} />
-            <Text style={styles.dangerText}>سطل زباله</Text>
-          </Pressable>
+            {busyAction === 'save' ? (
+              <ActivityIndicator color={theme.text} />
+            ) : (
+              <>
+                <Download size={17} color={canOpen ? theme.text : theme.muted} strokeWidth={2} />
+                <Text style={[styles.secondaryText, canOpen ? null : styles.primaryTextDisabled]}>
+                  ذخیره در دانلودها
+                </Text>
+              </>
+            )}
+          </AnimatedPressable>
         </FadeRise>
 
-        {openError ? <Text style={styles.errorText}>{openError}</Text> : null}
+        <FadeRise delay={180} style={styles.secondaryRow}>
+          <AnimatedPressable onPress={onEdit} style={styles.secondaryButton} innerStyle={styles.secondaryButtonInner}>
+            <Pencil size={17} color={theme.text} strokeWidth={2} />
+            <Text style={styles.secondaryText}>ویرایش اطلاعات</Text>
+          </AnimatedPressable>
+          <AnimatedPressable onPress={onTrash} style={styles.dangerButton} innerStyle={styles.secondaryButtonInner}>
+            <Trash2 size={17} color={theme.danger} strokeWidth={2} />
+            <Text style={styles.dangerText}>سطل زباله</Text>
+          </AnimatedPressable>
+        </FadeRise>
+
+        {actionError ? <Text style={styles.errorText}>{actionError}</Text> : null}
       </ScrollView>
     </View>
   );
@@ -392,14 +459,9 @@ function createStyles(theme: ThemeTokens) {
     },
     secondaryButton: {
       flex: 1,
-      flexDirection: 'row-reverse',
-      gap: theme.spacing.sm,
       backgroundColor: theme.surface2,
       borderRadius: theme.radius.md,
-      alignItems: 'center',
-      justifyContent: 'center',
       minHeight: 50,
-      paddingVertical: theme.spacing.md,
     },
     secondaryPressed: {
       opacity: 0.75,
@@ -413,14 +475,9 @@ function createStyles(theme: ThemeTokens) {
     },
     dangerButton: {
       flex: 1,
-      flexDirection: 'row-reverse',
-      gap: theme.spacing.sm,
       backgroundColor: theme.dangerBg,
       borderRadius: theme.radius.md,
-      alignItems: 'center',
-      justifyContent: 'center',
       minHeight: 50,
-      paddingVertical: theme.spacing.md,
     },
     dangerPressed: {
       opacity: 0.75,
@@ -439,6 +496,45 @@ function createStyles(theme: ThemeTokens) {
       lineHeight: 22,
       textAlign: 'right',
       marginTop: theme.spacing.md,
+    },
+    pathBox: {
+      backgroundColor: theme.surface2,
+      borderRadius: theme.radius.md,
+      marginTop: theme.spacing.md,
+      paddingHorizontal: theme.spacing.md,
+      paddingVertical: theme.spacing.md,
+    },
+    pathText: {
+      color: theme.muted,
+      fontFamily: theme.font.regular,
+      fontSize: 12,
+      lineHeight: 20,
+      textAlign: 'left',
+      marginTop: theme.spacing.xs,
+    },
+    pathHint: {
+      color: theme.faint,
+      fontFamily: theme.font.regular,
+      fontSize: 11.5,
+      lineHeight: 19,
+      textAlign: 'right',
+      marginTop: theme.spacing.xs,
+    },
+    actionRow: {
+      flexDirection: 'row-reverse',
+      gap: theme.spacing.md,
+      marginTop: theme.spacing.md,
+    },
+    actionButton: {
+      flex: 1,
+    },
+    secondaryButtonInner: {
+      flexDirection: 'row-reverse',
+      alignItems: 'center',
+      justifyContent: 'center',
+      gap: theme.spacing.sm,
+      paddingVertical: theme.spacing.md,
+      paddingHorizontal: theme.spacing.sm,
     },
   });
 }

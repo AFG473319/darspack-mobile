@@ -2,14 +2,15 @@
  * Edit one file's classification (and display name / school year).
  * Saving goes back to the file's detail screen.
  */
-import { useMemo, useState } from 'react';
-import type { JSX } from 'react';
-import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { useMemo, useRef, useState } from 'react';
+import type { ComponentRef, JSX } from 'react';
+import { ScrollView, StyleSheet, Text, View } from 'react-native';
 import type { LibraryFile } from '../core/types';
 import { draftFromFile } from '../library/classify';
 import type { ClassifyValues } from '../library/classify';
 import { BackBar } from './BackBar';
 import { ClassifyForm } from './ClassifyForm';
+import { useFocusedInputScroll, useKeyboardHeight } from './keyboard';
 import { AnimatedPressable } from './motion';
 import { useTheme } from './ThemeContext';
 import type { ThemeTokens } from './theme';
@@ -25,26 +26,39 @@ export function EditScreen({ file, subjects, onSave, onBack }: EditScreenProps):
   const { theme } = useTheme();
   const styles = useMemo(() => createStyles(theme), [theme]);
   const [values, setValues] = useState<ClassifyValues>(() => draftFromFile(file));
+  const scrollRef = useRef<ComponentRef<typeof ScrollView>>(null);
+  const keyboardHeight = useKeyboardHeight();
+  const focusScroll = useFocusedInputScroll(scrollRef, keyboardHeight);
 
   return (
     <View style={styles.root}>
       <BackBar title="ویرایش اطلاعات" onBack={onBack} />
 
-      <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
+      <ScrollView
+        ref={scrollRef}
+        onScroll={focusScroll.onScroll}
+        scrollEventThrottle={16}
+        keyboardShouldPersistTaps="handled"
+        contentContainerStyle={[styles.content, { paddingBottom: theme.spacing.xl + keyboardHeight }]}
+        showsVerticalScrollIndicator={false}
+      >
         <ClassifyForm
           values={values}
           onChange={setValues}
           subjects={subjects}
           showName
           showSchoolYear
+          onFieldFocus={focusScroll.onFieldFocus}
         />
       </ScrollView>
 
-      <View style={styles.footer}>
-        <AnimatedPressable onPress={() => onSave(values)} style={styles.saveButton}>
-          <Text style={styles.saveText}>ذخیره</Text>
-        </AnimatedPressable>
-      </View>
+      {keyboardHeight === 0 ? (
+        <View style={styles.footer}>
+          <AnimatedPressable onPress={() => onSave(values)} style={styles.saveButton}>
+            <Text style={styles.saveText}>ذخیره</Text>
+          </AnimatedPressable>
+        </View>
+      ) : null}
     </View>
   );
 }

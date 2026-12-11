@@ -8,7 +8,7 @@
  *   leaving the screen. Only files actually touched are saved.
  */
 import { useEffect, useMemo, useRef, useState } from 'react';
-import type { JSX } from 'react';
+import type { ComponentRef, JSX } from 'react';
 import {
   Animated,
   Easing,
@@ -29,6 +29,8 @@ import type { BulkApplyValues, ClassifyValues } from '../library/classify';
 import { BackBar } from './BackBar';
 import { ClassifyForm } from './ClassifyForm';
 import { Chip } from './controls';
+import type { MeasurableTarget } from './keyboard';
+import { useFocusedInputScroll, useKeyboardHeight } from './keyboard';
 import { AnimatedPressable, FadeRise, FocusBar } from './motion';
 import { useTheme } from './ThemeContext';
 import type { ThemeTokens } from './theme';
@@ -117,6 +119,7 @@ function NumberField({
   onText,
   styles,
   faint,
+  onFieldFocus,
 }: {
   label: string;
   mode: NumberMode;
@@ -125,6 +128,7 @@ function NumberField({
   onText: (text: string) => void;
   styles: ReturnType<typeof createStyles>;
   faint: string;
+  onFieldFocus?: (target: MeasurableTarget) => void;
 }): JSX.Element {
   const [focused, setFocused] = useState(false);
   return (
@@ -144,7 +148,10 @@ function NumberField({
           placeholder="—"
           placeholderTextColor={faint}
           keyboardType="number-pad"
-          onFocus={() => setFocused(true)}
+          onFocus={(event) => {
+            setFocused(true);
+            onFieldFocus?.(event.currentTarget as MeasurableTarget);
+          }}
           onBlur={() => setFocused(false)}
           style={styles.input}
         />
@@ -185,6 +192,11 @@ export function BulkEditScreen({ files, subjects, onSaveSame, onSavePerFile, onB
   });
   const [touched, setTouched] = useState<ReadonlySet<number>>(new Set());
   const [expandedId, setExpandedId] = useState<number | null>(files[0]?.id ?? null);
+  const scrollRef = useRef<ComponentRef<typeof ScrollView>>(null);
+  const keyboardHeight = useKeyboardHeight();
+  const focusScroll = useFocusedInputScroll(scrollRef, keyboardHeight);
+  const handleInputFocus = (event: { currentTarget: unknown }): void =>
+    focusScroll.onFieldFocus(event.currentTarget as MeasurableTarget);
 
   const handleSaveSame = (): void => {
     onSaveSame({
@@ -221,7 +233,14 @@ export function BulkEditScreen({ files, subjects, onSaveSame, onSavePerFile, onB
     <View style={styles.root}>
       <BackBar title="ویرایش گروهی" onBack={onBack} />
 
-      <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
+      <ScrollView
+        ref={scrollRef}
+        onScroll={focusScroll.onScroll}
+        scrollEventThrottle={16}
+        keyboardShouldPersistTaps="handled"
+        contentContainerStyle={[styles.content, { paddingBottom: theme.spacing.xl + keyboardHeight }]}
+        showsVerticalScrollIndicator={false}
+      >
         <Text style={styles.intro}>
           {persianDigits(String(files.length))} فایل انتخاب شده است. «یکسان برای همه» یک تغییر را
           روی همه اعمال می‌کند؛ «تک‌تک» برای هر فایل فرم خودش را باز می‌کند تا فصل و درس هر فایل
@@ -249,7 +268,10 @@ export function BulkEditScreen({ files, subjects, onSaveSame, onSavePerFile, onB
                     onChangeText={setSubjectText}
                     placeholder="نام درس را بنویسید"
                     placeholderTextColor={theme.faint}
-                    onFocus={() => setFocus('subject')}
+                    onFocus={(event) => {
+                      setFocus('subject');
+                      handleInputFocus(event);
+                    }}
                     onBlur={() => setFocus(null)}
                     style={styles.input}
                     returnKeyType="done"
@@ -288,6 +310,7 @@ export function BulkEditScreen({ files, subjects, onSaveSame, onSavePerFile, onB
                 onText={setChapterText}
                 styles={styles}
                 faint={theme.faint}
+                onFieldFocus={focusScroll.onFieldFocus}
               />
               <NumberField
                 label="درس کتاب"
@@ -297,6 +320,7 @@ export function BulkEditScreen({ files, subjects, onSaveSame, onSavePerFile, onB
                 onText={setLessonText}
                 styles={styles}
                 faint={theme.faint}
+                onFieldFocus={focusScroll.onFieldFocus}
               />
             </View>
 
@@ -312,7 +336,10 @@ export function BulkEditScreen({ files, subjects, onSaveSame, onSavePerFile, onB
                   onChangeText={setYearText}
                   placeholder="مثلاً ۱۴۰۴-۱۴۰۵ (خالی = بدون تغییر)"
                   placeholderTextColor={theme.faint}
-                  onFocus={() => setFocus('year')}
+                  onFocus={(event) => {
+                    setFocus('year');
+                    handleInputFocus(event);
+                  }}
                   onBlur={() => setFocus(null)}
                   style={styles.input}
                   returnKeyType="done"
@@ -353,6 +380,7 @@ export function BulkEditScreen({ files, subjects, onSaveSame, onSavePerFile, onB
                         onChange={(next) => updateDraft(file.id, next)}
                         subjects={subjects}
                         showSchoolYear
+                        onFieldFocus={focusScroll.onFieldFocus}
                       />
                     </FadeRise>
                   </View>
@@ -364,18 +392,20 @@ export function BulkEditScreen({ files, subjects, onSaveSame, onSavePerFile, onB
         )}
       </ScrollView>
 
-      <View style={styles.footer}>
-        <AnimatedPressable
-          onPress={mode === 'same' ? handleSaveSame : handleSavePerFile}
-          style={styles.saveButton}
-        >
-          <Text style={styles.saveText}>
-            {mode === 'same'
-              ? 'اعمال روی انتخاب‌ها'
-              : `ذخیرهٔ فایل‌های تغییرکرده (${persianDigits(String(touched.size))})`}
-          </Text>
-        </AnimatedPressable>
-      </View>
+      {keyboardHeight === 0 ? (
+        <View style={styles.footer}>
+          <AnimatedPressable
+            onPress={mode === 'same' ? handleSaveSame : handleSavePerFile}
+            style={styles.saveButton}
+          >
+            <Text style={styles.saveText}>
+              {mode === 'same'
+                ? 'اعمال روی انتخاب‌ها'
+                : `ذخیرهٔ فایل‌های تغییرکرده (${persianDigits(String(touched.size))})`}
+            </Text>
+          </AnimatedPressable>
+        </View>
+      ) : null}
     </View>
   );
 }
