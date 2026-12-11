@@ -6,14 +6,15 @@
  * Choice chips here are full-size rows (44px minimum, generous line
  * height) — Persian glyphs must never be clipped by the control height.
  */
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import type { JSX } from 'react';
 import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { ALLOWED_KINDS } from '../core/types';
 import type { FileKind } from '../core/types';
 import { parseChapterLesson, parseTags } from '../library/classify';
 import type { ClassifyValues } from '../library/classify';
-import { theme } from './theme';
+import { useTheme } from './ThemeContext';
+import type { ThemeTokens } from './theme';
 
 export interface ClassifyFormProps {
   values: ClassifyValues;
@@ -23,7 +24,7 @@ export interface ClassifyFormProps {
   showSchoolYear?: boolean;
 }
 
-function ChoiceChip({ label, active, onPress }: { label: string; active: boolean; onPress: () => void }): JSX.Element {
+function ChoiceChip({ label, active, onPress, styles }: { label: string; active: boolean; onPress: () => void; styles: ReturnType<typeof createStyles> }): JSX.Element {
   return (
     <Pressable
       accessibilityRole="button"
@@ -37,6 +38,9 @@ function ChoiceChip({ label, active, onPress }: { label: string; active: boolean
 }
 
 export function ClassifyForm({ values, onChange, subjects, showName, showSchoolYear }: ClassifyFormProps): JSX.Element {
+  const { theme } = useTheme();
+  const styles = useMemo(() => createStyles(theme), [theme]);
+  const [subjectText, setSubjectText] = useState(values.subject ?? '');
   const [tagsText, setTagsText] = useState(values.tags.join('، '));
   const [yearText, setYearText] = useState(values.schoolYear ?? '');
 
@@ -60,14 +64,38 @@ export function ClassifyForm({ values, onChange, subjects, showName, showSchoolY
 
       <View style={styles.field}>
         <Text style={styles.label}>درس</Text>
+        <TextInput
+          value={subjectText}
+          onChangeText={(text) => {
+            setSubjectText(text);
+            patch({ subject: text.trim() ? text.trim() : null });
+          }}
+          placeholder="نام درس را بنویسید"
+          placeholderTextColor={theme.faint}
+          style={styles.input}
+          returnKeyType="done"
+        />
+        <Text style={styles.hint}>نام درس را خودتان بنویسید، یا یک پیشنهاد را انتخاب کنید. خالی یعنی بدون درس.</Text>
         <View style={styles.chipWrap}>
-          <ChoiceChip label="بدون درس" active={values.subject === null} onPress={() => patch({ subject: null })} />
+          <ChoiceChip
+            label="بدون درس"
+            active={values.subject === null}
+            onPress={() => {
+              setSubjectText('');
+              patch({ subject: null });
+            }}
+            styles={styles}
+          />
           {subjects.map((subject) => (
             <ChoiceChip
               key={subject}
               label={subject}
               active={values.subject === subject}
-              onPress={() => patch({ subject })}
+              onPress={() => {
+                setSubjectText(subject);
+                patch({ subject });
+              }}
+              styles={styles}
             />
           ))}
         </View>
@@ -76,9 +104,9 @@ export function ClassifyForm({ values, onChange, subjects, showName, showSchoolY
       <View style={styles.field}>
         <Text style={styles.label}>نوع فایل</Text>
         <View style={styles.chipWrap}>
-          <ChoiceChip label="بدون نوع" active={values.kind === null} onPress={() => patch({ kind: null })} />
+          <ChoiceChip label="بدون نوع" active={values.kind === null} onPress={() => patch({ kind: null })} styles={styles} />
           {ALLOWED_KINDS.map((kind: FileKind) => (
-            <ChoiceChip key={kind} label={kind} active={values.kind === kind} onPress={() => patch({ kind })} />
+            <ChoiceChip key={kind} label={kind} active={values.kind === kind} onPress={() => patch({ kind })} styles={styles} />
           ))}
         </View>
       </View>
@@ -155,7 +183,8 @@ export function ClassifyForm({ values, onChange, subjects, showName, showSchoolY
   );
 }
 
-const styles = StyleSheet.create({
+function createStyles(theme: ThemeTokens) {
+  return StyleSheet.create({
   field: {
     marginBottom: theme.spacing.md + 2,
   },
@@ -172,6 +201,15 @@ const styles = StyleSheet.create({
     fontSize: 13.5,
     lineHeight: 23,
     textAlign: 'right',
+    marginBottom: theme.spacing.sm,
+  },
+  hint: {
+    color: theme.faint,
+    fontFamily: theme.font.regular,
+    fontSize: 12,
+    lineHeight: 20,
+    textAlign: 'right',
+    marginTop: theme.spacing.sm,
     marginBottom: theme.spacing.sm,
   },
   chipWrap: {
@@ -224,4 +262,5 @@ const styles = StyleSheet.create({
     minHeight: 72,
     textAlignVertical: 'top',
   },
-});
+  });
+}

@@ -2,13 +2,15 @@
  * One library file as an RTL list row: name, subject/kind/position/size
  * meta line, a duplicate/conflict flag, and an unavailable state.
  */
+import { useMemo } from 'react';
 import type { JSX } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { formatBytes } from '../core/format';
 import { persianDigits } from '../core/normalize';
 import type { LibraryFile } from '../core/types';
 import type { FileIssueKind } from '../core/dedupe';
-import { kindColor, theme } from './theme';
+import { useTheme } from './ThemeContext';
+import type { ThemeTokens } from './theme';
 
 export interface FileRowProps {
   file: LibraryFile;
@@ -32,12 +34,14 @@ export function issueLabel(kind: FileIssueKind): string {
 }
 
 export function FileRow({ file, issueKind, onPress }: FileRowProps): JSX.Element {
+  const { theme } = useTheme();
+  const styles = useMemo(() => createStyles(theme), [theme]);
   const metaParts: string[] = [file.subject ?? 'بدون درس'];
   const position = positionText(file);
   if (position) metaParts.push(position);
   metaParts.push(formatBytes(file.size));
 
-  const badgeColor = file.kind ? kindColor(file.kind) : null;
+  const badgeColor = file.kind ? theme.kindColors[file.kind] : null;
 
   return (
     <Pressable
@@ -78,7 +82,8 @@ export function FileRow({ file, issueKind, onPress }: FileRowProps): JSX.Element
   );
 }
 
-const styles = StyleSheet.create({
+function createStyles(theme: ThemeTokens) {
+  return StyleSheet.create({
   row: {
     flexDirection: 'row-reverse',
     alignItems: 'flex-start',
@@ -152,4 +157,5 @@ const styles = StyleSheet.create({
     lineHeight: 20,
     textAlign: 'right',
   },
-});
+  });
+}

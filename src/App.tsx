@@ -11,42 +11,70 @@
  */
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { JSX } from 'react';
-import { ActivityIndicator, Alert, BackHandler, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Alert, Animated, BackHandler, StyleSheet, Text, View } from 'react-native';
 import { useFonts } from 'expo-font';
 import { StatusBar } from 'expo-status-bar';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import * as Sharing from 'expo-sharing';
+import { Directory, File, Paths } from 'expo-file-system';
 import { flagFileIssues } from './core/dedupe';
+import { detectFromText } from './core/detect';
+import type { DetectionResult } from './core/detect';
 import { persianDigits } from './core/normalize';
+import { loadHintsFromVotes, voteHint } from './core/suggest';
+import type { HintVotes } from './core/suggest';
 import type { LibraryFile } from './core/types';
 import { loadCatalog, saveCatalog } from './library/catalogStorage';
 import type { Catalog } from './library/catalog';
-import { subjectChoices } from './library/classify';
+import { subjectChoices, hintTokensFor } from './library/classify';
 import type { ClassifyValues } from './library/classify';
-import { baseName, storedNameFor } from './library/filenames';
+import { buildBackupZip, parseBackupZip } from './library/backup';
+import { baseName, stemOf, storedNameFor } from './library/filenames';
 import type { PickedSource } from './library/files';
 import {
   copyIntoLibrary,
   eraseRecordFile,
+  getLibraryRootUri,
   hashOf,
+  migrateLibrary,
   moveRecordFile,
+  pickBackupFile,
   pickFiles,
   pickFolderFiles,
+  readFileBytes,
+  readStoredBytes,
   recordExists,
+  sampleTextFor,
+  setLibraryRoot,
+  writeStoredFile,
 } from './library/files';
+import {
+  loadAppSettings,
+  loadHintVotes,
+  saveDetectFromContent,
+  saveHintVotes,
+  saveLibraryUri,
+} from './settings/appSettings';
 import { EditScreen } from './ui/EditScreen';
+import { SettingsScreen } from './ui/SettingsScreen';
 import { FileDetail } from './ui/FileDetail';
 import { ImportReviewScreen } from './ui/ImportReviewScreen';
 import { LibraryScreen } from './ui/LibraryScreen';
 import { TrashScreen } from './ui/TrashScreen';
-import { theme } from './ui/theme';
+import { ThemeProvider, useTheme } from './ui/ThemeContext';
+import type { ThemeTokens } from './ui/theme';
 
 type Screen =
   | { name: 'home' }
   | { name: 'detail'; id: number }
   | { name: 'edit'; id: number }
   | { name: 'import'; ids: number[] }
-  | { name: 'trash' };
+  | { name: 'trash' }
+  | { name: 'settings' };
+
+/** Detected chapter/lesson/kind at or above this score are stored at
+ * import; filename-only hits stay suggestions. Subject never stores. */
+const STORE_CONFIDENCE = 0.6;
 
 const MIME_EXTENSIONS: Record<string, string> = {
   'application/pdf': '.pdf',
@@ -81,22 +109,32 @@ function payloadToSource(payload: ShareSourcePayload, index: number): PickedSour
   return { uri, name };
 }
 
-export default function App(): JSX.Element {
-  // Rendered regardless of font load state/error (fallback font).
-  useFonts({
-    Vazirmatn: require('../assets/fonts/Vazirmatn-Regular.ttf'),
-    'Vazirmatn-Medium': require('../assets/fonts/Vazirmatn-Medium.ttf'),
-    'Vazirmatn-SemiBold': require('../assets/fonts/Vazirmatn-SemiBold.ttf'),
-    'Vazirmatn-Bold': require('../assets/fonts/Vazirmatn-Bold.ttf'),
-  });
+function AppShell(): JSX.Element {
+  const { theme, paletteName, mode, setMode } = useTheme();
+  const styles = useMemo(() => createStyles(theme), [theme]);
 
   const [loaded, setLoaded] = useState(false);
   const [catalog, setCatalog] = useState<Catalog>({ files: [], nextId: 1 });
   const catalogRef = useRef<Catalog>(catalog);
   const [screen, setScreen] = useState<Screen>({ name: 'home' });
   const [busy, setBusy] = useState<string | null>(null);
+  const [detectEnabled, setDetectEnabled] = useState(true);
+  const [libraryUri, setLibraryUriState] = useState<string | null>(null);
+  const [libraryBusy, setLibraryBusy] = useState<string | null>(null);
+  const [detections, setDetections] = useState<Map<number, DetectionResult>>(new Map());
+  const [hintVotes, setHintVotes] = useState<HintVotes>({});
   const importingRef = useRef(false);
   const consumedSharesRef = useRef<Set<string>>(new Set());
+
+  const learned = useMemo(() => loadHintsFromVotes(hintVotes), [hintVotes]);
+
+  // Screen transition: fade + slight rise on every screen change.
+  const screenAnim = useRef(new Animated.Value(1)).current;
+  const screenKey = `${screen.name}:${screen.name === 'detail' || screen.name === 'edit' ? screen.id : ''}:${screen.name === 'import' ? screen.ids.join(',') : ''}`;
+  useEffect(() => {
+    screenAnim.setValue(0);
+    Animated.timing(screenAnim, { toValue: 1, duration: 220, useNativeDriver: true }).start();
+  }, [screenKey, screenAnim]);
 
   const persist = (next: Catalog): void => {
     catalogRef.current = next;
@@ -107,9 +145,13 @@ export default function App(): JSX.Element {
   // ----- load -----
   useEffect(() => {
     let cancelled = false;
-    loadCatalog()
-      .then((saved) => {
+    Promise.all([loadCatalog(), loadAppSettings(), loadHintVotes()])
+      .then(([saved, settings, votes]) => {
         if (cancelled) return;
+        setLibraryRoot(settings.libraryUri);
+        setLibraryUriState(settings.libraryUri);
+        setDetectEnabled(settings.detectFromContent);
+        setHintVotes(votes);
         const files = saved.files.map((file) => ({
           ...file,
           available: recordExists(file),
@@ -148,6 +190,7 @@ export default function App(): JSX.Element {
     importingRef.current = true;
     setBusy('در حال افزودن فایل‌ها…');
     const added: LibraryFile[] = [];
+    const foundDetections = new Map<number, DetectionResult>();
     let failed = 0;
     let firstError: string | null = null;
     let nextId = catalogRef.current.nextId;
@@ -159,14 +202,41 @@ export default function App(): JSX.Element {
         try {
           const dest = await copyIntoLibrary(source.uri, storedName);
           const hash = await hashOf(dest);
+
+          // Content detection (suggestion only for subject; chapter /
+          // lesson / kind at high confidence are stored right away).
+          let detected: DetectionResult | null = null;
+          if (detectEnabled) {
+            try {
+              const sample = await sampleTextFor(dest, source.name);
+              detected = detectFromText(
+                sample,
+                stemOf(source.name),
+                subjectChoices([...catalogRef.current.files, ...added]),
+              );
+            } catch {
+              detected = null;
+            }
+          }
+          const confident = (field: 'chapter' | 'lesson' | 'kind'): boolean =>
+            Boolean(
+              detected &&
+              detected.source !== 'none' &&
+              detected[field] !== null &&
+              (detected.fieldConfidence[field] ?? 0) >= STORE_CONFIDENCE,
+            );
+          if (detected && detected.source !== 'none') {
+            foundDetections.set(id, detected);
+          }
+
           added.push({
             id,
             name: baseName(source.name) || source.name,
             storedName,
             subject: null,
-            chapter: null,
-            lesson: null,
-            kind: null,
+            chapter: confident('chapter') ? detected?.chapter ?? null : null,
+            lesson: confident('lesson') ? detected?.lesson ?? null : null,
+            kind: confident('kind') ? detected?.kind ?? null : null,
             size: dest.size,
             hash,
             available: true,
@@ -189,6 +259,9 @@ export default function App(): JSX.Element {
         files: [...catalogRef.current.files, ...added],
         nextId,
       });
+      if (foundDetections.size > 0) {
+        setDetections((prev) => new Map([...prev, ...foundDetections]));
+      }
       setScreen({ name: 'import', ids: added.map((file) => file.id) });
     }
     if (failed > 0) {
@@ -291,20 +364,45 @@ export default function App(): JSX.Element {
     schoolYear: draft.schoolYear,
   });
 
+  /** Confirmed saves teach the hint store (filename tokens → subject). */
+  const learnFromSaves = (saved: LibraryFile[]): void => {
+    let next = hintVotes;
+    for (const file of saved) {
+      if (!file.subject) continue;
+      for (const token of hintTokensFor(file.name)) {
+        next = voteHint(next, token, file.subject);
+      }
+    }
+    if (next !== hintVotes) {
+      setHintVotes(next);
+      saveHintVotes(next);
+    }
+  };
+
   const handleSaveImport = (drafts: Map<number, ClassifyValues>): void => {
+    const saved: LibraryFile[] = [];
     const files = catalogRef.current.files.map((file) => {
       const draft = drafts.get(file.id);
-      return draft ? applyDraft(file, draft) : file;
+      if (!draft) return file;
+      const applied = applyDraft(file, draft);
+      saved.push(applied);
+      return applied;
     });
     persist({ ...catalogRef.current, files });
+    learnFromSaves(saved);
     setScreen({ name: 'home' });
   };
 
   const handleSaveEdit = (id: number, draft: ClassifyValues): void => {
-    const files = catalogRef.current.files.map((file) =>
-      file.id === id ? applyDraft(file, draft) : file,
-    );
+    const saved: LibraryFile[] = [];
+    const files = catalogRef.current.files.map((file) => {
+      if (file.id !== id) return file;
+      const applied = applyDraft(file, draft);
+      saved.push(applied);
+      return applied;
+    });
     persist({ ...catalogRef.current, files });
+    learnFromSaves(saved);
     setScreen({ name: 'detail', id });
   };
 
@@ -345,6 +443,141 @@ export default function App(): JSX.Element {
     persist({ ...catalogRef.current, files });
   };
 
+  // ----- settings: detection, library directory, backup -----
+  const handleDetectChange = (enabled: boolean): void => {
+    setDetectEnabled(enabled);
+    saveDetectFromContent(enabled);
+  };
+
+  const handleChangeLibraryDirectory = (): void => {
+    Directory.pickDirectoryAsync()
+      .then(async (dir) => {
+        if (!dir) return;
+        const uri = dir.uri;
+        setLibraryBusy('در حال انتقال کتابخانه…');
+        try {
+          await migrateLibrary(catalogRef.current.files, uri);
+          setLibraryUriState(uri);
+          await saveLibraryUri(uri);
+          handleRevalidate();
+          Alert.alert('پوشهٔ کتابخانه', 'کتابخانه به پوشهٔ انتخابی منتقل شد.');
+        } catch (e) {
+          const message = e instanceof Error ? e.message : String(e);
+          Alert.alert('تغییر پوشهٔ کتابخانه', `انتقال ناموفق بود و کتابخانه سر جای خودش ماند.\n\n${message.slice(0, 200)}`);
+        } finally {
+          setLibraryBusy(null);
+        }
+      })
+      .catch(() => {
+        Alert.alert('تغییر پوشهٔ کتابخانه', 'انتخاب پوشه ناموفق بود؛ دوباره تلاش کنید.');
+      });
+  };
+
+  const handleResetLibraryDirectory = (): void => {
+    setLibraryBusy('در حال انتقال کتابخانه…');
+    migrateLibrary(catalogRef.current.files, null)
+      .then(async () => {
+        setLibraryUriState(null);
+        await saveLibraryUri(null);
+        handleRevalidate();
+        Alert.alert('پوشهٔ کتابخانه', 'کتابخانه به فضای داخلی برنامه برگشت.');
+      })
+      .catch((e: unknown) => {
+        const message = e instanceof Error ? e.message : String(e);
+        Alert.alert('بازگشت به فضای داخلی', `انتقال ناموفق بود.\n\n${message.slice(0, 200)}`);
+      })
+      .finally(() => setLibraryBusy(null));
+  };
+
+  const handleExportBackup = (): void => {
+    setLibraryBusy('در حال ساخت پشتیبان…');
+    buildBackupZip(catalogRef.current, readStoredBytes)
+      .then(async ({ bytes, included, missing }) => {
+        if (included === 0) {
+          Alert.alert('ساخت پشتیبان', 'فایلی برای پشتیبان‌گیری پیدا نشد.');
+          return;
+        }
+        const stamp = new Date().toISOString().slice(0, 10);
+        const zipFile = new File(Paths.cache, `darspack-backup-${stamp}.zip`);
+        if (zipFile.exists) zipFile.delete();
+        zipFile.create();
+        await zipFile.write(bytes);
+        await Sharing.shareAsync(zipFile.uri, {
+          mimeType: 'application/zip',
+          dialogTitle: 'پشتیبان کتابخانهٔ درسپک',
+        });
+        if (missing > 0) {
+          Alert.alert(
+            'پشتیبان ساخته شد',
+            `${persianDigits(String(included))} فایل در پشتیبان است؛ ${persianDigits(String(missing))} فایل روی گوشی پیدا نشد و در پشتیبان نیست.`,
+          );
+        }
+      })
+      .catch((e: unknown) => {
+        const message = e instanceof Error ? e.message : String(e);
+        Alert.alert('ساخت پشتیبان', `ساخت پشتیبان ناموفق بود.\n\n${message.slice(0, 200)}`);
+      })
+      .finally(() => setLibraryBusy(null));
+  };
+
+  const handleRestoreBackup = (): void => {
+    pickBackupFile()
+      .then(async (picked) => {
+        if (!picked) return;
+        setLibraryBusy('در حال بازیابی پشتیبان…');
+        try {
+          const bytes = await readFileBytes(new File(picked.uri), 512 * 1024 * 1024);
+          const parsed = parseBackupZip(bytes);
+          let nextId = catalogRef.current.nextId;
+          const restored: LibraryFile[] = [];
+          let failed = parsed.missing;
+          for (const record of parsed.catalog.files) {
+            const oldStoredName = record.storedName ?? `${record.id}-file`;
+            const data = parsed.files.get(oldStoredName);
+            if (!data) continue; // already counted in missing
+            const newId = nextId;
+            nextId += 1;
+            const storedName = storedNameFor(newId, record.name);
+            try {
+              const dest = await writeStoredFile(storedName, Boolean(record.deletedAt), data);
+              if (record.hash) {
+                const digest = await hashOf(dest);
+                if (!digest || digest.toLowerCase() !== record.hash.toLowerCase()) {
+                  try {
+                    dest.delete();
+                  } catch {
+                    // Best-effort cleanup of the corrupt copy.
+                  }
+                  failed += 1;
+                  continue;
+                }
+              }
+              restored.push({ ...record, id: newId, storedName, available: true });
+            } catch {
+              failed += 1;
+            }
+          }
+          if (restored.length > 0) {
+            persist({ files: [...catalogRef.current.files, ...restored], nextId });
+          }
+          Alert.alert(
+            'بازیابی پشتیبان',
+            failed > 0
+              ? `${persianDigits(String(restored.length))} فایل بازیابی شد؛ ${persianDigits(String(failed))} فایل ناقص یا خراب بود و جا ماند.`
+              : `${persianDigits(String(restored.length))} فایل با موفقیت بازیابی شد.`,
+          );
+        } catch (e) {
+          const message = e instanceof Error ? e.message : String(e);
+          Alert.alert('بازیابی پشتیبان', `بازیابی ناموفق بود.\n\n${message.slice(0, 200)}`);
+        } finally {
+          setLibraryBusy(null);
+        }
+      })
+      .catch(() => {
+        Alert.alert('بازیابی پشتیبان', 'انتخاب فایل پشتیبان ناموفق بود؛ دوباره تلاش کنید.');
+      });
+  };
+
   // ----- navigation / hardware back -----
   const goBack = (): void => {
     setScreen((current) => {
@@ -355,6 +588,7 @@ export default function App(): JSX.Element {
           return findFile(current.id) ? { name: 'detail', id: current.id } : { name: 'home' };
         case 'import':
         case 'trash':
+        case 'settings':
           return { name: 'home' };
         case 'home':
           return current;
@@ -382,9 +616,22 @@ export default function App(): JSX.Element {
       : [];
 
   return (
-    <SafeAreaProvider>
       <SafeAreaView style={styles.root}>
-        <StatusBar style="light" />
+        <StatusBar style={paletteName === 'light' ? 'dark' : 'light'} />
+        <Animated.View
+          style={{
+            flex: 1,
+            opacity: screenAnim,
+            transform: [
+              {
+                translateY: screenAnim.interpolate({
+                  inputRange: [0, 1],
+                  outputRange: [10, 0],
+                }),
+              },
+            ],
+          }}
+        >
         {!loaded ? (
           <View style={styles.loading}>
             <ActivityIndicator color={theme.accent} />
@@ -397,11 +644,32 @@ export default function App(): JSX.Element {
             onRestore={handleRestore}
             onErase={handleErase}
           />
+        ) : screen.name === 'settings' ? (
+          <SettingsScreen
+            themeMode={mode}
+            onThemeModeChange={setMode}
+            detectFromContent={detectEnabled}
+            onDetectFromContentChange={handleDetectChange}
+            libraryUri={libraryUri}
+            libraryBusy={libraryBusy}
+            onChangeLibraryDirectory={handleChangeLibraryDirectory}
+            onResetLibraryDirectory={handleResetLibraryDirectory}
+            onExportBackup={handleExportBackup}
+            onRestoreBackup={handleRestoreBackup}
+            stats={{
+              files: activeFiles.length,
+              subjects: new Set(activeFiles.map((f) => f.subject).filter(Boolean)).size,
+              trashed: trashedFiles.length,
+            }}
+            onBack={goBack}
+          />
         ) : screen.name === 'import' ? (
           <ImportReviewScreen
             files={importFiles}
             subjects={subjects}
             issues={issues}
+            detections={detections}
+            learned={learned}
             onSaveAll={handleSaveImport}
             onBack={goBack}
           />
@@ -430,16 +698,36 @@ export default function App(): JSX.Element {
             onAddFiles={handleAddFiles}
             onAddFolder={handleAddFolder}
             onOpenTrash={() => setScreen({ name: 'trash' })}
+            onOpenSettings={() => setScreen({ name: 'settings' })}
             onSelectFile={(file) => setScreen({ name: 'detail', id: file.id })}
             onRevalidate={handleRevalidate}
           />
         )}
+        </Animated.View>
       </SafeAreaView>
+  );
+}
+
+export default function App(): JSX.Element {
+  // Rendered regardless of font load state/error (fallback font).
+  useFonts({
+    Vazirmatn: require('../assets/fonts/Vazirmatn-Regular.ttf'),
+    'Vazirmatn-Medium': require('../assets/fonts/Vazirmatn-Medium.ttf'),
+    'Vazirmatn-SemiBold': require('../assets/fonts/Vazirmatn-SemiBold.ttf'),
+    'Vazirmatn-Bold': require('../assets/fonts/Vazirmatn-Bold.ttf'),
+  });
+
+  return (
+    <SafeAreaProvider>
+      <ThemeProvider>
+        <AppShell />
+      </ThemeProvider>
     </SafeAreaProvider>
   );
 }
 
-const styles = StyleSheet.create({
+function createStyles(theme: ThemeTokens) {
+  return StyleSheet.create({
   root: {
     flex: 1,
     backgroundColor: theme.background,
@@ -457,4 +745,5 @@ const styles = StyleSheet.create({
     lineHeight: 24,
     textAlign: 'right',
   },
-});
+  });
+}

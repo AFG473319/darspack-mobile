@@ -2,7 +2,7 @@
  * Edit one file's classification (and display name / school year).
  * Saving goes back to the file's detail screen.
  */
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import type { JSX } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import type { LibraryFile } from '../core/types';
@@ -10,7 +10,8 @@ import { draftFromFile } from '../library/classify';
 import type { ClassifyValues } from '../library/classify';
 import { BackBar } from './BackBar';
 import { ClassifyForm } from './ClassifyForm';
-import { theme } from './theme';
+import { useTheme } from './ThemeContext';
+import type { ThemeTokens } from './theme';
 
 export interface EditScreenProps {
   file: LibraryFile;
@@ -20,6 +21,8 @@ export interface EditScreenProps {
 }
 
 export function EditScreen({ file, subjects, onSave, onBack }: EditScreenProps): JSX.Element {
+  const { theme } = useTheme();
+  const styles = useMemo(() => createStyles(theme), [theme]);
   const [values, setValues] = useState<ClassifyValues>(() => draftFromFile(file));
 
   return (
@@ -49,7 +52,8 @@ export function EditScreen({ file, subjects, onSave, onBack }: EditScreenProps):
   );
 }
 
-const styles = StyleSheet.create({
+function createStyles(theme: ThemeTokens) {
+  return StyleSheet.create({
   root: {
     flex: 1,
     backgroundColor: theme.background,
@@ -83,4 +87,5 @@ const styles = StyleSheet.create({
     lineHeight: 26,
     textAlign: 'right',
   },
-});
+  });
+}

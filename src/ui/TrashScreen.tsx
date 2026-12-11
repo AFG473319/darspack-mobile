@@ -2,13 +2,14 @@
  * Trash (سطل زباله): restore files, or delete them permanently after an
  * explicit confirmation tap. Nothing here is automatic.
  */
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import type { JSX } from 'react';
 import { FlatList, Pressable, StyleSheet, Text, View } from 'react-native';
 import { formatBytes } from '../core/format';
 import type { LibraryFile } from '../core/types';
 import { BackBar } from './BackBar';
-import { theme } from './theme';
+import { useTheme } from './ThemeContext';
+import type { ThemeTokens } from './theme';
 
 export interface TrashScreenProps {
   files: LibraryFile[];
@@ -29,6 +30,8 @@ function deletedLabel(iso: string | null | undefined): string | null {
 }
 
 export function TrashScreen({ files, onBack, onRestore, onErase }: TrashScreenProps): JSX.Element {
+  const { theme } = useTheme();
+  const styles = useMemo(() => createStyles(theme), [theme]);
   const [confirmId, setConfirmId] = useState<number | null>(null);
 
   const sorted = [...files].sort((a, b) => {
@@ -101,7 +104,8 @@ export function TrashScreen({ files, onBack, onRestore, onErase }: TrashScreenPr
   );
 }
 
-const styles = StyleSheet.create({
+function createStyles(theme: ThemeTokens) {
+  return StyleSheet.create({
   root: {
     flex: 1,
     backgroundColor: theme.background,
@@ -201,4 +205,5 @@ const styles = StyleSheet.create({
     color: theme.danger,
     fontFamily: theme.font.semiBold,
   },
-});
+  });
+}

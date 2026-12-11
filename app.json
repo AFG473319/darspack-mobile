@@ -6,7 +6,7 @@
     "scheme": "darspack",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
-    "userInterfaceStyle": "dark",
+    "userInterfaceStyle": "automatic",
     "plugins": [
       [
         "expo-splash-screen",

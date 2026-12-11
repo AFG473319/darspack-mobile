@@ -26,7 +26,8 @@ import type { FileIssue } from '../core/dedupe';
 import { FileRow } from './FileRow';
 import { FilterSheet } from './FilterSheet';
 import type { SubjectFilter } from './FilterSheet';
-import { theme } from './theme';
+import { useTheme } from './ThemeContext';
+import type { ThemeTokens } from './theme';
 
 export interface LibraryScreenProps {
   files: LibraryFile[];
@@ -66,6 +67,8 @@ export function LibraryScreen({
   onSelectFile,
   onRevalidate,
 }: LibraryScreenProps): JSX.Element {
+  const { theme } = useTheme();
+  const styles = useMemo(() => createStyles(theme), [theme]);
   const [query, setQuery] = useState('');
   const [kindFilter, setKindFilter] = useState<FileKind | null>(null);
   const [subjectFilter, setSubjectFilter] = useState<SubjectFilter>(null);
@@ -307,7 +310,8 @@ export function LibraryScreen({
   );
 }
 
-const styles = StyleSheet.create({
+function createStyles(theme: ThemeTokens) {
+  return StyleSheet.create({
   root: {
     flex: 1,
     backgroundColor: theme.background,
@@ -592,4 +596,5 @@ const styles = StyleSheet.create({
     textAlign: 'right',
     marginTop: theme.spacing.sm,
   },
-});
+  });
+}

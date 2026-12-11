@@ -3,7 +3,7 @@
  * conflict explanation with links to the grouped files, and the
  * open / edit / trash actions.
  */
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import type { JSX } from 'react';
 import {
   ActivityIndicator,
@@ -19,7 +19,8 @@ import { formatBytes } from '../core/format';
 import { persianDigits } from '../core/normalize';
 import { openRecordFile } from '../library/files';
 import { BackBar } from './BackBar';
-import { kindColor, theme } from './theme';
+import { useTheme } from './ThemeContext';
+import type { ThemeTokens } from './theme';
 
 export interface FileDetailProps {
   file: LibraryFile;
@@ -69,6 +70,8 @@ function metaItems(file: LibraryFile): MetaItem[] {
 }
 
 export function FileDetail({ file, issue, onBack, onEdit, onTrash, onOpenFile }: FileDetailProps): JSX.Element {
+  const { theme } = useTheme();
+  const styles = useMemo(() => createStyles(theme), [theme]);
   const [openError, setOpenError] = useState<string | null>(null);
   const [opening, setOpening] = useState(false);
   const canOpen = file.available;
@@ -84,7 +87,7 @@ export function FileDetail({ file, issue, onBack, onEdit, onTrash, onOpenFile }:
       .finally(() => setOpening(false));
   };
 
-  const badgeColor = file.kind ? kindColor(file.kind) : null;
+  const badgeColor = file.kind ? theme.kindColors[file.kind] : null;
 
   return (
     <View style={styles.root}>
@@ -204,7 +207,8 @@ export function FileDetail({ file, issue, onBack, onEdit, onTrash, onOpenFile }:
   );
 }
 
-const styles = StyleSheet.create({
+function createStyles(theme: ThemeTokens) {
+  return StyleSheet.create({
   root: {
     flex: 1,
     backgroundColor: theme.background,
@@ -433,4 +437,5 @@ const styles = StyleSheet.create({
     textAlign: 'right',
     marginTop: theme.spacing.md,
   },
-});
+  });
+}

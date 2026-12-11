@@ -14,18 +14,44 @@ import { formatBytes } from '../core/format';
 import { persianDigits } from '../core/normalize';
 import type { LibraryFile } from '../core/types';
 import type { FileIssue } from '../core/dedupe';
-import { suggestionDraft } from '../library/classify';
+import { confidenceBand } from '../core/detect';
+import type { DetectionResult } from '../core/detect';
+import { draftFromDetection, suggestionDraft } from '../library/classify';
 import type { ClassifyValues } from '../library/classify';
+import type { LearnedHint } from '../core/suggest';
 import { BackBar } from './BackBar';
 import { ClassifyForm } from './ClassifyForm';
-import { theme } from './theme';
+import { useTheme } from './ThemeContext';
+import type { ThemeTokens } from './theme';
 
 export interface ImportReviewScreenProps {
   files: LibraryFile[];
   subjects: readonly string[];
   issues: Map<number, FileIssue>;
+  detections: Map<number, DetectionResult>;
+  learned: Record<string, LearnedHint>;
   onSaveAll: (drafts: Map<number, ClassifyValues>) => void;
   onBack: () => void;
+}
+
+function detectionHint(det: DetectionResult): string | null {
+  const parts: string[] = [];
+  if (det.subject) parts.push(det.subject);
+  if (det.chapter !== null) parts.push(`فصل ${persianDigits(String(det.chapter))}`);
+  if (det.lesson !== null) parts.push(`درس ${persianDigits(String(det.lesson))}`);
+  if (det.kind) parts.push(det.kind);
+  if (parts.length === 0) return null;
+  const band = confidenceBand(det.confidence);
+  const bandFa =
+    band === 'high'
+      ? 'احتمال بالا'
+      : band === 'medium'
+        ? 'احتمال متوسط'
+        : band === 'low'
+          ? 'احتمال پایین'
+          : '';
+  const sourceFa = det.source === 'content' ? 'از متن فایل' : 'از نام فایل';
+  return `تشخیص: ${parts.join(' · ')} — ${sourceFa}${bandFa ? ` (${bandFa})` : ''}`;
 }
 
 function suggestionHint(draft: ClassifyValues): string | null {
@@ -37,11 +63,13 @@ function suggestionHint(draft: ClassifyValues): string | null {
   return parts.length > 0 ? parts.join(' · ') : null;
 }
 
-export function ImportReviewScreen({ files, subjects, issues, onSaveAll, onBack }: ImportReviewScreenProps): JSX.Element {
+export function ImportReviewScreen({ files, subjects, issues, detections, learned, onSaveAll, onBack }: ImportReviewScreenProps): JSX.Element {
+  const { theme } = useTheme();
+  const styles = useMemo(() => createStyles(theme), [theme]);
   const initialDrafts = useMemo(() => {
     const drafts = new Map<number, ClassifyValues>();
     for (const file of files) {
-      drafts.set(file.id, suggestionDraft(file.name, subjects));
+      drafts.set(file.id, draftFromDetection(file.name, subjects, detections.get(file.id) ?? null, learned));
     }
     return drafts;
     // Suggestions are computed once, when the review opens.
@@ -70,8 +98,11 @@ export function ImportReviewScreen({ files, subjects, issues, onSaveAll, onBack 
         </Text>
 
         {files.map((file) => {
-          const draft = drafts.get(file.id) ?? suggestionDraft(file.name, subjects);
-          const hint = suggestionHint(suggestionDraft(file.name, subjects));
+          const draft = drafts.get(file.id) ?? suggestionDraft(file.name, subjects, learned);
+          const detection = detections.get(file.id);
+          const hint =
+            (detection ? detectionHint(detection) : null) ??
+            suggestionHint(suggestionDraft(file.name, subjects, learned));
           const issue = issues.get(file.id);
           return (
             <View key={file.id} style={styles.card}>
@@ -79,7 +110,11 @@ export function ImportReviewScreen({ files, subjects, issues, onSaveAll, onBack 
                 {file.name}
               </Text>
               <Text style={styles.fileMeta}>{formatBytes(file.size)}</Text>
-              {hint ? <Text style={styles.hint}>پیشنهاد از نام فایل: {hint}</Text> : null}
+              {hint ? (
+                <Text style={styles.hint}>
+                  {hint.startsWith('تشخیص') ? hint : `پیشنهاد از نام فایل: ${hint}`}
+                </Text>
+              ) : null}
               {issue ? (
                 <Text style={styles.issue}>
                   {issue.kind === 'duplicate'
@@ -110,7 +145,8 @@ export function ImportReviewScreen({ files, subjects, issues, onSaveAll, onBack 
   );
 }
 
-const styles = StyleSheet.create({
+function createStyles(theme: ThemeTokens) {
+  return StyleSheet.create({
   root: {
     flex: 1,
     backgroundColor: theme.background,
@@ -191,4 +227,5 @@ const styles = StyleSheet.create({
     lineHeight: 26,
     textAlign: 'right',
   },
-});
+  });
+}

@@ -1,57 +1,67 @@
 /**
- * Dark theme tokens for darspack-mobile.
+ * Colour palettes for darspack-mobile (پالت‌های رنگی).
  *
- * Background/surface/text colors mirror the desktop phone-web client
- * (#14161b / #1a1d24 / #22262f / #e9e6df); the accent is a calm teal.
- * Font family names match the expo-font registration in App.tsx.
+ * Three palettes mirror the desktop theme system: dark (navy/cream with
+ * a saffron accent), light (cream surfaces, same brand accents) and
+ * green (green-tinted charcoal with a green accent). The effective
+ * palette follows the system colour scheme or the user's manual choice
+ * (see ThemeContext). Font family names match the expo-font registration.
  */
 import type { FileKind } from '../core/types';
 
-export const theme = {
-  background: '#14161b',
-  surface: '#1a1d24',
-  surface2: '#22262f',
-  border: '#2e3440',
-  borderSoft: '#242932',
-  text: '#e9e6df',
-  muted: '#9aa0ab',
-  faint: '#6b7280',
-  accent: '#4cc2ae',
-  accentDim: 'rgba(76, 194, 174, 0.16)',
-  onAccent: '#0d1a17',
-  primary: '#2d3f6e',
-  danger: '#e08a84',
-  dangerBg: 'rgba(217, 115, 110, 0.14)',
-  warning: '#e8c268',
-  warningBg: 'rgba(232, 194, 104, 0.13)',
-  success: '#8fd08f',
-  chip: '#22262f',
-  chipBorder: '#2e3440',
-  chipActive: '#2d3f6e',
-  chipActiveBorder: '#4cc2ae',
-  spacing: {
-    xs: 4,
-    sm: 8,
-    md: 12,
-    lg: 16,
-    xl: 24,
-  },
-  radius: {
-    sm: 8,
-    md: 12,
-    lg: 16,
-    pill: 999,
-  },
-  font: {
-    regular: 'Vazirmatn',
-    medium: 'Vazirmatn-Medium',
-    semiBold: 'Vazirmatn-SemiBold',
-    bold: 'Vazirmatn-Bold',
-  },
+export type PaletteName = 'dark' | 'light' | 'green';
+
+const spacing = {
+  xs: 4,
+  sm: 8,
+  md: 12,
+  lg: 16,
+  xl: 24,
 } as const;
 
-/** Foreground color per file kind (badge text/border on the desktop dark palette). */
-export const KIND_COLORS: Record<FileKind, string> = {
+const radius = {
+  sm: 8,
+  md: 12,
+  lg: 16,
+  pill: 999,
+} as const;
+
+const font = {
+  regular: 'Vazirmatn',
+  medium: 'Vazirmatn-Medium',
+  semiBold: 'Vazirmatn-SemiBold',
+  bold: 'Vazirmatn-Bold',
+} as const;
+
+export interface ThemeTokens {
+  background: string;
+  surface: string;
+  surface2: string;
+  border: string;
+  borderSoft: string;
+  text: string;
+  muted: string;
+  faint: string;
+  accent: string;
+  accentDim: string;
+  onAccent: string;
+  primary: string;
+  danger: string;
+  dangerBg: string;
+  warning: string;
+  warningBg: string;
+  success: string;
+  chip: string;
+  chipBorder: string;
+  chipActive: string;
+  chipActiveBorder: string;
+  spacing: typeof spacing;
+  radius: typeof radius;
+  font: typeof font;
+  kindColors: Record<FileKind, string>;
+}
+
+const KIND_COLORS_ON_DARK: Record<FileKind, string> = {
   'جزوه': '#7cc7ff',
   'نمونه\u200Cسوال': '#f2c14e',
   'کاربرگ': '#8fe3b0',
@@ -59,7 +69,102 @@ export const KIND_COLORS: Record<FileKind, string> = {
   'سایر': '#b8bec9',
 };
 
-/** Badge text color for a file kind. */
+const KIND_COLORS_ON_LIGHT: Record<FileKind, string> = {
+  'جزوه': '#1d6fb8',
+  'نمونه\u200Cسوال': '#a8740a',
+  'کاربرگ': '#1e8a4c',
+  'تکلیف': '#7c4dbd',
+  'سایر': '#5b6472',
+};
+
+export const PALETTES: Record<PaletteName, ThemeTokens> = {
+  dark: {
+    background: '#14161b',
+    surface: '#1a1d24',
+    surface2: '#22262f',
+    border: '#2e3440',
+    borderSoft: '#242932',
+    text: '#e9e6df',
+    muted: '#9aa0ab',
+    faint: '#6b7280',
+    accent: '#e0a83c',
+    accentDim: '#3a2f18',
+    onAccent: '#1c1508',
+    primary: '#2d3f6e',
+    danger: '#d9736e',
+    dangerBg: '#3a2020',
+    warning: '#f4c96b',
+    warningBg: 'rgba(230, 179, 77, 0.08)',
+    success: '#8fd08f',
+    chip: '#22262f',
+    chipBorder: '#2e3440',
+    chipActive: '#2a3a63',
+    chipActiveBorder: '#e0a83c',
+    spacing,
+    radius,
+    font,
+    kindColors: KIND_COLORS_ON_DARK,
+  },
+  light: {
+    background: '#f3f1ea',
+    surface: '#fbfaf5',
+    surface2: '#f1efe8',
+    border: '#d8d4c8',
+    borderSoft: '#e4e1d7',
+    text: '#26282e',
+    muted: '#656e78',
+    faint: '#9aa0ab',
+    accent: '#e0a83c',
+    accentDim: 'rgba(224, 168, 60, 0.16)',
+    onAccent: '#1c1508',
+    primary: '#2d3f6e',
+    danger: '#c0433c',
+    dangerBg: '#fae7e5',
+    warning: '#8a6410',
+    warningBg: 'rgba(230, 179, 77, 0.14)',
+    success: '#2e7d3e',
+    chip: '#f1efe8',
+    chipBorder: '#d8d4c8',
+    chipActive: '#ccd8f0',
+    chipActiveBorder: '#e0a83c',
+    spacing,
+    radius,
+    font,
+    kindColors: KIND_COLORS_ON_LIGHT,
+  },
+  green: {
+    background: '#121712',
+    surface: '#171d18',
+    surface2: '#1e2620',
+    border: '#2c3a30',
+    borderSoft: '#232e27',
+    text: '#e4ebe4',
+    muted: '#9aa89e',
+    faint: '#6e7f74',
+    accent: '#46b366',
+    accentDim: '#1d3324',
+    onAccent: '#0e1a11',
+    primary: '#1e5b40',
+    danger: '#d9736e',
+    dangerBg: '#3a2020',
+    warning: '#a8dcb0',
+    warningBg: 'rgba(143, 216, 165, 0.09)',
+    success: '#8fd08f',
+    chip: '#1e2620',
+    chipBorder: '#2c3a30',
+    chipActive: '#24503c',
+    chipActiveBorder: '#46b366',
+    spacing,
+    radius,
+    font,
+    kindColors: KIND_COLORS_ON_DARK,
+  },
+};
+
+/** Dark tokens — reference values for previews/tests; UI uses useTheme(). */
+export const theme: ThemeTokens = PALETTES.dark;
+
+/** Badge text color for a file kind on a dark palette. */
 export function kindColor(kind: FileKind): string {
-  return KIND_COLORS[kind];
+  return KIND_COLORS_ON_DARK[kind];
 }

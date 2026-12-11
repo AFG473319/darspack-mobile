@@ -5,12 +5,14 @@
  * on tap; «نمایش» just closes the sheet. Hardware back closes it via
  * the modal's onRequestClose — it never leaves the library screen.
  */
+import { useMemo } from 'react';
 import type { JSX } from 'react';
 import { Modal, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { persianDigits } from '../core/normalize';
 import { ALLOWED_KINDS } from '../core/types';
 import type { FileKind } from '../core/types';
-import { theme } from './theme';
+import { useTheme } from './ThemeContext';
+import type { ThemeTokens } from './theme';
 
 export type SubjectFilter = string | null | 'unclassified';
 
@@ -37,11 +39,13 @@ function OptionRow({
   count,
   active,
   onPress,
+  styles,
 }: {
   label: string;
   count: number | null;
   active: boolean;
   onPress: () => void;
+  styles: ReturnType<typeof createStyles>;
 }): JSX.Element {
   return (
     <Pressable
@@ -72,6 +76,8 @@ export function FilterSheet({
   onClearAll,
   onClose,
 }: FilterSheetProps): JSX.Element {
+  const { theme } = useTheme();
+  const styles = useMemo(() => createStyles(theme), [theme]);
   return (
     <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose}>
       <View style={styles.modalRoot}>
@@ -86,7 +92,7 @@ export function FilterSheet({
 
         <ScrollView contentContainerStyle={styles.sections} showsVerticalScrollIndicator={false}>
           <Text style={styles.sectionTitle}>نوع فایل</Text>
-          <OptionRow label="همهٔ نوع‌ها" count={totalCount} active={kindFilter === null} onPress={() => onSelectKind(null)} />
+          <OptionRow label="همهٔ نوع‌ها" count={totalCount} active={kindFilter === null} onPress={() => onSelectKind(null)} styles={styles} />
           {ALLOWED_KINDS.map((kind) => (
             <OptionRow
               key={kind}
@@ -94,16 +100,18 @@ export function FilterSheet({
               count={kindCounts.get(kind) ?? 0}
               active={kindFilter === kind}
               onPress={() => onSelectKind(kind)}
+              styles={styles}
             />
           ))}
 
           <Text style={styles.sectionTitle}>درس</Text>
-          <OptionRow label="همهٔ درس‌ها" count={totalCount} active={subjectFilter === null} onPress={() => onSelectSubject(null)} />
+          <OptionRow label="همهٔ درس‌ها" count={totalCount} active={subjectFilter === null} onPress={() => onSelectSubject(null)} styles={styles} />
           <OptionRow
             label="بدون درس"
             count={unclassified}
             active={subjectFilter === 'unclassified'}
             onPress={() => onSelectSubject('unclassified')}
+            styles={styles}
           />
           {subjectCounts.map((subject) => (
             <OptionRow
@@ -112,6 +120,7 @@ export function FilterSheet({
               count={subject.count}
               active={subjectFilter === subject.name}
               onPress={() => onSelectSubject(subject.name)}
+              styles={styles}
             />
           ))}
         </ScrollView>
@@ -130,7 +139,8 @@ export function FilterSheet({
   );
 }
 
-const styles = StyleSheet.create({
+function createStyles(theme: ThemeTokens) {
+  return StyleSheet.create({
   modalRoot: {
     flex: 1,
     justifyContent: 'flex-end',
@@ -267,4 +277,5 @@ const styles = StyleSheet.create({
     fontSize: 15,
     lineHeight: 25,
   },
-});
+  });
+}

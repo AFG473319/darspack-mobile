@@ -1,0 +1,85 @@
+// App settings persistence (AsyncStorage): content-detection toggle,
+// library root folder, and learned classification hints. Storage
+// failures must never crash startup — reads fall back to defaults.
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import type { HintVotes } from '../core/suggest';
+
+const DETECT_KEY = 'darspack.detectFromContent';
+const LIBRARY_URI_KEY = 'darspack.libraryUri';
+const HINT_VOTES_KEY = 'darspack.hintVotes';
+
+export interface AppSettings {
+  detectFromContent: boolean;
+  libraryUri: string | null;
+}
+
+export async function loadAppSettings(): Promise<AppSettings> {
+  try {
+    const [detect, libraryUri] = await Promise.all([
+      AsyncStorage.getItem(DETECT_KEY),
+      AsyncStorage.getItem(LIBRARY_URI_KEY),
+    ]);
+    // Detection is a local-only suggestion aid; default on, user-toggleable.
+    return {
+      detectFromContent: detect !== '0',
+      libraryUri: libraryUri && libraryUri.length > 0 ? libraryUri : null,
+    };
+  } catch {
+    return { detectFromContent: true, libraryUri: null };
+  }
+}
+
+export async function saveDetectFromContent(enabled: boolean): Promise<void> {
+  try {
+    await AsyncStorage.setItem(DETECT_KEY, enabled ? '1' : '0');
+  } catch {
+    // Best-effort.
+  }
+}
+
+export async function saveLibraryUri(uri: string | null): Promise<void> {
+  try {
+    if (uri) await AsyncStorage.setItem(LIBRARY_URI_KEY, uri);
+    else await AsyncStorage.removeItem(LIBRARY_URI_KEY);
+  } catch {
+    // Best-effort.
+  }
+}
+
+function parseHintVotes(text: string | null): HintVotes {
+  if (!text) return {};
+  try {
+    const raw: unknown = JSON.parse(text);
+    if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return {};
+    const out: HintVotes = {};
+    for (const [token, tally] of Object.entries(raw as Record<string, unknown>)) {
+      if (typeof tally !== 'object' || tally === null || Array.isArray(tally)) continue;
+      const clean: Record<string, number> = {};
+      for (const [subject, hits] of Object.entries(tally as Record<string, unknown>)) {
+        if (typeof hits === 'number' && Number.isFinite(hits) && hits > 0) {
+          clean[subject] = Math.trunc(hits);
+        }
+      }
+      if (Object.keys(clean).length > 0) out[token] = clean;
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+export async function loadHintVotes(): Promise<HintVotes> {
+  try {
+    return parseHintVotes(await AsyncStorage.getItem(HINT_VOTES_KEY));
+  } catch {
+    return {};
+  }
+}
+
+export async function saveHintVotes(votes: HintVotes): Promise<void> {
+  try {
+    await AsyncStorage.setItem(HINT_VOTES_KEY, JSON.stringify(votes));
+  } catch {
+    // Best-effort.
+  }
+}

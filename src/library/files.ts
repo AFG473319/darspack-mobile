@@ -1,26 +1,53 @@
 /**
  * On-device file storage (expo-file-system).
  *
- * Layout inside the app's document directory:
- *   darspack/library/<storedName>   active files
- *   darspack/trash/<storedName>     trashed files (restorable)
+ * Layout under the library root:
+ *   <root>/library/<storedName>   active files
+ *   <root>/trash/<storedName>     trashed files (restorable)
  *
- * Imports copy the picked/shared file into the library; the original is
- * never touched. Opening a file hands it to the platform viewer.
+ * The root defaults to the app's document directory (darspack/) and can
+ * be moved to a user-picked folder (see migrateLibrary). Imports copy
+ * the picked/shared file into the library; the original is never
+ * touched. Opening a file hands it to the platform viewer.
  */
 import { Directory, File, FileMode, Paths } from 'expo-file-system';
 import type { LibraryFile } from '../core/types';
-import { baseName } from './filenames';
+import { decodeUtf8Lenient, officeSampleText, pdfSampleText } from './contentText';
+import { baseName, extensionOf } from './filenames';
 
 const MAX_FOLDER_FILES = 500;
 const MAX_FOLDER_DEPTH = 4;
 
+let libraryRootUri: string | null = null;
+
+/** SAF folder URI of the current library root, or null for the internal default. */
+export function getLibraryRootUri(): string | null {
+  return libraryRootUri;
+}
+
+export function setLibraryRoot(uri: string | null): void {
+  libraryRootUri = uri;
+}
+
+interface LibraryDirs {
+  library: Directory;
+  trash: Directory;
+}
+
+function dirsFor(rootUri: string | null): LibraryDirs {
+  const root = rootUri ? new Directory(rootUri) : new Directory(Paths.document, 'darspack');
+  return {
+    library: new Directory(root, 'library'),
+    trash: new Directory(root, 'trash'),
+  };
+}
+
 export function libraryDir(): Directory {
-  return new Directory(Paths.document, 'darspack', 'library');
+  return dirsFor(libraryRootUri).library;
 }
 
 export function trashDir(): Directory {
-  return new Directory(Paths.document, 'darspack', 'trash');
+  return dirsFor(libraryRootUri).trash;
 }
 
 export function ensureDirs(): void {
@@ -37,9 +64,21 @@ function storedNameOf(file: LibraryFile): string {
   return file.storedName ?? `${file.id}-file`;
 }
 
+function fileForRecord(file: LibraryFile, rootUri: string | null): File {
+  const dirs = dirsFor(rootUri);
+  return new File(file.deletedAt ? dirs.trash : dirs.library, storedNameOf(file));
+}
+
 function recordFile(file: LibraryFile): File {
-  const dir = file.deletedAt ? trashDir() : libraryDir();
-  return new File(dir, storedNameOf(file));
+  return fileForRecord(file, libraryRootUri);
+}
+
+function eraseQuiet(file: File): void {
+  try {
+    if (file.exists) file.delete();
+  } catch {
+    // Best-effort cleanup.
+  }
 }
 
 /** Whether the stored copy of a record is present right now. */
@@ -83,11 +122,7 @@ async function streamCopy(source: File, dest: File): Promise<void> {
   }
 }
 
-/** Copy a picked/shared source file into the library under `storedName`. */
-export async function copyIntoLibrary(sourceUri: string, storedName: string): Promise<File> {
-  ensureDirs();
-  const source = new File(sourceUri);
-  const dest = new File(libraryDir(), storedName);
+async function copyFileRobust(source: File, dest: File): Promise<void> {
   try {
     await source.copy(dest);
   } catch {
@@ -96,7 +131,48 @@ export async function copyIntoLibrary(sourceUri: string, storedName: string): Pr
   if (!dest.exists) {
     throw new Error('کپی فایل در کتابخانه ذخیره نشد.');
   }
+}
+
+/** Copy a picked/shared source file into the library under `storedName`. */
+export async function copyIntoLibrary(sourceUri: string, storedName: string): Promise<File> {
+  ensureDirs();
+  const source = new File(sourceUri);
+  const dest = new File(libraryDir(), storedName);
+  await copyFileRobust(source, dest);
   return dest;
+}
+
+/**
+ * Move the whole library to a new root (a user-picked folder URI, or
+ * null for the internal default): every stored file is copied first,
+ * the root switches only when all copies succeeded, and the old copies
+ * are removed last. A failure mid-way removes the partial new copies
+ * and keeps the old root active.
+ */
+export async function migrateLibrary(
+  records: readonly LibraryFile[],
+  newRootUri: string | null,
+): Promise<void> {
+  if (newRootUri === libraryRootUri) return;
+  const target = dirsFor(newRootUri);
+  target.library.create({ intermediates: true, idempotent: true });
+  target.trash.create({ intermediates: true, idempotent: true });
+
+  const moved: Array<{ src: File; dst: File }> = [];
+  try {
+    for (const record of records) {
+      const src = fileForRecord(record, libraryRootUri);
+      if (!src.exists) continue;
+      const dst = fileForRecord(record, newRootUri);
+      await copyFileRobust(src, dst);
+      moved.push({ src, dst });
+    }
+  } catch (e) {
+    for (const { dst } of moved) eraseQuiet(dst);
+    throw e;
+  }
+  libraryRootUri = newRootUri;
+  for (const { src } of moved) eraseQuiet(src);
 }
 
 /** SHA-256 hex of a stored file, or null when it cannot be read. */
@@ -126,6 +202,37 @@ export function eraseRecordFile(file: LibraryFile): void {
   } catch {
     // Best-effort: the catalog record is dropped either way by the caller.
   }
+}
+
+/** The stored File for a record (current library root). */
+export function storedFileFor(record: LibraryFile): File {
+  return recordFile(record);
+}
+
+/** Read a record's stored bytes whole (backup); null when missing. */
+export async function readStoredBytes(record: LibraryFile): Promise<Uint8Array | null> {
+  const target = recordFile(record);
+  if (!target.exists) return null;
+  try {
+    return await readFileBytes(target, 512 * 1024 * 1024);
+  } catch {
+    return null;
+  }
+}
+
+/** Write bytes as a stored file (backup restore), returning the File. */
+export async function writeStoredFile(
+  storedName: string,
+  toTrash: boolean,
+  bytes: Uint8Array,
+): Promise<File> {
+  ensureDirs();
+  const dir = toTrash ? trashDir() : libraryDir();
+  const dest = new File(dir, storedName);
+  if (dest.exists) dest.delete();
+  dest.create();
+  await dest.write(bytes);
+  return dest;
 }
 
 /** Open a stored file in the platform viewer (external app on Android). */
@@ -175,6 +282,15 @@ export function collectFiles(dir: Directory): File[] {
   return out;
 }
 
+/** System file picker for a single ZIP backup. Returns null when cancelled. */
+export async function pickBackupFile(): Promise<PickedSource | null> {
+  const result = await File.pickFileAsync({ multipleFiles: false, mimeTypes: ['application/zip'] });
+  if (result.canceled) return null;
+  const picked = result.result as File;
+  if (!picked || !picked.uri) return null;
+  return { uri: picked.uri, name: picked.name || baseName(picked.uri) };
+}
+
 /** System folder picker; returns every file inside it (capped), or null when cancelled. */
 export async function pickFolderFiles(): Promise<PickedSource[] | null> {
   const dir = await Directory.pickDirectoryAsync();
@@ -182,4 +298,67 @@ export async function pickFolderFiles(): Promise<PickedSource[] | null> {
   const files = collectFiles(dir);
   if (files.length === 0) return [];
   return files.map((file) => ({ uri: file.uri, name: file.name || baseName(file.uri) }));
+}
+
+// --- content sampling for detection -------------------------------------------
+
+const TEXT_PREFIX_BYTES = 256 * 1024;
+const PDF_PREFIX_BYTES = 4 * 1024 * 1024;
+const OFFICE_MAX_BYTES = 64 * 1024 * 1024;
+const TEXT_SUFFIXES: readonly string[] = ['.txt', '.md', '.csv', '.json', '.log'];
+const OFFICE_SUFFIXES: readonly string[] = ['.docx', '.pptx', '.odt', '.odp'];
+
+/** Read up to `maxBytes` from the start of a file, in chunks. */
+export async function readFileBytes(file: File, maxBytes: number): Promise<Uint8Array> {
+  const handle = file.open(FileMode.ReadOnly);
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (total < maxBytes) {
+      const want = Math.min(64 * 1024, maxBytes - total);
+      const chunk = await handle.readBytes(want);
+      if (chunk.length === 0) break;
+      chunks.push(chunk);
+      total += chunk.length;
+    }
+  } finally {
+    try {
+      handle.close();
+    } catch {
+      // Best-effort close.
+    }
+  }
+  const out = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    out.set(chunk, offset);
+    offset += chunk.length;
+  }
+  return out;
+}
+
+/**
+ * A small text sample of a stored file for content detection: plain
+ * text start, PDF /Title + first streams, or Office title + body.
+ * '' when the file has no readable text layer. Never throws.
+ */
+export async function sampleTextFor(file: File, name: string): Promise<string> {
+  const ext = extensionOf(name);
+  try {
+    if (TEXT_SUFFIXES.includes(ext)) {
+      const bytes = await readFileBytes(file, TEXT_PREFIX_BYTES);
+      return decodeUtf8Lenient(bytes).slice(0, 4000);
+    }
+    if (ext === '.pdf') {
+      const bytes = await readFileBytes(file, PDF_PREFIX_BYTES);
+      return pdfSampleText(bytes);
+    }
+    if (OFFICE_SUFFIXES.includes(ext)) {
+      const bytes = await readFileBytes(file, OFFICE_MAX_BYTES);
+      return officeSampleText(bytes, ext);
+    }
+  } catch {
+    return '';
+  }
+  return '';
 }
