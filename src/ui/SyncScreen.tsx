@@ -9,10 +9,12 @@
  * fills and conflicts are shown as information — fills always apply
  * fill-blanks-only, conflicts keep this device's values.
  */
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { JSX } from 'react';
 import {
   ActivityIndicator,
+  Animated,
+  Easing,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -40,6 +42,7 @@ import type {
 } from '../library/syncPlan';
 import { fillIsEmpty } from '../library/syncPlan';
 import { BackBar } from './BackBar';
+import { AnimatedPressable, FadeRise, FocusBar, usePop } from './motion';
 import { useTheme } from './ThemeContext';
 import type { ThemeTokens } from './theme';
 
@@ -99,6 +102,68 @@ function skippedReasonFa(item: SkippedFile): string {
   return 'فایل روی رایانه در دسترس نیست';
 }
 
+/** Progress fill that eases toward the latest percent. */
+function ProgressFill({ percent, styles }: { percent: number; styles: ReturnType<typeof createStyles> }): JSX.Element {
+  const width = useRef(new Animated.Value(percent)).current;
+  useEffect(() => {
+    Animated.timing(width, {
+      toValue: percent,
+      duration: 300,
+      easing: Easing.out(Easing.cubic),
+      useNativeDriver: false,
+    }).start();
+  }, [percent, width]);
+  const animatedWidth = width.interpolate({
+    inputRange: [0, 100],
+    outputRange: ['0%', '100%'],
+  });
+  return <Animated.View style={[styles.progressFill, { width: animatedWidth }]} />;
+}
+
+/** One selectable file in the preview; its check pops on toggle. */
+function SyncCheckRow({
+  checked,
+  onToggle,
+  name,
+  meta,
+  delay,
+  styles,
+}: {
+  checked: boolean;
+  onToggle: () => void;
+  name: string;
+  meta: string;
+  delay: number;
+  styles: ReturnType<typeof createStyles>;
+}): JSX.Element {
+  const { theme } = useTheme();
+  const pop = usePop(checked);
+  return (
+    <FadeRise delay={delay} rise={8}>
+      <Pressable
+        accessibilityRole="checkbox"
+        accessibilityState={{ checked }}
+        onPress={onToggle}
+        style={({ pressed }) => [styles.checkRow, pressed ? styles.checkRowPressed : null]}
+      >
+        <View style={[styles.checkBox, checked ? styles.checkBoxChecked : null]}>
+          {checked ? (
+            <Animated.View style={pop}>
+              <Check size={14} color={theme.onAccent} strokeWidth={3} />
+            </Animated.View>
+          ) : null}
+        </View>
+        <View style={styles.checkRowText}>
+          <Text style={styles.checkName} numberOfLines={2}>
+            {name}
+          </Text>
+          <Text style={styles.checkMeta}>{meta}</Text>
+        </View>
+      </Pressable>
+    </FadeRise>
+  );
+}
+
 export function SyncScreen(props: SyncScreenProps): JSX.Element {
   const { theme } = useTheme();
   const styles = useMemo(() => createStyles(theme), [theme]);
@@ -107,6 +172,7 @@ export function SyncScreen(props: SyncScreenProps): JSX.Element {
   const [phase, setPhase] = useState<Phase>({ kind: 'connect' });
   const [address, setAddress] = useState(initialAddress ?? '');
   const [pin, setPin] = useState('');
+  const [focus, setFocus] = useState<string | null>(null);
   const [connectedBaseUrl, setConnectedBaseUrl] = useState('');
   const [connectBusy, setConnectBusy] = useState(false);
   const [errorText, setErrorText] = useState<string | null>(null);
@@ -178,30 +244,6 @@ export function SyncScreen(props: SyncScreenProps): JSX.Element {
     }
   };
 
-  const checkboxRow = (
-    checked: boolean,
-    onToggle: () => void,
-    name: string,
-    meta: string,
-  ): JSX.Element => (
-    <Pressable
-      accessibilityRole="checkbox"
-      accessibilityState={{ checked }}
-      onPress={onToggle}
-      style={({ pressed }) => [styles.checkRow, pressed ? styles.checkRowPressed : null]}
-    >
-      <View style={[styles.checkBox, checked ? styles.checkBoxChecked : null]}>
-        {checked ? <Check size={14} color={theme.onAccent} strokeWidth={3} /> : null}
-      </View>
-      <View style={styles.checkRowText}>
-        <Text style={styles.checkName} numberOfLines={2}>
-          {name}
-        </Text>
-        <Text style={styles.checkMeta}>{meta}</Text>
-      </View>
-    </Pressable>
-  );
-
   if (phase.kind === 'running') {
     const { progress } = phase;
     const percent =
@@ -209,7 +251,7 @@ export function SyncScreen(props: SyncScreenProps): JSX.Element {
     return (
       <View style={styles.root}>
         <BackBar title="همگام‌سازی با رایانه" onBack={onBack} />
-        <View style={styles.runningBox}>
+        <FadeRise style={styles.runningBox}>
           <ActivityIndicator size="large" color={theme.accent} />
           <Text style={styles.runningLabel}>{progress.label}</Text>
           {progress.currentName ? (
@@ -221,19 +263,15 @@ export function SyncScreen(props: SyncScreenProps): JSX.Element {
             {fa(progress.done)} از {fa(progress.total)}
           </Text>
           <View style={styles.progressTrack}>
-            <View style={[styles.progressFill, { width: `${percent}%` }]} />
+            <ProgressFill percent={percent} styles={styles} />
           </View>
-          <Pressable
-            accessibilityRole="button"
-            onPress={onCancel}
-            style={({ pressed }) => [styles.cancelButton, pressed ? styles.cancelPressed : null]}
-          >
+          <AnimatedPressable onPress={onCancel} style={styles.cancelButton}>
             <Text style={styles.cancelText}>لغو همگام‌سازی</Text>
-          </Pressable>
+          </AnimatedPressable>
           <Text style={styles.runningHint}>
             فایل‌های تمام‌شده ذخیره می‌شوند؛ با لغو هم می‌توانی باقی‌مانده را بعداً همگام کنی.
           </Text>
-        </View>
+        </FadeRise>
       </View>
     );
   }
@@ -245,14 +283,14 @@ export function SyncScreen(props: SyncScreenProps): JSX.Element {
         <BackBar title="نتیجهٔ همگام‌سازی" onBack={onBack} />
         <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
           {result.cancelled ? (
-            <View style={styles.warningCard}>
+            <FadeRise style={styles.warningCard}>
               <Text style={styles.warningText}>
                 همگام‌سازی لغو شد؛ فایل‌های تمام‌شده ذخیره شده‌اند و با اجرای دوباره،
                 باقی‌مانده‌ها همگام می‌شوند.
               </Text>
-            </View>
+            </FadeRise>
           ) : null}
-          <View style={styles.card}>
+          <FadeRise delay={60} style={styles.card}>
             <View style={styles.statRow}>
               <Text style={styles.rowTitle}>از رایانه دریافت شد</Text>
               <Text style={styles.statValue}>{fa(result.downloaded)}</Text>
@@ -269,10 +307,10 @@ export function SyncScreen(props: SyncScreenProps): JSX.Element {
               <Text style={styles.rowTitle}>اطلاعات روی رایانه تکمیل شد</Text>
               <Text style={styles.statValue}>{fa(result.metaRemote)}</Text>
             </View>
-          </View>
+          </FadeRise>
 
           {result.failed.length > 0 ? (
-            <>
+            <FadeRise delay={140}>
               <Text style={styles.sectionTitle}>ناموفق‌ها</Text>
               <View style={styles.card}>
                 {result.failed.map((failure, index) => (
@@ -287,27 +325,22 @@ export function SyncScreen(props: SyncScreenProps): JSX.Element {
                   </View>
                 ))}
               </View>
-            </>
+            </FadeRise>
           ) : null}
         </ScrollView>
         <View style={styles.footer}>
-          <Pressable
-            accessibilityRole="button"
+          <AnimatedPressable
             onPress={() => {
               setPhase({ kind: 'connect' });
               void doConnect();
             }}
-            style={({ pressed }) => [styles.primaryButton, pressed ? styles.primaryPressed : null]}
+            style={styles.primaryButton}
           >
             <Text style={styles.primaryText}>همگام‌سازی دوباره</Text>
-          </Pressable>
-          <Pressable
-            accessibilityRole="button"
-            onPress={onBack}
-            style={({ pressed }) => [styles.secondaryButton, pressed ? styles.secondaryPressed : null]}
-          >
+          </AnimatedPressable>
+          <AnimatedPressable onPress={onBack} style={styles.secondaryButton}>
             <Text style={styles.secondaryText}>بازگشت</Text>
-          </Pressable>
+          </AnimatedPressable>
         </View>
       </View>
     );
@@ -330,97 +363,109 @@ export function SyncScreen(props: SyncScreenProps): JSX.Element {
       <View style={styles.root}>
         <BackBar title="پیش‌نمایش همگام‌سازی" onBack={onBack} />
         <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
-          <Text style={styles.intro}>
-            هیچ فایلی تا وقتی «همگام‌سازی» را نزنی جابه‌جا نمی‌شود. حذف‌ها همگام نمی‌شوند؛
-            فایلی که در سطل زبالهٔ یکی از دو طرف است دوباره فرستاده نمی‌شود.
-          </Text>
+          <FadeRise>
+            <Text style={styles.intro}>
+              هیچ فایلی تا وقتی «همگام‌سازی» را نزنی جابه‌جا نمی‌شود. حذف‌ها همگام نمی‌شوند؛
+              فایلی که در سطل زبالهٔ یکی از دو طرف است دوباره فرستاده نمی‌شود.
+            </Text>
+          </FadeRise>
 
           {nothingToDo ? (
-            <View style={styles.infoCard}>
+            <FadeRise delay={40} style={styles.card}>
               <Text style={styles.infoText}>
                 فایل تازه‌ای برای همگام‌سازی نیست؛ کتابخانهٔ دو طرف همگام است.
               </Text>
-            </View>
+            </FadeRise>
           ) : null}
 
           {plan.downloads.length > 0 ? (
-            <>
+            <FadeRise delay={80}>
               <Text style={styles.sectionTitle}>
                 دریافت از رایانه ({fa(selectedDownloads.length)} از {fa(plan.downloads.length)} ·
                 مجموع {formatBytes(downloadBytes)})
               </Text>
               <View style={styles.card}>
-                {plan.downloads.map((item) => {
+                {plan.downloads.map((item, index) => {
                   const subjectText = item.remote.subject ? `درس: ${item.remote.subject}` : null;
-                  return checkboxRow(
-                    checkedDownloads.has(item.sha256),
-                    () => toggle(checkedDownloads, setCheckedDownloads, item.sha256),
-                    item.name,
-                    subjectText ? `${formatBytes(item.size)} · ${subjectText}` : formatBytes(item.size),
+                  return (
+                    <SyncCheckRow
+                      key={item.sha256}
+                      delay={Math.min(index, 8) * 35}
+                      checked={checkedDownloads.has(item.sha256)}
+                      onToggle={() => toggle(checkedDownloads, setCheckedDownloads, item.sha256)}
+                      name={item.name}
+                      meta={subjectText ? `${formatBytes(item.size)} · ${subjectText}` : formatBytes(item.size)}
+                      styles={styles}
+                    />
                   );
                 })}
               </View>
-            </>
+            </FadeRise>
           ) : null}
 
           {plan.uploads.length > 0 ? (
-            <>
+            <FadeRise delay={160}>
               <Text style={styles.sectionTitle}>
                 ارسال به رایانه ({fa(selectedUploads.length)} از {fa(plan.uploads.length)} ·
                 مجموع {formatBytes(uploadBytes)})
               </Text>
               <View style={styles.card}>
-                {plan.uploads.map((item) =>
-                  checkboxRow(
-                    checkedUploads.has(item.sha256),
-                    () => toggle(checkedUploads, setCheckedUploads, item.sha256),
-                    item.name,
-                    formatBytes(item.size),
-                  ),
-                )}
+                {plan.uploads.map((item, index) => (
+                  <SyncCheckRow
+                    key={item.sha256}
+                    delay={Math.min(index, 8) * 35}
+                    checked={checkedUploads.has(item.sha256)}
+                    onToggle={() => toggle(checkedUploads, setCheckedUploads, item.sha256)}
+                    name={item.name}
+                    meta={formatBytes(item.size)}
+                    styles={styles}
+                  />
+                ))}
               </View>
-            </>
+            </FadeRise>
           ) : null}
 
           {plan.metadata.some(
             (m) => !fillIsEmpty(m.toLocal) || !fillIsEmpty(m.toRemote) || m.conflicts.length > 0,
           ) ? (
-            <>
+            <FadeRise delay={240}>
               <Text style={styles.sectionTitle}>تکمیل اطلاعات فایل‌های مشترک</Text>
               <View style={styles.card}>
-                {plan.metadata.map((entry) => {
+                {plan.metadata.map((entry, index) => {
                   const toLocalLabels = fillFieldLabels(entry.toLocal);
                   const toRemoteLabels = fillFieldLabels(entry.toRemote);
                   return (
-                    <View key={entry.sha256} style={styles.metaEntry}>
-                      <Text style={styles.metaName} numberOfLines={2}>
-                        {entry.name}
-                      </Text>
-                      {toLocalLabels.length > 0 ? (
-                        <Text style={styles.metaLine}>
-                          از رایانه روی این گوشی پر می‌شود: {toLocalLabels.join('، ')}
+                    <FadeRise key={entry.sha256} delay={Math.min(index, 8) * 35} rise={8}>
+                      <View style={styles.metaEntry}>
+                        <Text style={styles.metaName} numberOfLines={2}>
+                          {entry.name}
                         </Text>
-                      ) : null}
-                      {toRemoteLabels.length > 0 ? (
-                        <Text style={styles.metaLine}>
-                          از این گوشی روی رایانه پر می‌شود: {toRemoteLabels.join('، ')}
-                        </Text>
-                      ) : null}
-                      {entry.conflicts.map((conflict) => (
-                        <Text key={conflict.field} style={styles.conflictLine}>
-                          تضاد در {FIELD_FA[conflict.field]}: «{persianDigits(conflict.localValue)}»
-                          این گوشی می‌ماند، نه «{persianDigits(conflict.remoteValue)}» رایانه.
-                        </Text>
-                      ))}
-                    </View>
+                        {toLocalLabels.length > 0 ? (
+                          <Text style={styles.metaLine}>
+                            از رایانه روی این گوشی پر می‌شود: {toLocalLabels.join('، ')}
+                          </Text>
+                        ) : null}
+                        {toRemoteLabels.length > 0 ? (
+                          <Text style={styles.metaLine}>
+                            از این گوشی روی رایانه پر می‌شود: {toRemoteLabels.join('، ')}
+                          </Text>
+                        ) : null}
+                        {entry.conflicts.map((conflict) => (
+                          <Text key={conflict.field} style={styles.conflictLine}>
+                            تضاد در {FIELD_FA[conflict.field]}: «{persianDigits(conflict.localValue)}»
+                            این گوشی می‌ماند، نه «{persianDigits(conflict.remoteValue)}» رایانه.
+                          </Text>
+                        ))}
+                      </View>
+                    </FadeRise>
                   );
                 })}
               </View>
-            </>
+            </FadeRise>
           ) : null}
 
           {plan.sameContentDifferentName.length > 0 ? (
-            <>
+            <FadeRise delay={300}>
               <Text style={styles.sectionTitle}>محتوای یکسان، نام متفاوت</Text>
               <View style={styles.card}>
                 {plan.sameContentDifferentName.map((item) => (
@@ -429,11 +474,11 @@ export function SyncScreen(props: SyncScreenProps): JSX.Element {
                   </Text>
                 ))}
               </View>
-            </>
+            </FadeRise>
           ) : null}
 
           {plan.skipped.length > 0 ? (
-            <>
+            <FadeRise delay={360}>
               <Text style={styles.sectionTitle}>ردشده‌ها ({fa(plan.skipped.length)})</Text>
               <View style={styles.card}>
                 {plan.skipped.map((item, index) => (
@@ -445,23 +490,18 @@ export function SyncScreen(props: SyncScreenProps): JSX.Element {
                   </Text>
                 ))}
               </View>
-            </>
+            </FadeRise>
           ) : null}
         </ScrollView>
         <View style={styles.footer}>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityState={{ disabled: nothingToDo }}
+          <AnimatedPressable
             disabled={nothingToDo}
+            accessibilityState={{ disabled: nothingToDo }}
             onPress={() => void doExecute(plan)}
-            style={({ pressed }) => [
-              styles.primaryButton,
-              nothingToDo ? styles.primaryDisabled : null,
-              pressed && !nothingToDo ? styles.primaryPressed : null,
-            ]}
+            style={[styles.primaryButton, nothingToDo ? styles.primaryDisabled : null]}
           >
             <Text style={styles.primaryText}>{buttonLabel}</Text>
-          </Pressable>
+          </AnimatedPressable>
           <Text style={styles.footerTotals}>
             دریافت: {fa(selectedDownloads.length)} فایل ({formatBytes(downloadBytes)}) · ارسال:{' '}
             {fa(selectedUploads.length)} فایل ({formatBytes(uploadBytes)})
@@ -475,17 +515,21 @@ export function SyncScreen(props: SyncScreenProps): JSX.Element {
     <View style={styles.root}>
       <BackBar title="همگام‌سازی با رایانه" onBack={onBack} />
       <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
-        <Text style={styles.intro}>
-          کتابخانهٔ این گوشی و کتابخانهٔ رایانه دوطرفه همگام می‌شوند: فایل‌های تازهٔ هر دو طرف
-          ردوبدل می‌شود و اطلاعات خالی کامل می‌شود. نشانی و رمز را از پنجرهٔ «اشتراک‌گذاری» در
-          برنامهٔ روی رایانه بردارید؛ رمز ذخیره نمی‌شود.
-        </Text>
+        <FadeRise>
+          <Text style={styles.intro}>
+            کتابخانهٔ این گوشی و کتابخانهٔ رایانه دوطرفه همگام می‌شوند: فایل‌های تازهٔ هر دو طرف
+            ردوبدل می‌شود و اطلاعات خالی کامل می‌شود. نشانی و رمز را از پنجرهٔ «اشتراک‌گذاری» در
+            برنامهٔ روی رایانه بردارید؛ رمز ذخیره نمی‌شود.
+          </Text>
+        </FadeRise>
 
-        <View style={styles.card}>
+        <FadeRise delay={70} style={styles.card}>
           <Text style={styles.label}>نشانی رایانه</Text>
           <TextInput
             value={address}
             onChangeText={setAddress}
+            onFocus={() => setFocus('address')}
+            onBlur={() => setFocus(null)}
             placeholder="192.168.1.20:8765"
             placeholderTextColor={theme.faint}
             style={[styles.input, styles.ltrInput]}
@@ -493,10 +537,13 @@ export function SyncScreen(props: SyncScreenProps): JSX.Element {
             autoCorrect={false}
             returnKeyType="done"
           />
+          <FocusBar active={focus === 'address'} />
           <Text style={styles.label}>رمز (PIN)</Text>
           <TextInput
             value={pin}
             onChangeText={setPin}
+            onFocus={() => setFocus('pin')}
+            onBlur={() => setFocus(null)}
             placeholder="رمز ۶ رقمی"
             placeholderTextColor={theme.faint}
             style={[styles.input, styles.ltrInput]}
@@ -505,23 +552,23 @@ export function SyncScreen(props: SyncScreenProps): JSX.Element {
             returnKeyType="done"
             onSubmitEditing={() => void doConnect()}
           />
+          <FocusBar active={focus === 'pin'} />
           <Text style={styles.hint}>
             هر دو دستگاه باید روی یک وای‌فای باشند و اشتراک‌گذاری در برنامهٔ روی رایانه روشن باشد.
           </Text>
-          {errorText ? <Text style={styles.errorText}>{errorText}</Text> : null}
-        </View>
+          {errorText ? (
+            <FadeRise rise={4}>
+              <Text style={styles.errorText}>{errorText}</Text>
+            </FadeRise>
+          ) : null}
+        </FadeRise>
       </ScrollView>
       <View style={styles.footer}>
-        <Pressable
-          accessibilityRole="button"
-          accessibilityState={{ disabled: connectBusy }}
+        <AnimatedPressable
           disabled={connectBusy}
+          accessibilityState={{ disabled: connectBusy }}
           onPress={() => void doConnect()}
-          style={({ pressed }) => [
-            styles.primaryButton,
-            connectBusy ? styles.primaryDisabled : null,
-            pressed && !connectBusy ? styles.primaryPressed : null,
-          ]}
+          style={[styles.primaryButton, connectBusy ? styles.primaryDisabled : null]}
         >
           {connectBusy ? (
             <View style={styles.busyRow}>
@@ -531,7 +578,7 @@ export function SyncScreen(props: SyncScreenProps): JSX.Element {
           ) : (
             <Text style={styles.primaryText}>اتصال و بررسی</Text>
           )}
-        </Pressable>
+        </AnimatedPressable>
       </View>
     </View>
   );
@@ -545,7 +592,7 @@ function createStyles(theme: ThemeTokens) {
     },
     content: {
       paddingHorizontal: theme.spacing.lg,
-      paddingTop: theme.spacing.md,
+      paddingTop: theme.spacing.lg,
       paddingBottom: theme.spacing.xl,
     },
     intro: {
@@ -567,8 +614,6 @@ function createStyles(theme: ThemeTokens) {
     },
     card: {
       backgroundColor: theme.surface,
-      borderColor: theme.border,
-      borderWidth: 1,
       borderRadius: theme.radius.lg,
       padding: theme.spacing.md,
     },
@@ -578,19 +623,17 @@ function createStyles(theme: ThemeTokens) {
       fontSize: 13.5,
       lineHeight: 23,
       textAlign: 'right',
-      marginBottom: theme.spacing.xs + 2,
+      marginBottom: theme.spacing.sm,
       marginTop: theme.spacing.sm,
     },
     input: {
       backgroundColor: theme.surface2,
-      borderColor: theme.border,
-      borderWidth: 1,
       borderRadius: theme.radius.md,
       color: theme.text,
       fontFamily: theme.font.regular,
       fontSize: 15,
       lineHeight: 25,
-      minHeight: 50,
+      minHeight: 52,
       textAlign: 'right',
       paddingHorizontal: theme.spacing.md,
       paddingVertical: theme.spacing.sm + 2,
@@ -627,9 +670,7 @@ function createStyles(theme: ThemeTokens) {
     checkBox: {
       width: 24,
       height: 24,
-      borderRadius: theme.radius.sm,
-      borderWidth: 1.5,
-      borderColor: theme.border,
+      borderRadius: theme.radius.sm - 2,
       backgroundColor: theme.surface2,
       alignItems: 'center',
       justifyContent: 'center',
@@ -637,7 +678,6 @@ function createStyles(theme: ThemeTokens) {
     },
     checkBoxChecked: {
       backgroundColor: theme.accent,
-      borderColor: theme.accent,
     },
     checkRowText: {
       flex: 1,
@@ -660,6 +700,8 @@ function createStyles(theme: ThemeTokens) {
     },
     metaEntry: {
       paddingVertical: theme.spacing.sm,
+      borderBottomColor: theme.borderSoft,
+      borderBottomWidth: 1,
     },
     metaName: {
       color: theme.text,
@@ -684,13 +726,6 @@ function createStyles(theme: ThemeTokens) {
       textAlign: 'right',
       marginTop: 2,
     },
-    infoCard: {
-      backgroundColor: theme.surface,
-      borderColor: theme.border,
-      borderWidth: 1,
-      borderRadius: theme.radius.lg,
-      padding: theme.spacing.md,
-    },
     infoText: {
       color: theme.muted,
       fontFamily: theme.font.regular,
@@ -700,8 +735,6 @@ function createStyles(theme: ThemeTokens) {
     },
     warningCard: {
       backgroundColor: theme.warningBg,
-      borderColor: theme.warning,
-      borderWidth: 1,
       borderRadius: theme.radius.lg,
       padding: theme.spacing.md,
       marginBottom: theme.spacing.md,
@@ -735,7 +768,7 @@ function createStyles(theme: ThemeTokens) {
       textAlign: 'right',
     },
     statValue: {
-      color: theme.accent,
+      color: theme.text,
       fontFamily: theme.font.semiBold,
       fontSize: 15,
       lineHeight: 25,
@@ -769,19 +802,14 @@ function createStyles(theme: ThemeTokens) {
       paddingBottom: theme.spacing.md,
       borderTopColor: theme.borderSoft,
       borderTopWidth: 1,
-      backgroundColor: theme.surface,
+      backgroundColor: theme.background,
       gap: theme.spacing.sm,
     },
     primaryButton: {
       backgroundColor: theme.accent,
       borderRadius: theme.radius.md,
-      alignItems: 'center',
-      justifyContent: 'center',
       minHeight: 54,
       paddingHorizontal: theme.spacing.lg,
-    },
-    primaryPressed: {
-      opacity: 0.85,
     },
     primaryDisabled: {
       opacity: 0.45,
@@ -794,17 +822,10 @@ function createStyles(theme: ThemeTokens) {
       textAlign: 'right',
     },
     secondaryButton: {
-      borderColor: theme.border,
-      borderWidth: 1,
       borderRadius: theme.radius.md,
       backgroundColor: theme.surface2,
-      alignItems: 'center',
-      justifyContent: 'center',
       minHeight: 48,
       paddingHorizontal: theme.spacing.lg,
-    },
-    secondaryPressed: {
-      backgroundColor: theme.chipActive,
     },
     secondaryText: {
       color: theme.text,
@@ -857,8 +878,6 @@ function createStyles(theme: ThemeTokens) {
       height: 8,
       borderRadius: theme.radius.pill,
       backgroundColor: theme.surface2,
-      borderColor: theme.border,
-      borderWidth: 1,
       overflow: 'hidden',
     },
     progressFill: {
@@ -866,16 +885,11 @@ function createStyles(theme: ThemeTokens) {
       backgroundColor: theme.accent,
     },
     cancelButton: {
-      borderColor: theme.danger,
-      borderWidth: 1,
+      backgroundColor: theme.dangerBg,
       borderRadius: theme.radius.md,
       minHeight: 48,
-      justifyContent: 'center',
       paddingHorizontal: theme.spacing.lg,
       marginTop: theme.spacing.sm,
-    },
-    cancelPressed: {
-      backgroundColor: theme.dangerBg,
     },
     cancelText: {
       color: theme.danger,
