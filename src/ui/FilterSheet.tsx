@@ -78,7 +78,7 @@ export function FilterSheet({
         <Pressable style={styles.backdrop} onPress={onClose} accessibilityLabel="بستن" />
         <View style={styles.sheet}>
         <View style={styles.sheetHeader}>
-          <Text style={styles.sheetTitle}>پالودن</Text>
+          <Text style={styles.sheetTitle}>فیلتر</Text>
           <Pressable accessibilityRole="button" onPress={onClose} style={styles.closeButton}>
             <Text style={styles.closeText}>بستن</Text>
           </Pressable>
@@ -118,7 +118,7 @@ export function FilterSheet({
 
         <View style={styles.footer}>
           <Pressable accessibilityRole="button" onPress={onClearAll} style={styles.clearButton}>
-            <Text style={styles.clearText}>پاک‌کردن همهٔ پالودن‌ها</Text>
+            <Text style={styles.clearText}>پاک‌کردن همهٔ فیلترها</Text>
           </Pressable>
           <Pressable accessibilityRole="button" onPress={onClose} style={styles.showButton}>
             <Text style={styles.showText}>نمایش</Text>

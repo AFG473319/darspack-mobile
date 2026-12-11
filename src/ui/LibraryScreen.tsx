@@ -203,7 +203,7 @@ export function LibraryScreen({
           {summary}
           {hasActiveFilter ? ` · ${fa(visibleFiles.length)} نتیجه` : ''}
         </Text>
-        <Text style={styles.filterAction}>پالودن</Text>
+        <Text style={styles.filterAction}>فیلتر</Text>
       </Pressable>
 
       {unclassified > 0 && subjectFilter !== 'unclassified' ? (
@@ -270,7 +270,7 @@ export function LibraryScreen({
                   onPress={clearFilters}
                   style={styles.clearFiltersButton}
                 >
-                  <Text style={styles.clearFiltersText}>پاک کردن پالودن‌ها</Text>
+                  <Text style={styles.clearFiltersText}>پاک کردن فیلترها</Text>
                 </Pressable>
               ) : null}
             </View>
