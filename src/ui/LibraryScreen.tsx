@@ -1,16 +1,16 @@
 /**
  * Main library screen (standalone, on-device files only).
  *
- * One compact header, one search field, and one filter bar that opens
- * the filter sheet — no permanent chip rows. The add-file panel offers
- * the file picker and the folder picker; shared files arrive on their
- * own and land in the import review.
+ * One header, one search field, and one quiet filter row that opens
+ * the filter sheet — no permanent chip rows. The add panel offers the
+ * file picker and the folder picker; shared files arrive on their own
+ * and land in the import review. Files are listed as ruled rows, not
+ * cards: a hairline between files, a coloured spine for the kind.
  */
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import type { JSX } from 'react';
 import {
   ActivityIndicator,
-  Animated,
   BackHandler,
   FlatList,
   Pressable,
@@ -24,7 +24,7 @@ import { countBySubject, searchFiles, unclassifiedCount } from '../core/search';
 import { persianDigits } from '../core/normalize';
 import type { FileKind, LibraryFile } from '../core/types';
 import type { FileIssue } from '../core/dedupe';
-import { ChevronLeft, FileUp, FolderOpen, Pencil, Plus, Settings as SettingsIcon, SlidersHorizontal, Trash2, X } from 'lucide-react-native';
+import { ChevronLeft, FileUp, FolderOpen, Pencil, Plus, Search, Settings as SettingsIcon, SlidersHorizontal, Trash2, X } from 'lucide-react-native';
 import { FileRow } from './FileRow';
 import { FilterSheet } from './FilterSheet';
 import type { SubjectFilter } from './FilterSheet';
@@ -62,38 +62,8 @@ function filterSummary(
   return parts.length > 0 ? parts.join(' · ') : 'همهٔ فایل‌ها';
 }
 
-/** Mount-entrance wrapper (fade/rise) for bars and panels. */
-function AnimatedMount({ children, style }: { children: React.ReactNode; style?: object }): JSX.Element {
-  const anim = useRef(new Animated.Value(0)).current;
-  useEffect(() => {
-    anim.setValue(0);
-    Animated.timing(anim, { toValue: 1, duration: 200, useNativeDriver: true }).start();
-  }, [anim]);
-  return (
-    <Animated.View
-      style={[
-        style,
-        {
-          opacity: anim,
-          transform: [
-            {
-              translateY: anim.interpolate({
-                inputRange: [0, 1],
-                outputRange: [8, 0],
-              }),
-            },
-          ],
-        },
-      ]}
-    >
-      {children}
-    </Animated.View>
-  );
-}
-
-/** Add-method card with a staggered entrance animation when the panel opens. */
-function AddOptionCard({
-  delay,
+/** One way to add files, as a plain list row inside the add panel. */
+function AddOptionRow({
   title,
   hint,
   onPress,
@@ -101,7 +71,6 @@ function AddOptionCard({
   Icon,
   iconColor,
 }: {
-  delay: number;
   title: string;
   hint: string;
   onPress: () => void;
@@ -109,47 +78,19 @@ function AddOptionCard({
   Icon: typeof FileUp;
   iconColor: string;
 }): JSX.Element {
-  const anim = useRef(new Animated.Value(0)).current;
-  useEffect(() => {
-    anim.setValue(0);
-    Animated.timing(anim, {
-      toValue: 1,
-      duration: 240,
-      delay,
-      useNativeDriver: true,
-    }).start();
-  }, [anim, delay]);
-
-  const translateY = useMemo(
-    () => anim.interpolate({ inputRange: [0, 1], outputRange: [14, 0] }),
-    [anim],
-  );
-  const scale = useMemo(
-    () => anim.interpolate({ inputRange: [0, 1], outputRange: [0.96, 1] }),
-    [anim],
-  );
   return (
-    <Animated.View
-      style={{
-        opacity: anim,
-        transform: [{ translateY }, { scale }],
-      }}
+    <Pressable
+      accessibilityRole="button"
+      onPress={onPress}
+      style={({ pressed }) => [styles.addOption, pressed ? styles.addOptionPressed : null]}
     >
-      <Pressable
-        accessibilityRole="button"
-        onPress={onPress}
-        style={({ pressed }) => [styles.addOption, pressed ? styles.addOptionPressed : null]}
-      >
-        <View style={styles.addOptionIconTile}>
-          <Icon size={24} color={iconColor} strokeWidth={2} />
-        </View>
-        <View style={styles.addOptionText}>
-          <Text style={styles.addOptionTitle}>{title}</Text>
-          <Text style={styles.addOptionHint}>{hint}</Text>
-        </View>
-        <ChevronLeft size={20} color={iconColor} strokeWidth={2.2} />
-      </Pressable>
-    </Animated.View>
+      <Icon size={21} color={iconColor} strokeWidth={1.9} />
+      <View style={styles.addOptionText}>
+        <Text style={styles.addOptionTitle}>{title}</Text>
+        <Text style={styles.addOptionHint}>{hint}</Text>
+      </View>
+      <ChevronLeft size={19} color={iconColor} strokeWidth={2.2} />
+    </Pressable>
   );
 }
 
@@ -281,7 +222,7 @@ export function LibraryScreen({
           onPress={onOpenTrash}
           style={({ pressed }) => [styles.iconButton, pressed ? styles.ghostPressed : null]}
         >
-          <Trash2 size={19} color={theme.text} strokeWidth={2} />
+          <Trash2 size={20} color={theme.text} strokeWidth={1.9} />
           {trashCount > 0 ? (
             <View style={styles.trashBadge}>
               <Text style={styles.trashBadgeText}>{fa(trashCount)}</Text>
@@ -294,10 +235,11 @@ export function LibraryScreen({
           onPress={onOpenSettings}
           style={({ pressed }) => [styles.iconButton, pressed ? styles.ghostPressed : null]}
         >
-          <SettingsIcon size={19} color={theme.text} strokeWidth={2} />
+          <SettingsIcon size={20} color={theme.text} strokeWidth={1.9} />
         </Pressable>
         <Pressable
           accessibilityRole="button"
+          accessibilityLabel="افزودن فایل"
           onPress={() => setAddPanelOpen((open) => !open)}
           style={({ pressed }) => [styles.addButton, pressed ? styles.addPressed : null]}
         >
@@ -307,11 +249,8 @@ export function LibraryScreen({
       </View>
 
       {selectionMode ? (
-        <AnimatedMount style={styles.selectionBarWrap}>
         <View style={styles.selectionBar}>
-          <Text style={styles.selectionCount}>
-            {fa(selectedIds.size)} انتخاب شده
-          </Text>
+          <Text style={styles.selectionCount}>{fa(selectedIds.size)} انتخاب شده</Text>
           <Pressable
             accessibilityRole="button"
             disabled={selectedIds.size === 0}
@@ -349,30 +288,27 @@ export function LibraryScreen({
             <Text style={styles.selectionActionText}>لغو انتخاب</Text>
           </Pressable>
         </View>
-        </AnimatedMount>
       ) : null}
 
       {addPanelOpen ? (
         <View style={styles.addPanel}>
-          <AddOptionCard
-            delay={0}
+          <AddOptionRow
             styles={styles}
             Icon={FileUp}
             iconColor={theme.accent}
             title="انتخاب فایل‌ها"
-            hint="یک یا چند فایل از گوشی انتخاب کنید"
+            hint="یک یا چند فایل از گوشی"
             onPress={() => {
               setAddPanelOpen(false);
               onAddFiles();
             }}
           />
-          <AddOptionCard
-            delay={70}
+          <AddOptionRow
             styles={styles}
             Icon={FolderOpen}
             iconColor={theme.accent}
             title="انتخاب پوشه"
-            hint="همهٔ فایل‌های داخل یک پوشه افزوده می‌شوند"
+            hint="همهٔ فایل‌های داخل یک پوشه"
             onPress={() => {
               setAddPanelOpen(false);
               onAddFolder();
@@ -399,6 +335,7 @@ export function LibraryScreen({
 
       {/* Search */}
       <View style={styles.searchWrap}>
+        <Search size={19} color={theme.faint} strokeWidth={2} />
         <TextInput
           value={query}
           onChangeText={setQuery}
@@ -414,18 +351,18 @@ export function LibraryScreen({
             onPress={() => setQuery('')}
             style={styles.clearButton}
           >
-            <X size={20} color={theme.faint} strokeWidth={2.2} />
+            <X size={19} color={theme.muted} strokeWidth={2.2} />
           </Pressable>
         ) : null}
       </View>
 
-      {/* Filter bar (single bar; opens the sheet) */}
+      {/* Filter row (opens the sheet) */}
       <Pressable
         accessibilityRole="button"
         onPress={() => setFilterOpen(true)}
         style={({ pressed }) => [styles.filterBar, pressed ? styles.filterBarPressed : null]}
       >
-        <SlidersHorizontal size={18} color={theme.accent} strokeWidth={2} />
+        <SlidersHorizontal size={17} color={theme.accent} strokeWidth={2} />
         <Text style={styles.filterSummary} numberOfLines={1}>
           {summary}
           {hasActiveFilter ? ` · ${fa(visibleFiles.length)} نتیجه` : ''}
@@ -449,11 +386,10 @@ export function LibraryScreen({
       <FlatList<LibraryFile>
         data={visibleFiles}
         keyExtractor={(item) => String(item.id)}
-        renderItem={({ item, index }) => (
+        renderItem={({ item }) => (
           <FileRow
             file={item}
             issueKind={issues.get(item.id)?.kind ?? null}
-            index={index}
             selected={selectionMode && selectedIds.has(item.id)}
             onPress={handleRowPress}
             onLongPress={enterSelection}
@@ -471,7 +407,7 @@ export function LibraryScreen({
         ListEmptyComponent={
           files.length === 0 ? (
             <View style={styles.emptyBox}>
-              <Text style={styles.emptyTitle}>هنوز فایلی در کتابخانه نیست</Text>
+              <Text style={styles.emptyTitle}>کتابخانه‌ات خالی است</Text>
               <Text style={styles.emptyText}>
                 فایل‌های درسی‌ات را اضافه کن تا همیشه پیداشان کنی؛ مثلاً جزوه‌ها و نمونه‌سوال‌ها.
               </Text>
@@ -543,420 +479,363 @@ export function LibraryScreen({
 
 function createStyles(theme: ThemeTokens) {
   return StyleSheet.create({
-  root: {
-    flex: 1,
-    backgroundColor: theme.background,
-  },
-  header: {
-    flexDirection: 'row-reverse',
-    alignItems: 'center',
-    backgroundColor: theme.surface,
-    borderBottomColor: theme.borderSoft,
-    borderBottomWidth: 1,
-    paddingHorizontal: theme.spacing.lg,
-    paddingVertical: theme.spacing.md,
-    gap: theme.spacing.sm,
-  },
-  headerText: {
-    flex: 1,
-    minWidth: 0,
-  },
-  title: {
-    color: theme.text,
-    fontFamily: theme.font.bold,
-    fontSize: 18,
-    lineHeight: 30,
-    textAlign: 'right',
-  },
-  subtitle: {
-    color: theme.muted,
-    fontFamily: theme.font.regular,
-    fontSize: 12,
-    lineHeight: 20,
-    textAlign: 'right',
-  },
-  ghostButton: {
-    flexDirection: 'row-reverse',
-    alignItems: 'center',
-    gap: theme.spacing.xs + 2,
-    borderColor: theme.border,
-    borderWidth: 1,
-    borderRadius: theme.radius.sm,
-    minHeight: 44,
-    justifyContent: 'center',
-    paddingHorizontal: theme.spacing.md,
-  },
-  iconButtonActive: {
-    backgroundColor: theme.accent,
-    borderColor: theme.accent,
-  },
-  selectionBarWrap: {
-    marginHorizontal: theme.spacing.lg,
-    marginTop: theme.spacing.md,
-  },
-  selectionBar: {
-    flexDirection: 'row-reverse',
-    alignItems: 'center',
-    flexWrap: 'wrap',
-    gap: theme.spacing.sm,
-    backgroundColor: theme.surface2,
-    borderColor: theme.border,
-    borderWidth: 1,
-    borderRadius: theme.radius.md,
-    paddingHorizontal: theme.spacing.md,
-    paddingVertical: theme.spacing.sm,
-  },
-  selectionCount: {
-    color: theme.text,
-    fontFamily: theme.font.semiBold,
-    fontSize: 13.5,
-    lineHeight: 23,
-    textAlign: 'right',
-    marginEnd: theme.spacing.sm,
-  },
-  selectionAction: {
-    flexDirection: 'row-reverse',
-    alignItems: 'center',
-    gap: theme.spacing.xs + 2,
-    borderColor: theme.border,
-    borderWidth: 1,
-    borderRadius: theme.radius.sm,
-    backgroundColor: theme.surface,
-    minHeight: 44,
-    justifyContent: 'center',
-    paddingHorizontal: theme.spacing.md,
-  },
-  selectionActionDanger: {
-    flexDirection: 'row-reverse',
-    alignItems: 'center',
-    gap: theme.spacing.xs + 2,
-    borderColor: theme.danger,
-    borderWidth: 1,
-    borderRadius: theme.radius.sm,
-    minHeight: 44,
-    justifyContent: 'center',
-    paddingHorizontal: theme.spacing.md,
-  },
-  selectionActionDisabled: {
-    opacity: 0.45,
-  },
-  selectionActionText: {
-    color: theme.text,
-    fontFamily: theme.font.medium,
-    fontSize: 13,
-    lineHeight: 22,
-  },
-  selectionActionDangerText: {
-    color: theme.danger,
-    fontFamily: theme.font.medium,
-    fontSize: 13,
-    lineHeight: 22,
-  },
-  dangerPressedSoft: {
-    backgroundColor: theme.dangerBg,
-  },
-  busyCancel: {
-    borderColor: theme.danger,
-    borderWidth: 1,
-    borderRadius: theme.radius.sm,
-    minHeight: 40,
-    justifyContent: 'center',
-    paddingHorizontal: theme.spacing.md,
-    marginStart: theme.spacing.md,
-  },
-  busyCancelText: {
-    color: theme.danger,
-    fontFamily: theme.font.medium,
-    fontSize: 13,
-    lineHeight: 22,
-  },
-  iconButton: {
-    borderColor: theme.border,
-    borderWidth: 1,
-    borderRadius: theme.radius.sm,
-    width: 44,
-    height: 44,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  ghostPressed: {
-    backgroundColor: theme.surface2,
-  },
-  ghostText: {
-    color: theme.text,
-    fontFamily: theme.font.medium,
-    fontSize: 12.5,
-    lineHeight: 21,
-    textAlign: 'right',
-  },
-  addButton: {
-    flexDirection: 'row-reverse',
-    alignItems: 'center',
-    gap: theme.spacing.xs,
-    backgroundColor: theme.accent,
-    borderRadius: theme.radius.sm,
-    minHeight: 44,
-    justifyContent: 'center',
-    paddingHorizontal: theme.spacing.md,
-  },
-  addPressed: {
-    opacity: 0.85,
-  },
-  addText: {
-    color: theme.onAccent,
-    fontFamily: theme.font.bold,
-    fontSize: 13,
-    lineHeight: 22,
-    textAlign: 'right',
-  },
-  addPanel: {
-    gap: theme.spacing.sm,
-    paddingHorizontal: theme.spacing.lg,
-    paddingTop: theme.spacing.md,
-  },
-  addOption: {
-    flexDirection: 'row-reverse',
-    alignItems: 'center',
-    gap: theme.spacing.md,
-    backgroundColor: theme.surface,
-    borderColor: theme.border,
-    borderWidth: 1,
-    borderRadius: theme.radius.lg,
-    minHeight: 78,
-    paddingHorizontal: theme.spacing.md,
-    paddingVertical: theme.spacing.md,
-  },
-  addOptionIconTile: {
-    width: 48,
-    height: 48,
-    borderRadius: theme.radius.md,
-    backgroundColor: theme.accentDim,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  addOptionText: {
-    flex: 1,
-    minWidth: 0,
-  },
-  trashBadge: {
-    position: 'absolute',
-    top: -6,
-    end: -6,
-    minWidth: 19,
-    height: 19,
-    borderRadius: 999,
-    backgroundColor: theme.danger,
-    alignItems: 'center',
-    justifyContent: 'center',
-    paddingHorizontal: 4,
-  },
-  trashBadgeText: {
-    color: '#ffffff',
-    fontFamily: theme.font.bold,
-    fontSize: 10,
-    lineHeight: 14,
-    textAlign: 'center',
-  },
-  addOptionPressed: {
-    backgroundColor: theme.surface2,
-  },
-  addOptionTitle: {
-    color: theme.text,
-    fontFamily: theme.font.semiBold,
-    fontSize: 14.5,
-    lineHeight: 25,
-    textAlign: 'right',
-  },
-  addOptionHint: {
-    color: theme.muted,
-    fontFamily: theme.font.regular,
-    fontSize: 11.5,
-    lineHeight: 19,
-    textAlign: 'right',
-    marginTop: 2,
-  },
-  busyRow: {
-    flexDirection: 'row-reverse',
-    alignItems: 'center',
-    gap: theme.spacing.sm,
-    paddingHorizontal: theme.spacing.lg,
-    paddingTop: theme.spacing.md,
-  },
-  busyText: {
-    color: theme.muted,
-    fontFamily: theme.font.regular,
-    fontSize: 13,
-    lineHeight: 22,
-    textAlign: 'right',
-  },
-  searchWrap: {
-    paddingHorizontal: theme.spacing.lg,
-    paddingTop: theme.spacing.md,
-  },
-  searchInput: {
-    backgroundColor: theme.surface2,
-    borderColor: theme.border,
-    borderWidth: 1,
-    borderRadius: theme.radius.md,
-    color: theme.text,
-    fontFamily: theme.font.regular,
-    fontSize: 15.5,
-    lineHeight: 26,
-    minHeight: 54,
-    textAlign: 'right',
-    paddingHorizontal: theme.spacing.md,
-    paddingVertical: theme.spacing.md,
-  },
-  clearButton: {
-    position: 'absolute',
-    left: theme.spacing.lg + theme.spacing.xs,
-    top: theme.spacing.md + 8,
-    width: 40,
-    height: 40,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  clearText: {
-    color: theme.muted,
-    fontFamily: theme.font.regular,
-    fontSize: 22,
-    lineHeight: 26,
-  },
-  filterBar: {
-    flexDirection: 'row-reverse',
-    alignItems: 'center',
-    gap: theme.spacing.sm,
-    backgroundColor: theme.surface,
-    borderColor: theme.border,
-    borderWidth: 1,
-    borderRadius: theme.radius.md,
-    minHeight: 48,
-    marginHorizontal: theme.spacing.lg,
-    marginTop: theme.spacing.md,
-    paddingHorizontal: theme.spacing.md,
-    paddingVertical: theme.spacing.sm,
-  },
-  filterBarPressed: {
-    backgroundColor: theme.surface2,
-  },
-  filterSummary: {
-    flex: 1,
-    color: theme.text,
-    fontFamily: theme.font.medium,
-    fontSize: 13.5,
-    lineHeight: 23,
-    textAlign: 'right',
-  },
-  filterAction: {
-    color: theme.accent,
-    fontFamily: theme.font.semiBold,
-    fontSize: 13,
-    lineHeight: 22,
-    textAlign: 'right',
-    marginStart: theme.spacing.md,
-  },
-  nudgeRow: {
-    marginHorizontal: theme.spacing.lg,
-    marginTop: theme.spacing.sm,
-    minHeight: 44,
-    justifyContent: 'center',
-  },
-  nudgeText: {
-    color: theme.warning,
-    fontFamily: theme.font.medium,
-    fontSize: 13,
-    lineHeight: 22,
-    textAlign: 'right',
-  },
-  listContent: {
-    paddingHorizontal: theme.spacing.lg,
-    paddingTop: theme.spacing.md,
-    paddingBottom: theme.spacing.xl,
-  },
-  emptyBox: {
-    alignItems: 'center',
-    paddingVertical: theme.spacing.xl + theme.spacing.md,
-    paddingHorizontal: theme.spacing.md,
-    gap: theme.spacing.md,
-  },
-  emptyTitle: {
-    color: theme.text,
-    fontFamily: theme.font.semiBold,
-    fontSize: 16,
-    lineHeight: 27,
-    textAlign: 'center',
-  },
-  emptyText: {
-    color: theme.muted,
-    fontFamily: theme.font.regular,
-    fontSize: 13.5,
-    lineHeight: 23,
-    textAlign: 'center',
-  },
-  emptyButtons: {
-    flexDirection: 'row-reverse',
-    gap: theme.spacing.md,
-    marginTop: theme.spacing.sm,
-  },
-  emptyPrimary: {
-    backgroundColor: theme.accent,
-    borderRadius: theme.radius.md,
-    minHeight: 50,
-    justifyContent: 'center',
-    paddingHorizontal: theme.spacing.lg,
-  },
-  primaryPressed: {
-    opacity: 0.85,
-  },
-  emptyPrimaryText: {
-    color: theme.onAccent,
-    fontFamily: theme.font.bold,
-    fontSize: 14.5,
-    lineHeight: 25,
-  },
-  emptySecondary: {
-    borderColor: theme.border,
-    borderWidth: 1,
-    borderRadius: theme.radius.md,
-    minHeight: 50,
-    justifyContent: 'center',
-    paddingHorizontal: theme.spacing.lg,
-  },
-  emptySecondaryText: {
-    color: theme.text,
-    fontFamily: theme.font.medium,
-    fontSize: 14.5,
-    lineHeight: 25,
-  },
-  emptyHint: {
-    color: theme.faint,
-    fontFamily: theme.font.regular,
-    fontSize: 12,
-    lineHeight: 20,
-    textAlign: 'center',
-  },
-  clearFiltersButton: {
-    borderColor: theme.border,
-    borderWidth: 1,
-    borderRadius: theme.radius.sm,
-    minHeight: 44,
-    justifyContent: 'center',
-    paddingHorizontal: theme.spacing.lg,
-  },
-  clearFiltersText: {
-    color: theme.text,
-    fontFamily: theme.font.medium,
-    fontSize: 13.5,
-    lineHeight: 23,
-    textAlign: 'right',
-  },
-  footer: {
-    color: theme.muted,
-    fontFamily: theme.font.regular,
-    fontSize: 12.5,
-    lineHeight: 21,
-    textAlign: 'right',
-    marginTop: theme.spacing.sm,
-  },
+    root: {
+      flex: 1,
+      backgroundColor: theme.background,
+    },
+    header: {
+      flexDirection: 'row-reverse',
+      alignItems: 'flex-end',
+      backgroundColor: theme.background,
+      paddingHorizontal: theme.spacing.lg,
+      paddingTop: theme.spacing.md,
+      paddingBottom: theme.spacing.sm,
+      gap: theme.spacing.xs,
+    },
+    headerText: {
+      flex: 1,
+      minWidth: 0,
+    },
+    title: {
+      color: theme.text,
+      fontFamily: theme.font.bold,
+      fontSize: 25,
+      lineHeight: 40,
+      textAlign: 'right',
+    },
+    subtitle: {
+      color: theme.muted,
+      fontFamily: theme.font.regular,
+      fontSize: 12.5,
+      lineHeight: 21,
+      textAlign: 'right',
+    },
+    iconButton: {
+      width: 44,
+      height: 44,
+      alignItems: 'center',
+      justifyContent: 'center',
+      borderRadius: theme.radius.pill,
+    },
+    ghostPressed: {
+      backgroundColor: theme.surface2,
+    },
+    trashBadge: {
+      position: 'absolute',
+      top: 2,
+      end: 2,
+      minWidth: 18,
+      height: 18,
+      borderRadius: 999,
+      backgroundColor: theme.danger,
+      alignItems: 'center',
+      justifyContent: 'center',
+      paddingHorizontal: 4,
+    },
+    trashBadgeText: {
+      color: '#ffffff',
+      fontFamily: theme.font.bold,
+      fontSize: 10,
+      lineHeight: 14,
+      textAlign: 'center',
+    },
+    addButton: {
+      flexDirection: 'row-reverse',
+      alignItems: 'center',
+      gap: theme.spacing.xs,
+      backgroundColor: theme.accent,
+      borderRadius: theme.radius.pill,
+      minHeight: 40,
+      justifyContent: 'center',
+      paddingHorizontal: theme.spacing.lg,
+      marginStart: theme.spacing.sm,
+    },
+    addPressed: {
+      opacity: 0.85,
+    },
+    addText: {
+      color: theme.onAccent,
+      fontFamily: theme.font.bold,
+      fontSize: 13.5,
+      lineHeight: 23,
+      textAlign: 'right',
+    },
+    selectionBar: {
+      flexDirection: 'row-reverse',
+      alignItems: 'center',
+      flexWrap: 'wrap',
+      gap: theme.spacing.xs,
+      backgroundColor: theme.surface2,
+      borderTopColor: theme.borderSoft,
+      borderTopWidth: 1,
+      borderBottomColor: theme.borderSoft,
+      borderBottomWidth: 1,
+      paddingHorizontal: theme.spacing.lg,
+      paddingVertical: theme.spacing.sm,
+      marginTop: theme.spacing.sm,
+    },
+    selectionCount: {
+      color: theme.text,
+      fontFamily: theme.font.semiBold,
+      fontSize: 13.5,
+      lineHeight: 23,
+      textAlign: 'right',
+      marginEnd: theme.spacing.sm,
+    },
+    selectionAction: {
+      flexDirection: 'row-reverse',
+      alignItems: 'center',
+      gap: theme.spacing.xs + 2,
+      borderRadius: theme.radius.sm,
+      minHeight: 44,
+      justifyContent: 'center',
+      paddingHorizontal: theme.spacing.sm,
+    },
+    selectionActionDanger: {
+      flexDirection: 'row-reverse',
+      alignItems: 'center',
+      gap: theme.spacing.xs + 2,
+      borderRadius: theme.radius.sm,
+      minHeight: 44,
+      justifyContent: 'center',
+      paddingHorizontal: theme.spacing.sm,
+    },
+    selectionActionDisabled: {
+      opacity: 0.45,
+    },
+    selectionActionText: {
+      color: theme.text,
+      fontFamily: theme.font.medium,
+      fontSize: 13,
+      lineHeight: 22,
+    },
+    selectionActionDangerText: {
+      color: theme.danger,
+      fontFamily: theme.font.medium,
+      fontSize: 13,
+      lineHeight: 22,
+    },
+    dangerPressedSoft: {
+      backgroundColor: theme.dangerBg,
+    },
+    addPanel: {
+      backgroundColor: theme.surface,
+      borderTopColor: theme.borderSoft,
+      borderTopWidth: 1,
+      borderBottomColor: theme.borderSoft,
+      borderBottomWidth: 1,
+      paddingHorizontal: theme.spacing.lg,
+      marginTop: theme.spacing.sm,
+    },
+    addOption: {
+      flexDirection: 'row-reverse',
+      alignItems: 'center',
+      gap: theme.spacing.md,
+      minHeight: 64,
+      paddingVertical: theme.spacing.sm,
+      borderBottomColor: theme.borderSoft,
+      borderBottomWidth: 1,
+    },
+    addOptionPressed: {
+      opacity: 0.6,
+    },
+    addOptionText: {
+      flex: 1,
+      minWidth: 0,
+    },
+    addOptionTitle: {
+      color: theme.text,
+      fontFamily: theme.font.semiBold,
+      fontSize: 15,
+      lineHeight: 25,
+      textAlign: 'right',
+    },
+    addOptionHint: {
+      color: theme.muted,
+      fontFamily: theme.font.regular,
+      fontSize: 12,
+      lineHeight: 20,
+      textAlign: 'right',
+    },
+    busyRow: {
+      flexDirection: 'row-reverse',
+      alignItems: 'center',
+      gap: theme.spacing.sm,
+      paddingHorizontal: theme.spacing.lg,
+      paddingTop: theme.spacing.md,
+    },
+    busyText: {
+      color: theme.muted,
+      fontFamily: theme.font.regular,
+      fontSize: 13,
+      lineHeight: 22,
+      textAlign: 'right',
+    },
+    busyCancel: {
+      minHeight: 40,
+      justifyContent: 'center',
+      paddingHorizontal: theme.spacing.sm,
+      marginStart: theme.spacing.md,
+    },
+    busyCancelText: {
+      color: theme.danger,
+      fontFamily: theme.font.semiBold,
+      fontSize: 13,
+      lineHeight: 22,
+    },
+    searchWrap: {
+      flexDirection: 'row-reverse',
+      alignItems: 'center',
+      gap: theme.spacing.sm,
+      backgroundColor: theme.surface2,
+      borderRadius: theme.radius.md,
+      minHeight: 54,
+      marginHorizontal: theme.spacing.lg,
+      marginTop: theme.spacing.md,
+      paddingHorizontal: theme.spacing.md,
+    },
+    searchInput: {
+      flex: 1,
+      color: theme.text,
+      fontFamily: theme.font.regular,
+      fontSize: 15.5,
+      lineHeight: 26,
+      minHeight: 54,
+      textAlign: 'right',
+      paddingVertical: theme.spacing.sm,
+    },
+    clearButton: {
+      width: 36,
+      height: 36,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    filterBar: {
+      flexDirection: 'row-reverse',
+      alignItems: 'center',
+      gap: theme.spacing.sm,
+      minHeight: 48,
+      marginHorizontal: theme.spacing.lg,
+      marginTop: theme.spacing.xs,
+      paddingHorizontal: theme.spacing.xs,
+    },
+    filterBarPressed: {
+      opacity: 0.6,
+    },
+    filterSummary: {
+      flex: 1,
+      color: theme.text,
+      fontFamily: theme.font.medium,
+      fontSize: 13.5,
+      lineHeight: 23,
+      textAlign: 'right',
+    },
+    filterAction: {
+      color: theme.accent,
+      fontFamily: theme.font.semiBold,
+      fontSize: 13.5,
+      lineHeight: 23,
+    },
+    nudgeRow: {
+      backgroundColor: theme.warningBg,
+      borderRadius: theme.radius.sm,
+      marginHorizontal: theme.spacing.lg,
+      marginTop: theme.spacing.xs,
+      minHeight: 44,
+      justifyContent: 'center',
+      paddingHorizontal: theme.spacing.md,
+    },
+    nudgeText: {
+      color: theme.warning,
+      fontFamily: theme.font.medium,
+      fontSize: 13,
+      lineHeight: 22,
+      textAlign: 'right',
+    },
+    listContent: {
+      paddingTop: theme.spacing.sm,
+      paddingBottom: theme.spacing.xl,
+    },
+    emptyBox: {
+      alignItems: 'center',
+      paddingVertical: theme.spacing.xl + theme.spacing.xl,
+      paddingHorizontal: theme.spacing.xl,
+      gap: theme.spacing.md,
+    },
+    emptyTitle: {
+      color: theme.text,
+      fontFamily: theme.font.bold,
+      fontSize: 19,
+      lineHeight: 32,
+      textAlign: 'center',
+    },
+    emptyText: {
+      color: theme.muted,
+      fontFamily: theme.font.regular,
+      fontSize: 13.5,
+      lineHeight: 24,
+      textAlign: 'center',
+    },
+    emptyButtons: {
+      flexDirection: 'row-reverse',
+      alignItems: 'center',
+      gap: theme.spacing.md,
+      marginTop: theme.spacing.sm,
+    },
+    emptyPrimary: {
+      backgroundColor: theme.accent,
+      borderRadius: theme.radius.pill,
+      minHeight: 50,
+      justifyContent: 'center',
+      paddingHorizontal: theme.spacing.xl,
+    },
+    primaryPressed: {
+      opacity: 0.85,
+    },
+    emptyPrimaryText: {
+      color: theme.onAccent,
+      fontFamily: theme.font.bold,
+      fontSize: 14.5,
+      lineHeight: 25,
+    },
+    emptySecondary: {
+      borderRadius: theme.radius.pill,
+      minHeight: 50,
+      justifyContent: 'center',
+      paddingHorizontal: theme.spacing.md,
+    },
+    emptySecondaryText: {
+      color: theme.accent,
+      fontFamily: theme.font.semiBold,
+      fontSize: 14.5,
+      lineHeight: 25,
+    },
+    emptyHint: {
+      color: theme.faint,
+      fontFamily: theme.font.regular,
+      fontSize: 12,
+      lineHeight: 20,
+      textAlign: 'center',
+    },
+    clearFiltersButton: {
+      minHeight: 44,
+      justifyContent: 'center',
+      paddingHorizontal: theme.spacing.md,
+    },
+    clearFiltersText: {
+      color: theme.accent,
+      fontFamily: theme.font.semiBold,
+      fontSize: 13.5,
+      lineHeight: 23,
+      textAlign: 'right',
+    },
+    footer: {
+      color: theme.muted,
+      fontFamily: theme.font.regular,
+      fontSize: 12.5,
+      lineHeight: 21,
+      textAlign: 'center',
+      paddingVertical: theme.spacing.lg,
+    },
   });
 }

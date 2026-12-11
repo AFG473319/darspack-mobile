@@ -7,10 +7,9 @@
  *   accordion list, so chapter/lesson can differ per file without
  *   leaving the screen. Only files actually touched are saved.
  */
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useMemo, useState } from 'react';
 import type { JSX } from 'react';
 import {
-  Animated,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -58,9 +57,9 @@ function Chip({
       accessibilityRole="button"
       accessibilityState={{ selected: active }}
       onPress={onPress}
-      style={[styles.chip, active ? styles.chipActive : null]}
+      style={({ pressed }) => [styles.chip, active ? styles.chipActive : null, pressed ? styles.chipPressed : null]}
     >
-      <Text style={styles.chipText}>{label}</Text>
+      <Text style={[styles.chipText, active ? styles.chipTextActive : null]}>{label}</Text>
     </Pressable>
   );
 }
@@ -103,32 +102,6 @@ function NumberField({
         />
       ) : null}
     </View>
-  );
-}
-
-/** Fade/rise entrance for an expanded per-file editor card. */
-function FadeIn({ delay, children }: { delay: number; children: React.ReactNode }): JSX.Element {
-  const anim = useRef(new Animated.Value(0)).current;
-  useEffect(() => {
-    anim.setValue(0);
-    Animated.timing(anim, { toValue: 1, duration: 220, delay, useNativeDriver: true }).start();
-  }, [anim, delay]);
-  return (
-    <Animated.View
-      style={{
-        opacity: anim,
-        transform: [
-          {
-            translateY: anim.interpolate({
-              inputRange: [0, 1],
-              outputRange: [10, 0],
-            }),
-          },
-        ],
-      }}
-    >
-      {children}
-    </Animated.View>
   );
 }
 
@@ -229,7 +202,7 @@ export function BulkEditScreen({ files, subjects, onSaveSame, onSavePerFile, onB
         </View>
 
         {mode === 'same' ? (
-          <FadeIn delay={0}>
+          <View>
             <View style={styles.field}>
               <Text style={styles.label}>درس</Text>
               <View style={styles.chipWrap}>
@@ -310,48 +283,46 @@ export function BulkEditScreen({ files, subjects, onSaveSame, onSavePerFile, onB
                 />
               ) : null}
             </View>
-          </FadeIn>
+          </View>
         ) : (
-          files.map((file, index) => {
+          files.map((file) => {
             const expanded = expandedId === file.id;
             const draft = drafts.get(file.id) ?? draftFromFile(file);
             return (
-              <FadeIn key={file.id} delay={Math.min(index, 6) * 50}>
-                <View style={[styles.fileCard, expanded ? styles.fileCardActive : null]}>
-                  <Pressable
-                    accessibilityRole="button"
-                    accessibilityState={{ expanded }}
-                    onPress={() => setExpandedId(expanded ? null : file.id)}
-                    style={styles.fileHeader}
-                  >
-                    <View style={styles.fileHeaderText}>
-                      <Text style={styles.fileName} numberOfLines={1}>
-                        {file.name}
-                      </Text>
-                      <Text style={styles.fileSummary} numberOfLines={1}>
-                        {touched.has(file.id) ? 'تغییر کرده — ' : ''}
-                        {summaryOf(file)} · {formatBytes(file.size)}
-                      </Text>
-                    </View>
-                    <ChevronDown
-                      size={20}
-                      color={theme.muted}
-                      strokeWidth={2.2}
-                      style={{ transform: [{ rotate: expanded ? '180deg' : '0deg' }] }}
+              <View key={file.id} style={styles.fileBlock}>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityState={{ expanded }}
+                  onPress={() => setExpandedId(expanded ? null : file.id)}
+                  style={styles.fileHeader}
+                >
+                  <View style={styles.fileHeaderText}>
+                    <Text style={styles.fileName} numberOfLines={1}>
+                      {file.name}
+                    </Text>
+                    <Text style={styles.fileSummary} numberOfLines={1}>
+                      {touched.has(file.id) ? 'تغییر کرده — ' : ''}
+                      {summaryOf(file)} · {formatBytes(file.size)}
+                    </Text>
+                  </View>
+                  <ChevronDown
+                    size={20}
+                    color={theme.muted}
+                    strokeWidth={2.2}
+                    style={{ transform: [{ rotate: expanded ? '180deg' : '0deg' }] }}
+                  />
+                </Pressable>
+                {expanded ? (
+                  <View style={styles.fileForm}>
+                    <ClassifyForm
+                      values={draft}
+                      onChange={(next) => updateDraft(file.id, next)}
+                      subjects={subjects}
+                      showSchoolYear
                     />
-                  </Pressable>
-                  {expanded ? (
-                    <View style={styles.fileForm}>
-                      <ClassifyForm
-                        values={draft}
-                        onChange={(next) => updateDraft(file.id, next)}
-                        subjects={subjects}
-                        showSchoolYear
-                      />
-                    </View>
-                  ) : null}
-                </View>
-              </FadeIn>
+                  </View>
+                ) : null}
+              </View>
             );
           })
         )}
@@ -382,7 +353,7 @@ function createStyles(theme: ThemeTokens) {
     },
     content: {
       paddingHorizontal: theme.spacing.lg,
-      paddingTop: theme.spacing.md,
+      paddingTop: theme.spacing.lg,
       paddingBottom: theme.spacing.xl,
     },
     intro: {
@@ -396,8 +367,6 @@ function createStyles(theme: ThemeTokens) {
     modeRow: {
       flexDirection: 'row-reverse',
       backgroundColor: theme.surface2,
-      borderColor: theme.border,
-      borderWidth: 1,
       borderRadius: theme.radius.md,
       padding: theme.spacing.xs,
       gap: theme.spacing.xs,
@@ -408,10 +377,10 @@ function createStyles(theme: ThemeTokens) {
       minHeight: 48,
       alignItems: 'center',
       justifyContent: 'center',
-      borderRadius: theme.radius.sm,
+      borderRadius: theme.radius.sm + 2,
     },
     modeButtonActive: {
-      backgroundColor: theme.accent,
+      backgroundColor: theme.text,
     },
     modeText: {
       color: theme.muted,
@@ -421,10 +390,10 @@ function createStyles(theme: ThemeTokens) {
       textAlign: 'center',
     },
     modeTextActive: {
-      color: theme.onAccent,
+      color: theme.background,
     },
     field: {
-      marginBottom: theme.spacing.md + 2,
+      marginBottom: theme.spacing.lg,
     },
     halfField: {
       flex: 1,
@@ -449,8 +418,6 @@ function createStyles(theme: ThemeTokens) {
     },
     chip: {
       backgroundColor: theme.surface2,
-      borderColor: theme.border,
-      borderWidth: 1,
       borderRadius: theme.radius.pill,
       minHeight: 44,
       justifyContent: 'center',
@@ -458,8 +425,10 @@ function createStyles(theme: ThemeTokens) {
       paddingVertical: theme.spacing.sm + 2,
     },
     chipActive: {
-      backgroundColor: theme.chipActive,
-      borderColor: theme.chipActiveBorder,
+      backgroundColor: theme.text,
+    },
+    chipPressed: {
+      opacity: 0.75,
     },
     chipText: {
       color: theme.text,
@@ -468,38 +437,31 @@ function createStyles(theme: ThemeTokens) {
       lineHeight: 24,
       textAlign: 'right',
     },
+    chipTextActive: {
+      color: theme.background,
+    },
     input: {
       backgroundColor: theme.surface2,
-      borderColor: theme.border,
-      borderWidth: 1,
       borderRadius: theme.radius.md,
       color: theme.text,
       fontFamily: theme.font.regular,
       fontSize: 15,
       lineHeight: 25,
-      minHeight: 50,
+      minHeight: 52,
       textAlign: 'right',
       paddingHorizontal: theme.spacing.md,
       paddingVertical: theme.spacing.sm + 2,
       marginBottom: theme.spacing.sm,
     },
-    fileCard: {
-      backgroundColor: theme.surface,
-      borderColor: theme.border,
-      borderWidth: 1,
-      borderRadius: theme.radius.md,
-      marginBottom: theme.spacing.sm + 2,
-      overflow: 'hidden',
-    },
-    fileCardActive: {
-      borderColor: theme.accent,
+    fileBlock: {
+      borderBottomColor: theme.borderSoft,
+      borderBottomWidth: 1,
     },
     fileHeader: {
       flexDirection: 'row-reverse',
       alignItems: 'center',
       gap: theme.spacing.sm,
       minHeight: 64,
-      paddingHorizontal: theme.spacing.md,
       paddingVertical: theme.spacing.sm,
     },
     fileHeaderText: {
@@ -522,9 +484,6 @@ function createStyles(theme: ThemeTokens) {
       marginTop: 2,
     },
     fileForm: {
-      borderTopColor: theme.borderSoft,
-      borderTopWidth: 1,
-      paddingHorizontal: theme.spacing.md,
       paddingTop: theme.spacing.md,
     },
     footer: {
@@ -532,7 +491,7 @@ function createStyles(theme: ThemeTokens) {
       paddingVertical: theme.spacing.md,
       borderTopColor: theme.borderSoft,
       borderTopWidth: 1,
-      backgroundColor: theme.surface,
+      backgroundColor: theme.background,
     },
     saveButton: {
       backgroundColor: theme.accent,

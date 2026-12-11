@@ -54,38 +54,38 @@ export function EditScreen({ file, subjects, onSave, onBack }: EditScreenProps):
 
 function createStyles(theme: ThemeTokens) {
   return StyleSheet.create({
-  root: {
-    flex: 1,
-    backgroundColor: theme.background,
-  },
-  content: {
-    paddingHorizontal: theme.spacing.lg,
-    paddingTop: theme.spacing.md,
-    paddingBottom: theme.spacing.xl,
-  },
-  footer: {
-    paddingHorizontal: theme.spacing.lg,
-    paddingVertical: theme.spacing.md,
-    borderTopColor: theme.borderSoft,
-    borderTopWidth: 1,
-    backgroundColor: theme.surface,
-  },
-  saveButton: {
-    backgroundColor: theme.accent,
-    borderRadius: theme.radius.md,
-    alignItems: 'center',
-    justifyContent: 'center',
-    minHeight: 54,
-  },
-  savePressed: {
-    opacity: 0.85,
-  },
-  saveText: {
-    color: theme.onAccent,
-    fontFamily: theme.font.bold,
-    fontSize: 15.5,
-    lineHeight: 26,
-    textAlign: 'right',
-  },
+    root: {
+      flex: 1,
+      backgroundColor: theme.background,
+    },
+    content: {
+      paddingHorizontal: theme.spacing.lg,
+      paddingTop: theme.spacing.lg,
+      paddingBottom: theme.spacing.xl,
+    },
+    footer: {
+      paddingHorizontal: theme.spacing.lg,
+      paddingVertical: theme.spacing.md,
+      borderTopColor: theme.borderSoft,
+      borderTopWidth: 1,
+      backgroundColor: theme.background,
+    },
+    saveButton: {
+      backgroundColor: theme.accent,
+      borderRadius: theme.radius.md,
+      alignItems: 'center',
+      justifyContent: 'center',
+      minHeight: 54,
+    },
+    savePressed: {
+      opacity: 0.85,
+    },
+    saveText: {
+      color: theme.onAccent,
+      fontFamily: theme.font.bold,
+      fontSize: 15.5,
+      lineHeight: 26,
+      textAlign: 'right',
+    },
   });
 }

@@ -1,14 +1,13 @@
 /**
- * Settings (تنظیمات): appearance (system/dark/light/green), content
- * detection toggle, library directory, backup/restore, and library
- * statistics. Rows follow the modern settings-list pattern: grouped
- * sections, 56px rows, switches and segmented controls.
+ * Settings (تنظیمات): appearance (colour family, dark/light, follow
+ * system), content detection toggle, library directory, backup/restore,
+ * and library statistics. Sections are grouped rows on one filled
+ * surface per section, separated by hairlines — no card-in-card borders.
  */
-import { useMemo, useRef } from 'react';
+import { useMemo } from 'react';
 import type { JSX, ReactNode } from 'react';
 import {
   ActivityIndicator,
-  Animated,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -43,13 +42,11 @@ export interface SettingsScreenProps {
   onBack: () => void;
 }
 
-/**
- * Segment button with a press-down scale animation. Selection colours
- * swap instantly with the palette (the whole app re-skins at once);
- * only the stable press-scale value is animated, on a plain
- * Animated.View wrapper around a regular Pressable.
- */
-function AnimatedSegment({
+function fa(n: number): string {
+  return persianDigits(String(n));
+}
+
+function Segment({
   active,
   onPress,
   styles,
@@ -60,32 +57,20 @@ function AnimatedSegment({
   styles: ReturnType<typeof createStyles>;
   children: ReactNode;
 }): JSX.Element {
-  const pressScale = useRef(new Animated.Value(1)).current;
-
   return (
-    <Animated.View
-      style={[styles.segment, active ? styles.segmentActive : null, { transform: [{ scale: pressScale }] }]}
+    <Pressable
+      accessibilityRole="button"
+      accessibilityState={{ selected: active }}
+      onPress={onPress}
+      style={({ pressed }) => [
+        styles.segment,
+        active ? styles.segmentActive : null,
+        pressed ? styles.segmentPressed : null,
+      ]}
     >
-      <Pressable
-        accessibilityRole="button"
-        accessibilityState={{ selected: active }}
-        onPress={onPress}
-        onPressIn={() =>
-          Animated.timing(pressScale, { toValue: 0.96, duration: 90, useNativeDriver: true }).start()
-        }
-        onPressOut={() =>
-          Animated.timing(pressScale, { toValue: 1, duration: 120, useNativeDriver: true }).start()
-        }
-        style={styles.segmentPress}
-      >
-        {children}
-      </Pressable>
-    </Animated.View>
+      {children}
+    </Pressable>
   );
-}
-
-function fa(n: number): string {
-  return persianDigits(String(n));
 }
 
 export function SettingsScreen(props: SettingsScreenProps): JSX.Element {
@@ -116,8 +101,6 @@ export function SettingsScreen(props: SettingsScreenProps): JSX.Element {
       <BackBar title="تنظیمات" onBack={onBack} />
 
       <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
-        {/* Appearance: colour family + dark/light mode + follow system,
-            exactly the desktop settings model. */}
         <Text style={styles.sectionTitle}>تم رنگی</Text>
         <View style={styles.card}>
           <View style={styles.segmentRow}>
@@ -125,25 +108,20 @@ export function SettingsScreen(props: SettingsScreenProps): JSX.Element {
               ([key, entry]) => {
                 const active = family === key;
                 return (
-                  <AnimatedSegment
-                    key={key}
-                    active={active}
-                    onPress={() => onFamilyChange(key)}
-                    styles={styles}
-                  >
+                  <Segment key={key} active={active} onPress={() => onFamilyChange(key)} styles={styles}>
                     <View
                       style={[
                         styles.swatch,
                         {
                           backgroundColor: entry.swatch,
-                          borderColor: active ? theme.onAccent : theme.border,
+                          borderColor: active ? theme.accent : theme.border,
                         },
                       ]}
                     />
                     <Text style={[styles.segmentText, active ? styles.segmentTextActive : null]}>
                       {entry.label}
                     </Text>
-                  </AnimatedSegment>
+                  </Segment>
                 );
               },
             )}
@@ -162,7 +140,7 @@ export function SettingsScreen(props: SettingsScreenProps): JSX.Element {
               disabled={followSystem}
               onValueChange={onDarkModeChange}
               trackColor={{ false: theme.border, true: theme.accent }}
-              thumbColor={theme.surface}
+              thumbColor="#fffdf7"
             />
           </View>
           <View style={styles.divider} />
@@ -176,12 +154,11 @@ export function SettingsScreen(props: SettingsScreenProps): JSX.Element {
               value={followSystem}
               onValueChange={onFollowSystemChange}
               trackColor={{ false: theme.border, true: theme.accent }}
-              thumbColor={theme.surface}
+              thumbColor="#fffdf7"
             />
           </View>
         </View>
 
-        {/* Detection */}
         <Text style={styles.sectionTitle}>تشخیص خودکار</Text>
         <View style={styles.card}>
           <View style={styles.switchRow}>
@@ -195,12 +172,11 @@ export function SettingsScreen(props: SettingsScreenProps): JSX.Element {
               value={detectFromContent}
               onValueChange={onDetectFromContentChange}
               trackColor={{ false: theme.border, true: theme.accent }}
-              thumbColor={theme.surface}
+              thumbColor="#fffdf7"
             />
           </View>
         </View>
 
-        {/* Library directory */}
         <Text style={styles.sectionTitle}>پوشهٔ کتابخانه</Text>
         <View style={styles.card}>
           <Text style={styles.rowTitle}>
@@ -248,7 +224,6 @@ export function SettingsScreen(props: SettingsScreenProps): JSX.Element {
           )}
         </View>
 
-        {/* Backup */}
         <Text style={styles.sectionTitle}>پشتیبان</Text>
         <View style={styles.card}>
           <Text style={styles.rowHint}>
@@ -274,7 +249,6 @@ export function SettingsScreen(props: SettingsScreenProps): JSX.Element {
           </View>
         </View>
 
-        {/* Stats / about */}
         <Text style={styles.sectionTitle}>کتابخانه</Text>
         <View style={styles.card}>
           <View style={styles.statRow}>
@@ -305,7 +279,7 @@ function createStyles(theme: ThemeTokens) {
     },
     content: {
       paddingHorizontal: theme.spacing.lg,
-      paddingTop: theme.spacing.md,
+      paddingTop: theme.spacing.sm,
       paddingBottom: theme.spacing.xl,
     },
     sectionTitle: {
@@ -314,13 +288,11 @@ function createStyles(theme: ThemeTokens) {
       fontSize: 13,
       lineHeight: 22,
       textAlign: 'right',
-      marginTop: theme.spacing.lg,
+      marginTop: theme.spacing.xl,
       marginBottom: theme.spacing.sm,
     },
     card: {
       backgroundColor: theme.surface,
-      borderColor: theme.border,
-      borderWidth: 1,
       borderRadius: theme.radius.lg,
       padding: theme.spacing.md,
     },
@@ -330,23 +302,19 @@ function createStyles(theme: ThemeTokens) {
     },
     segment: {
       flex: 1,
-      minHeight: 56,
+      minHeight: 64,
       backgroundColor: theme.surface2,
-      borderColor: theme.border,
-      borderWidth: 1,
       borderRadius: theme.radius.md,
-      overflow: 'hidden',
-    },
-    segmentPress: {
-      flex: 1,
       alignItems: 'center',
       justifyContent: 'center',
       gap: theme.spacing.xs + 2,
       paddingVertical: theme.spacing.sm,
     },
     segmentActive: {
-      backgroundColor: theme.accent,
-      borderColor: theme.accent,
+      backgroundColor: theme.accentDim,
+    },
+    segmentPressed: {
+      opacity: 0.75,
     },
     segmentText: {
       color: theme.muted,
@@ -356,7 +324,7 @@ function createStyles(theme: ThemeTokens) {
       textAlign: 'center',
     },
     segmentTextActive: {
-      color: theme.onAccent,
+      color: theme.text,
       fontFamily: theme.font.semiBold,
     },
     switchRow: {
@@ -372,10 +340,12 @@ function createStyles(theme: ThemeTokens) {
       height: 1,
       backgroundColor: theme.borderSoft,
       marginVertical: theme.spacing.sm,
+      marginHorizontal: -theme.spacing.md,
+      paddingHorizontal: theme.spacing.md,
     },
     swatch: {
-      width: 20,
-      height: 20,
+      width: 22,
+      height: 22,
       borderRadius: 999,
       borderWidth: 2,
     },
@@ -412,12 +382,9 @@ function createStyles(theme: ThemeTokens) {
       textAlign: 'right',
     },
     busyCancel: {
-      borderColor: theme.danger,
-      borderWidth: 1,
-      borderRadius: theme.radius.sm,
       minHeight: 40,
       justifyContent: 'center',
-      paddingHorizontal: theme.spacing.md,
+      paddingHorizontal: theme.spacing.sm,
       marginStart: theme.spacing.md,
     },
     busyCancelPressed: {
@@ -439,8 +406,6 @@ function createStyles(theme: ThemeTokens) {
       flexDirection: 'row-reverse',
       alignItems: 'center',
       gap: theme.spacing.sm,
-      borderColor: theme.border,
-      borderWidth: 1,
       borderRadius: theme.radius.md,
       backgroundColor: theme.surface2,
       minHeight: 48,
@@ -448,7 +413,7 @@ function createStyles(theme: ThemeTokens) {
       paddingVertical: theme.spacing.sm,
     },
     actionPressed: {
-      backgroundColor: theme.chipActive,
+      opacity: 0.75,
     },
     actionText: {
       color: theme.text,
@@ -471,7 +436,7 @@ function createStyles(theme: ThemeTokens) {
       minHeight: 52,
     },
     statValue: {
-      color: theme.accent,
+      color: theme.text,
       fontFamily: theme.font.semiBold,
       fontSize: 15,
       lineHeight: 25,

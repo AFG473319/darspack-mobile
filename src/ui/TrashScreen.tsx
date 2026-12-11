@@ -1,12 +1,11 @@
 /**
  * Trash (سطل زباله): multi-select with bulk restore / permanent erase,
- * a clear-all action, and animated permanent-delete confirmations.
- * Nothing here deletes without an explicit animated confirmation.
+ * a clear-all action, and in-place permanent-delete confirmations.
+ * Nothing here deletes without an explicit confirmation tap.
  */
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import type { JSX } from 'react';
 import {
-  Animated,
   BackHandler,
   FlatList,
   Pressable,
@@ -47,8 +46,8 @@ function deletedLabel(iso: string | null | undefined): string | null {
   }
 }
 
-/** Permanent-delete confirmation panel that animates in on appear. */
-function AnimatedConfirm({
+/** Permanent-delete confirmation, shown in place where it was asked for. */
+function ConfirmBox({
   message,
   confirmLabel,
   onConfirm,
@@ -62,85 +61,27 @@ function AnimatedConfirm({
   styles: ReturnType<typeof createStyles>;
 }): JSX.Element {
   const { theme } = useTheme();
-  const anim = useRef(new Animated.Value(0)).current;
-  useEffect(() => {
-    anim.setValue(0);
-    Animated.timing(anim, {
-      toValue: 1,
-      duration: 220,
-      useNativeDriver: true,
-    }).start();
-  }, [anim]);
-
   return (
-    <Animated.View
-      style={{
-        opacity: anim,
-        transform: [
-          {
-            translateY: anim.interpolate({
-              inputRange: [0, 1],
-              outputRange: [10, 0],
-            }),
-          },
-          {
-            scale: anim.interpolate({
-              inputRange: [0, 1],
-              outputRange: [0.97, 1],
-            }),
-          },
-        ],
-      }}
-    >
-      <View style={styles.confirmBox}>
-        <Text style={styles.confirmText}>{message}</Text>
-        <View style={styles.confirmRow}>
-          <Pressable
-            accessibilityRole="button"
-            onPress={onConfirm}
-            style={({ pressed }) => [styles.confirmButton, pressed ? styles.confirmButtonPressed : null]}
-          >
-            <Trash2 size={16} color={theme.onAccent} strokeWidth={2} />
-            <Text style={styles.confirmButtonText}>{confirmLabel}</Text>
-          </Pressable>
-          <Pressable
-            accessibilityRole="button"
-            onPress={onCancel}
-            style={({ pressed }) => [styles.cancelButton, pressed ? styles.cancelPressed : null]}
-          >
-            <Text style={styles.cancelText}>لغو</Text>
-          </Pressable>
-        </View>
+    <View style={styles.confirmBox}>
+      <Text style={styles.confirmText}>{message}</Text>
+      <View style={styles.confirmRow}>
+        <Pressable
+          accessibilityRole="button"
+          onPress={onConfirm}
+          style={({ pressed }) => [styles.confirmButton, pressed ? styles.confirmButtonPressed : null]}
+        >
+          <Trash2 size={16} color={theme.onAccent} strokeWidth={2} />
+          <Text style={styles.confirmButtonText}>{confirmLabel}</Text>
+        </Pressable>
+        <Pressable
+          accessibilityRole="button"
+          onPress={onCancel}
+          style={({ pressed }) => [styles.cancelButton, pressed ? styles.cancelPressed : null]}
+        >
+          <Text style={styles.cancelText}>لغو</Text>
+        </Pressable>
       </View>
-    </Animated.View>
-  );
-}
-
-/** Staggered fade/rise entrance for a trash row. */
-function EntranceRow({ index, children }: { index: number; children: React.ReactNode }): JSX.Element {
-  const anim = useRef(new Animated.Value(0)).current;
-  const translateY = useMemo(
-    () => anim.interpolate({ inputRange: [0, 1], outputRange: [12, 0] }),
-    [anim],
-  );
-  useEffect(() => {
-    anim.setValue(0);
-    Animated.timing(anim, {
-      toValue: 1,
-      duration: 260,
-      delay: Math.min(index, 10) * 40,
-      useNativeDriver: true,
-    }).start();
-  }, [anim, index]);
-  return (
-    <Animated.View
-      style={{
-        opacity: anim,
-        transform: [{ translateY }],
-      }}
-    >
-      {children}
-    </Animated.View>
+    </View>
   );
 }
 
@@ -206,7 +147,7 @@ export function TrashScreen({ files, onBack, onRestore, onRestoreMany, onErase, 
             <Text style={styles.clearAllText}>خالی کردن سطل زباله</Text>
           </Pressable>
           {confirmClear ? (
-            <AnimatedConfirm
+            <ConfirmBox
               message="همهٔ فایل‌های سطل زباله برای همیشه حذف می‌شوند و برنمی‌گردند."
               confirmLabel="حذف همه"
               styles={styles}
@@ -252,7 +193,7 @@ export function TrashScreen({ files, onBack, onRestore, onRestoreMany, onErase, 
             <Text style={styles.selectionActionText}>لغو انتخاب</Text>
           </Pressable>
           {confirmBulk && selectedIds.size > 0 ? (
-            <AnimatedConfirm
+            <ConfirmBox
               message={`${fa(selectedIds.size)} فایل انتخاب‌شده برای همیشه حذف می‌شوند و برنمی‌گردند.`}
               confirmLabel="حذف همیشگی"
               styles={styles}
@@ -277,11 +218,10 @@ export function TrashScreen({ files, onBack, onRestore, onRestoreMany, onErase, 
             <Text style={styles.emptyText}>فایل‌های حذف‌شده اینجا می‌مانند تا خودت برگردانی یا پاک کنی.</Text>
           </View>
         }
-        renderItem={({ item, index }) => {
+        renderItem={({ item }) => {
           const deleted = deletedLabel(item.deletedAt);
           const selected = selectionMode && selectedIds.has(item.id);
           return (
-            <EntranceRow index={index}>
             <Pressable
               accessibilityRole="button"
               accessibilityState={{ selected }}
@@ -340,7 +280,7 @@ export function TrashScreen({ files, onBack, onRestore, onRestoreMany, onErase, 
                     </Pressable>
                   </View>
                   {confirmId === item.id ? (
-                    <AnimatedConfirm
+                    <ConfirmBox
                       message="این فایل برای همیشه حذف می‌شود و برنمی‌گردد."
                       confirmLabel="حذف همیشگی"
                       styles={styles}
@@ -354,7 +294,6 @@ export function TrashScreen({ files, onBack, onRestore, onRestoreMany, onErase, 
                 </>
               ) : null}
             </Pressable>
-            </EntranceRow>
           );
         }}
       />
@@ -369,20 +308,20 @@ function createStyles(theme: ThemeTokens) {
       backgroundColor: theme.background,
     },
     listContent: {
-      paddingHorizontal: theme.spacing.lg,
-      paddingTop: theme.spacing.md,
+      paddingTop: theme.spacing.sm,
       paddingBottom: theme.spacing.xl,
     },
     emptyBox: {
       alignItems: 'center',
-      paddingVertical: theme.spacing.xl + theme.spacing.md,
+      paddingVertical: theme.spacing.xl + theme.spacing.xl,
+      paddingHorizontal: theme.spacing.xl,
       gap: theme.spacing.md,
     },
     emptyTitle: {
       color: theme.text,
-      fontFamily: theme.font.semiBold,
-      fontSize: 16,
-      lineHeight: 27,
+      fontFamily: theme.font.bold,
+      fontSize: 19,
+      lineHeight: 32,
       textAlign: 'center',
     },
     emptyText: {
@@ -401,8 +340,6 @@ function createStyles(theme: ThemeTokens) {
       alignItems: 'center',
       justifyContent: 'center',
       gap: theme.spacing.sm,
-      borderColor: theme.danger,
-      borderWidth: 1,
       borderRadius: theme.radius.md,
       backgroundColor: theme.dangerBg,
       minHeight: 50,
@@ -421,17 +358,15 @@ function createStyles(theme: ThemeTokens) {
       flexDirection: 'row-reverse',
       alignItems: 'center',
       flexWrap: 'wrap',
-      gap: theme.spacing.sm,
+      gap: theme.spacing.xs,
       backgroundColor: theme.surface2,
-      borderBottomColor: theme.border,
+      borderTopColor: theme.borderSoft,
+      borderTopWidth: 1,
+      borderBottomColor: theme.borderSoft,
       borderBottomWidth: 1,
       paddingHorizontal: theme.spacing.lg,
       paddingVertical: theme.spacing.sm,
       marginTop: theme.spacing.md,
-      marginHorizontal: theme.spacing.lg,
-      borderRadius: theme.radius.md,
-      borderWidth: 1,
-      borderColor: theme.border,
     },
     selectionCount: {
       color: theme.text,
@@ -444,25 +379,20 @@ function createStyles(theme: ThemeTokens) {
     selectionAction: {
       flexDirection: 'row-reverse',
       alignItems: 'center',
-      gap: theme.spacing.sm,
-      borderColor: theme.border,
-      borderWidth: 1,
+      gap: theme.spacing.xs + 2,
       borderRadius: theme.radius.sm,
-      backgroundColor: theme.surface,
       minHeight: 44,
       justifyContent: 'center',
-      paddingHorizontal: theme.spacing.md,
+      paddingHorizontal: theme.spacing.sm,
     },
     selectionActionDanger: {
       flexDirection: 'row-reverse',
       alignItems: 'center',
-      gap: theme.spacing.sm,
-      borderColor: theme.danger,
-      borderWidth: 1,
+      gap: theme.spacing.xs + 2,
       borderRadius: theme.radius.sm,
       minHeight: 44,
       justifyContent: 'center',
-      paddingHorizontal: theme.spacing.md,
+      paddingHorizontal: theme.spacing.sm,
     },
     selectionActionText: {
       color: theme.text,
@@ -478,8 +408,6 @@ function createStyles(theme: ThemeTokens) {
     },
     confirmBox: {
       backgroundColor: theme.dangerBg,
-      borderColor: theme.danger,
-      borderWidth: 1,
       borderRadius: theme.radius.md,
       paddingHorizontal: theme.spacing.md,
       paddingVertical: theme.spacing.md,
@@ -519,8 +447,6 @@ function createStyles(theme: ThemeTokens) {
       lineHeight: 24,
     },
     cancelButton: {
-      borderColor: theme.border,
-      borderWidth: 1,
       borderRadius: theme.radius.sm,
       minHeight: 48,
       justifyContent: 'center',
@@ -528,7 +454,7 @@ function createStyles(theme: ThemeTokens) {
       backgroundColor: theme.surface,
     },
     cancelPressed: {
-      backgroundColor: theme.surface2,
+      opacity: 0.75,
     },
     cancelText: {
       color: theme.text,
@@ -537,20 +463,17 @@ function createStyles(theme: ThemeTokens) {
       lineHeight: 24,
     },
     row: {
-      backgroundColor: theme.surface,
-      borderColor: theme.border,
-      borderWidth: 1,
-      borderRadius: theme.radius.md,
-      paddingHorizontal: theme.spacing.md,
-      paddingVertical: theme.spacing.md,
-      marginBottom: theme.spacing.sm + 2,
+      backgroundColor: theme.background,
+      borderBottomColor: theme.borderSoft,
+      borderBottomWidth: 1,
+      paddingHorizontal: theme.spacing.lg,
+      paddingVertical: theme.spacing.md + 2,
     },
     rowPressed: {
       backgroundColor: theme.surface2,
     },
     rowSelected: {
       backgroundColor: theme.accentDim,
-      borderColor: theme.accent,
     },
     rowMain: {
       flexDirection: 'row-reverse',
@@ -593,12 +516,10 @@ function createStyles(theme: ThemeTokens) {
       flexDirection: 'row-reverse',
       alignItems: 'center',
       gap: theme.spacing.sm,
-      borderColor: theme.accent,
-      borderWidth: 1,
       borderRadius: theme.radius.sm,
       minHeight: 44,
       justifyContent: 'center',
-      paddingHorizontal: theme.spacing.md,
+      paddingHorizontal: theme.spacing.sm,
     },
     restorePressed: {
       backgroundColor: theme.accentDim,
@@ -613,18 +534,15 @@ function createStyles(theme: ThemeTokens) {
       flexDirection: 'row-reverse',
       alignItems: 'center',
       gap: theme.spacing.sm,
-      borderColor: theme.border,
-      borderWidth: 1,
       borderRadius: theme.radius.sm,
       minHeight: 44,
       justifyContent: 'center',
-      paddingHorizontal: theme.spacing.md,
+      paddingHorizontal: theme.spacing.sm,
     },
     erasePressed: {
       backgroundColor: theme.dangerBg,
     },
     eraseConfirm: {
-      borderColor: theme.danger,
       backgroundColor: theme.dangerBg,
     },
     eraseText: {

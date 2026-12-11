@@ -3,8 +3,9 @@
  * import review and the edit screen. Fully controlled: the parent owns
  * the ClassifyValues draft.
  *
- * Choice chips here are full-size rows (44px minimum, generous line
- * height) — Persian glyphs must never be clipped by the control height.
+ * Fields are unboxed fills on the page colour — no border around every
+ * control — and choice chips are full-size (44px minimum) so Persian
+ * glyphs are never clipped by the control height.
  */
 import { useMemo, useState } from 'react';
 import type { JSX } from 'react';
@@ -30,7 +31,7 @@ function ChoiceChip({ label, active, onPress, styles }: { label: string; active:
       accessibilityRole="button"
       accessibilityState={{ selected: active }}
       onPress={onPress}
-      style={[styles.chip, active ? styles.chipActive : null]}
+      style={({ pressed }) => [styles.chip, active ? styles.chipActive : null, pressed ? styles.chipPressed : null]}
     >
       <Text style={[styles.chipText, active ? styles.chipTextActive : null]}>{label}</Text>
     </Pressable>
@@ -75,7 +76,7 @@ export function ClassifyForm({ values, onChange, subjects, showName, showSchoolY
           style={styles.input}
           returnKeyType="done"
         />
-        <Text style={styles.hint}>نام درس را خودتان بنویسید، یا یک پیشنهاد را انتخاب کنید. خالی یعنی بدون درس.</Text>
+        <Text style={styles.hint}>یا از پیشنهادها انتخاب کنید؛ خالی یعنی بدون درس.</Text>
         <View style={styles.chipWrap}>
           <ChoiceChip
             label="بدون درس"
@@ -184,82 +185,80 @@ export function ClassifyForm({ values, onChange, subjects, showName, showSchoolY
 
 function createStyles(theme: ThemeTokens) {
   return StyleSheet.create({
-  field: {
-    marginBottom: theme.spacing.md + 2,
-  },
-  halfField: {
-    flex: 1,
-  },
-  rowFields: {
-    flexDirection: 'row-reverse',
-    gap: theme.spacing.md,
-  },
-  label: {
-    color: theme.text,
-    fontFamily: theme.font.semiBold,
-    fontSize: 13.5,
-    lineHeight: 23,
-    textAlign: 'right',
-    marginBottom: theme.spacing.sm,
-  },
-  hint: {
-    color: theme.faint,
-    fontFamily: theme.font.regular,
-    fontSize: 12,
-    lineHeight: 20,
-    textAlign: 'right',
-    marginTop: theme.spacing.sm,
-    marginBottom: theme.spacing.sm,
-  },
-  chipWrap: {
-    flexDirection: 'row-reverse',
-    flexWrap: 'wrap',
-    gap: theme.spacing.sm,
-  },
-  chip: {
-    backgroundColor: theme.surface2,
-    borderColor: theme.border,
-    borderWidth: 1,
-    borderRadius: theme.radius.pill,
-    minHeight: 44,
-    justifyContent: 'center',
-    paddingHorizontal: theme.spacing.lg,
-    paddingVertical: theme.spacing.sm + 2,
-  },
-  chipActive: {
-    backgroundColor: theme.chipActive,
-    borderColor: theme.chipActiveBorder,
-  },
-  chipText: {
-    color: theme.text,
-    fontFamily: theme.font.medium,
-    fontSize: 14,
-    lineHeight: 24,
-    textAlign: 'right',
-  },
-  chipTextActive: {
-    color: theme.text,
-  },
-  input: {
-    backgroundColor: theme.surface2,
-    borderColor: theme.border,
-    borderWidth: 1,
-    borderRadius: theme.radius.md,
-    color: theme.text,
-    fontFamily: theme.font.regular,
-    fontSize: 15,
-    lineHeight: 25,
-    minHeight: 50,
-    textAlign: 'right',
-    paddingHorizontal: theme.spacing.md,
-    paddingVertical: theme.spacing.sm + 2,
-  },
-  centerInput: {
-    textAlign: 'center',
-  },
-  noteInput: {
-    minHeight: 72,
-    textAlignVertical: 'top',
-  },
+    field: {
+      marginBottom: theme.spacing.lg,
+    },
+    halfField: {
+      flex: 1,
+    },
+    rowFields: {
+      flexDirection: 'row-reverse',
+      gap: theme.spacing.md,
+    },
+    label: {
+      color: theme.text,
+      fontFamily: theme.font.semiBold,
+      fontSize: 13.5,
+      lineHeight: 23,
+      textAlign: 'right',
+      marginBottom: theme.spacing.sm,
+    },
+    hint: {
+      color: theme.faint,
+      fontFamily: theme.font.regular,
+      fontSize: 12,
+      lineHeight: 20,
+      textAlign: 'right',
+      marginTop: theme.spacing.sm,
+      marginBottom: theme.spacing.sm,
+    },
+    chipWrap: {
+      flexDirection: 'row-reverse',
+      flexWrap: 'wrap',
+      gap: theme.spacing.sm,
+    },
+    chip: {
+      backgroundColor: theme.surface2,
+      borderRadius: theme.radius.pill,
+      minHeight: 44,
+      justifyContent: 'center',
+      paddingHorizontal: theme.spacing.lg,
+      paddingVertical: theme.spacing.sm + 2,
+    },
+    chipActive: {
+      backgroundColor: theme.text,
+    },
+    chipPressed: {
+      opacity: 0.75,
+    },
+    chipText: {
+      color: theme.text,
+      fontFamily: theme.font.medium,
+      fontSize: 14,
+      lineHeight: 24,
+      textAlign: 'right',
+    },
+    chipTextActive: {
+      color: theme.background,
+    },
+    input: {
+      backgroundColor: theme.surface2,
+      borderRadius: theme.radius.md,
+      color: theme.text,
+      fontFamily: theme.font.regular,
+      fontSize: 15,
+      lineHeight: 25,
+      minHeight: 52,
+      textAlign: 'right',
+      paddingHorizontal: theme.spacing.md,
+      paddingVertical: theme.spacing.sm + 2,
+    },
+    centerInput: {
+      textAlign: 'center',
+    },
+    noteInput: {
+      minHeight: 76,
+      textAlignVertical: 'top',
+    },
   });
 }

@@ -105,7 +105,7 @@ export function ImportReviewScreen({ files, subjects, issues, detections, learne
             suggestionHint(suggestionDraft(file.name, subjects, learned));
           const issue = issues.get(file.id);
           return (
-            <View key={file.id} style={styles.card}>
+            <View key={file.id} style={styles.fileBlock}>
               <Text style={styles.fileName} numberOfLines={2}>
                 {file.name}
               </Text>
@@ -147,85 +147,83 @@ export function ImportReviewScreen({ files, subjects, issues, detections, learne
 
 function createStyles(theme: ThemeTokens) {
   return StyleSheet.create({
-  root: {
-    flex: 1,
-    backgroundColor: theme.background,
-  },
-  content: {
-    paddingHorizontal: theme.spacing.lg,
-    paddingTop: theme.spacing.md,
-    paddingBottom: theme.spacing.xl,
-  },
-  intro: {
-    color: theme.muted,
-    fontFamily: theme.font.regular,
-    fontSize: 13.5,
-    lineHeight: 24,
-    textAlign: 'right',
-    marginBottom: theme.spacing.md,
-  },
-  card: {
-    backgroundColor: theme.surface,
-    borderColor: theme.border,
-    borderWidth: 1,
-    borderRadius: theme.radius.md,
-    padding: theme.spacing.md,
-    marginBottom: theme.spacing.md,
-  },
-  fileName: {
-    color: theme.text,
-    fontFamily: theme.font.semiBold,
-    fontSize: 15,
-    lineHeight: 26,
-    textAlign: 'right',
-  },
-  fileMeta: {
-    color: theme.muted,
-    fontFamily: theme.font.regular,
-    fontSize: 12.5,
-    lineHeight: 21,
-    textAlign: 'right',
-    marginTop: 2,
-  },
-  hint: {
-    color: theme.accent,
-    fontFamily: theme.font.regular,
-    fontSize: 12.5,
-    lineHeight: 21,
-    textAlign: 'right',
-    marginTop: theme.spacing.sm,
-  },
-  issue: {
-    color: theme.warning,
-    fontFamily: theme.font.medium,
-    fontSize: 13,
-    lineHeight: 22,
-    textAlign: 'right',
-    marginTop: theme.spacing.sm,
-  },
-  footer: {
-    paddingHorizontal: theme.spacing.lg,
-    paddingVertical: theme.spacing.md,
-    borderTopColor: theme.borderSoft,
-    borderTopWidth: 1,
-    backgroundColor: theme.surface,
-  },
-  saveButton: {
-    backgroundColor: theme.accent,
-    borderRadius: theme.radius.md,
-    alignItems: 'center',
-    justifyContent: 'center',
-    minHeight: 54,
-  },
-  savePressed: {
-    opacity: 0.85,
-  },
-  saveText: {
-    color: theme.onAccent,
-    fontFamily: theme.font.bold,
-    fontSize: 15.5,
-    lineHeight: 26,
-    textAlign: 'right',
-  },
+    root: {
+      flex: 1,
+      backgroundColor: theme.background,
+    },
+    content: {
+      paddingHorizontal: theme.spacing.lg,
+      paddingTop: theme.spacing.lg,
+      paddingBottom: theme.spacing.xl,
+    },
+    intro: {
+      color: theme.muted,
+      fontFamily: theme.font.regular,
+      fontSize: 13.5,
+      lineHeight: 24,
+      textAlign: 'right',
+      marginBottom: theme.spacing.sm,
+    },
+    fileBlock: {
+      paddingTop: theme.spacing.lg,
+      paddingBottom: theme.spacing.md,
+      borderBottomColor: theme.borderSoft,
+      borderBottomWidth: 1,
+    },
+    fileName: {
+      color: theme.text,
+      fontFamily: theme.font.bold,
+      fontSize: 16,
+      lineHeight: 28,
+      textAlign: 'right',
+    },
+    fileMeta: {
+      color: theme.muted,
+      fontFamily: theme.font.regular,
+      fontSize: 12.5,
+      lineHeight: 21,
+      textAlign: 'right',
+      marginTop: 2,
+    },
+    hint: {
+      color: theme.accent,
+      fontFamily: theme.font.medium,
+      fontSize: 12.5,
+      lineHeight: 21,
+      textAlign: 'right',
+      marginTop: theme.spacing.sm,
+    },
+    issue: {
+      color: theme.warning,
+      fontFamily: theme.font.medium,
+      fontSize: 13,
+      lineHeight: 22,
+      textAlign: 'right',
+      marginTop: theme.spacing.sm,
+    },
+    footer: {
+      paddingHorizontal: theme.spacing.lg,
+      paddingVertical: theme.spacing.md,
+      borderTopColor: theme.borderSoft,
+      borderTopWidth: 1,
+      backgroundColor: theme.background,
+    },
+    saveButton: {
+      backgroundColor: theme.accent,
+      borderRadius: theme.radius.md,
+      alignItems: 'center',
+      justifyContent: 'center',
+      minHeight: 54,
+    },
+    savePressed: {
+      opacity: 0.85,
+    },
+    saveText: {
+      color: theme.onAccent,
+      fontFamily: theme.font.bold,
+      fontSize: 15.5,
+      lineHeight: 26,
+      textAlign: 'right',
+    },
   });
 }
