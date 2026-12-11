@@ -26,6 +26,19 @@ DarsPack Mobile is the standalone Android app of the [DarsPack](https://github.c
 - **Sync with the PC over your Wi-Fi:** with sharing on in the desktop app, the phone merges its library with the PC's both ways — scan the QR code in the desktop share window to autofill the address, enter the PIN, review a per-file preview, and sync. Only missing files move; metadata fills blanks only, and deletions never propagate.
 - **Open, share, save out:** tapping «باز کردن فایل» hands the stored copy to the phone's viewer app for that file type (explicit MIME type, with a share-sheet fallback when no viewer handles it). «اشتراک‌گذاری» sends the file through the system share sheet, and «ذخیره در دانلودها» copies it into the phone's Downloads folder (picked once, then remembered). The detail screen also shows the stored file's on-device address.
 
+## Screenshots · تصاویر
+
+| | |
+|---|---|
+| <img src="docs/screenshots/library-dark.png" width="330" alt="Library, dark theme"> | <img src="docs/screenshots/library-light.png" width="330" alt="Library, light theme"> |
+| Library (dark) · کتابخانه (تیره) | Library (light) · کتابخانه (روشن) |
+| <img src="docs/screenshots/detail.png" width="330" alt="File details"> | <img src="docs/screenshots/import-review.png" width="330" alt="Import review"> |
+| File details · جزئیات فایل | Import review · دسته‌بندی فایل‌های تازه |
+| <img src="docs/screenshots/settings.png" width="330" alt="Settings"> | <img src="docs/screenshots/sync-preview.png" width="330" alt="Sync preview"> |
+| Settings · تنظیمات | Sync preview · پیش‌نمایش همگام‌سازی |
+
+Captures are produced from fixed scenes by the **Screenshots** workflow (see below); the full set of 52 captures is available as that workflow's artifact.
+
 ## Development · توسعه
 
 Built with Expo (React Native + TypeScript), Persian-first and RTL.
@@ -42,7 +55,7 @@ npx expo export --platform android --output-dir dist-export  # Android bundle sm
 
 CI additionally builds installable Android test APKs (signed with the debug key — for testing on a phone, not store releases) and uploads each one as its own workflow artifact for 30 days: an `arm64-v8a` APK, an `armeabi-v7a` APK and a universal APK, each named `darspack-mobile-<version>-<abi>.apk` and signature-verified before upload. The native `android/` project is generated in CI with `expo prebuild` and is not committed. Real release signing with a guarded keystore is planned for store builds later.
 
-Screenshots of every screen and state are produced by the **Screenshots** workflow: it builds the harness in `src/shots` (fixed scenes rendered on an Android emulator in CI) and uploads raw and clean PNGs as a workflow artifact — runnable manually at any time, and automatically on pull requests that touch UI code. See `shots/README.md` for how captures are made and how to add a scene.
+Screenshots of every screen and state are produced by the **Screenshots** workflow: it builds the harness in `src/shots` (fixed scenes rendered on an Android emulator in CI) and uploads raw and clean PNGs as a workflow artifact — runnable manually at any time, and automatically on pull requests that touch UI code. Selected captures are kept in `docs/screenshots/` (shown above). See `shots/README.md` for how captures are made and how to add a scene.
 
 To run the app interactively, use the usual Expo scripts once dependencies are installed:
 
