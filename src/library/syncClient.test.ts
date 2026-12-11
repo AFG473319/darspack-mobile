@@ -92,7 +92,7 @@ describe('parseScannedAddress', () => {
   });
 
   it('rejects other QR contents and non-strings', () => {
-    expect(parseScannedAddress('hello')).toBeNull();
+    expect(parseScannedAddress('just some text!')).toBeNull();
     expect(parseScannedAddress('https://example.com/page')).not.toBeNull();
     expect(parseScannedAddress('')).toBeNull();
     expect(parseScannedAddress(null)).toBeNull();
