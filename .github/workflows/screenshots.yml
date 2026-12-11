@@ -142,7 +142,7 @@ jobs:
           profile: pixel_6
           emulator-boot-timeout: 900
           disable-animations: true
-          emulator-options: -no-snapshot -no-boot-anim -gpu swiftshader_indirect
+          emulator-options: -no-window -no-snapshot -no-boot-anim -no-audio -gpu swiftshader_indirect
           script: |
             set -euo pipefail
             adb wait-for-device
