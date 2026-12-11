@@ -7,8 +7,10 @@
  * user saves the review form, even though the form pre-fills the
  * filename suggestion.
  */
+import type { DetectionResult } from '../core/detect';
 import { latinDigits, matchKey } from '../core/normalize';
 import { DEFAULT_SUBJECTS, suggestFromFilename } from '../core/suggest';
+import type { HintVotes, LearnedHint } from '../core/suggest';
 import type { FileKind, LibraryFile } from '../core/types';
 import { stemOf } from './filenames';
 
@@ -43,8 +45,12 @@ export function subjectChoices(files: readonly LibraryFile[]): string[] {
 }
 
 /** Draft pre-filled with the filename suggestion for a new import. */
-export function suggestionDraft(name: string, subjects: readonly string[]): ClassifyValues {
-  const suggestion = suggestFromFilename(stemOf(name), [...subjects]);
+export function suggestionDraft(
+  name: string,
+  subjects: readonly string[],
+  learned?: Record<string, LearnedHint>,
+): ClassifyValues {
+  const suggestion = suggestFromFilename(stemOf(name), [...subjects], learned);
   return {
     subject: suggestion.subject,
     chapter: suggestion.chapter,
@@ -56,6 +62,37 @@ export function suggestionDraft(name: string, subjects: readonly string[]): Clas
     name,
   };
 }
+
+/**
+ * Draft for the import review: filename suggestion first, then any
+ * fields content detection found (they describe the file itself, so
+ * they win over the name). Still only a pre-fill — the user saves.
+ */
+export function draftFromDetection(
+  name: string,
+  subjects: readonly string[],
+  detection: DetectionResult | null | undefined,
+  learned?: Record<string, LearnedHint>,
+): ClassifyValues {
+  const draft = suggestionDraft(name, subjects, learned);
+  if (!detection || detection.source === 'none') return draft;
+  if (detection.subject) draft.subject = detection.subject;
+  if (detection.chapter !== null) draft.chapter = detection.chapter;
+  if (detection.lesson !== null) draft.lesson = detection.lesson;
+  if (detection.kind) draft.kind = detection.kind;
+  return draft;
+}
+
+/**
+ * Tokens a confirmed save teaches the hint store: the filename stem's
+ * words, in match-key form (stopwords are filtered by voteHint itself).
+ */
+export function hintTokensFor(name: string): string[] {
+  return matchKey(stemOf(name)).split(' ').filter(Boolean);
+}
+
+/** Learned-hint votes type re-exported for the store layer. */
+export type { HintVotes };
 
 /** Draft initialized from a stored record (edit screen). */
 export function draftFromFile(file: LibraryFile): ClassifyValues {

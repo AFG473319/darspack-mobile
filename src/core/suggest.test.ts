@@ -3,8 +3,12 @@ import { describe, expect, it } from 'vitest';
 import {
   DEFAULT_SUBJECTS,
   WORD_NUMBERS,
+  isHintStopword,
+  loadHintsFromVotes,
   suggestFromFilename,
+  voteHint,
 } from './suggest';
+import type { HintVotes } from './suggest';
 
 // Mirrors desktop tests/test_hashing_suggest.py (suggest half only —
 // the SQLite learned-hint tests are not portable and are skipped).
@@ -32,12 +36,15 @@ describe('suggestFromFilename', () => {
   });
 
   it('handles word-number chapters and ZWNJ kind words', () => {
-    // «علوم» alone is no longer a subject (canonical «علوم تجربی» only,
-    // design decision 2026-10-24) — a bare «علوم» filename gets null.
+    // «علوم» alone is not a subject name (canonical «علوم تجربی» only),
+    // but it is a shared alias: a bare «علوم» filename suggests the
+    // canonical name, the same answer content detection gives.
     let out = suggestFromFilename('جزوه علوم فصل پنج');
     expect(out.chapter).toBe(5);
     expect(out.kind).toBe('جزوه');
-    expect(out.subject).toBeNull();
+    expect(out.subject).toBe('علوم تجربی');
+    // an alias never overrides a custom vocabulary lacking its canonical
+    expect(suggestFromFilename('جزوه علوم فصل پنج', ['فیزیک']).subject).toBeNull();
 
     out = suggestFromFilename('نمونه\u200Cسوال عربی فصل ۷'); // ZWNJ + Persian digit
     expect(out.kind).toBe(EXAM);
@@ -119,31 +126,70 @@ describe('suggestFromFilename', () => {
     expect(suggestFromFilename('جزوه بدون پایه').grade).toBeNull();
   });
 
-  // --- pinned desktop quirks (⚖️): ported faithfully, not "fixed" here.
-  // Desktop tests pin these on purpose: change them only together with
-  // their tests, on purpose.
+  // --- whole-word matching (classification accuracy rules).
+  // Subjects and chapter/lesson numbers only match as whole words;
+  // word numbers are tried longest-first and include ordinals.
 
-  it('quirk: فصل 123 becomes chapter 12 (first two digits)', () => {
-    expect(suggestFromFilename('جزوه ریاضی فصل 123').chapter).toBe(12);
+  it('فصل 123 is no chapter (a number must end after two digits)', () => {
+    expect(suggestFromFilename('جزوه ریاضی فصل 123').chapter).toBeNull();
   });
 
-  it('quirk: فصل 0 stays 0', () => {
-    expect(suggestFromFilename('جزوه ریاضی فصل 0').chapter).toBe(0);
+  it('فصل 0 is no chapter', () => {
+    expect(suggestFromFilename('جزوه ریاضی فصل 0').chapter).toBeNull();
   });
 
-  it('quirk: word numbers match inside longer words, dict order first', () => {
-    // «فصل دوازده» hits «فصل دو» first → 2, never 12; same for درس.
-    expect(suggestFromFilename('جزوه علوم فصل دوازده').chapter).toBe(2);
-    expect(suggestFromFilename('کاربرگ عربی درس دوازده').lesson).toBe(2);
+  it('word numbers match whole words, longest first, ordinals included', () => {
+    expect(suggestFromFilename('جزوه علوم فصل دوازده').chapter).toBe(12);
+    expect(suggestFromFilename('کاربرگ عربی درس دوازده').lesson).toBe(12);
     expect(suggestFromFilename('جزوه ریاضی فصل یکم').chapter).toBe(1);
+    expect(suggestFromFilename('جزوه ریاضی فصل سوم').chapter).toBe(3);
+    expect(suggestFromFilename('کاربرگ عربی درس دوم').lesson).toBe(2);
+    // a label glued to a letter never matches («فصلنامه»)
+    expect(suggestFromFilename('جزوه ریاضی فصلنامه 3').chapter).toBeNull();
   });
 
-  it('quirk: subject matches inside a longer word', () => {
-    expect(suggestFromFilename('برنامه هنرستان').subject).toBe('هنر');
+  it('subjects match whole words only', () => {
+    expect(suggestFromFilename('برنامه هنرستان').subject).toBeNull();
+    expect(suggestFromFilename('جزوه هنر فصل 2').subject).toBe('هنر');
+  });
+
+  it('learned hints fire only with a lead of at least two', () => {
+    const learned = { 'ردایی': { subject: 'ریاضی', hits: 2 } };
+    expect(suggestFromFilename('جزوه ردایی', undefined, learned).subject).toBe('ریاضی');
+    const weak = { 'ردایی': { subject: 'ریاضی', hits: 1 } };
+    expect(suggestFromFilename('جزوه ردایی', undefined, weak).subject).toBeNull();
   });
 
   it('WORD_NUMBERS covers one through twelve', () => {
     expect(WORD_NUMBERS['یک']).toBe(1);
     expect(WORD_NUMBERS['دوازده']).toBe(12);
+  });
+});
+
+describe('learned hint votes', () => {
+  it('noise tokens never vote', () => {
+    for (const noise of ['فصل', 'نهم', 'img', '2026', 'نمونه', 'دوازده']) {
+      expect(isHintStopword(noise)).toBe(true);
+    }
+    let votes: HintVotes = {};
+    votes = voteHint(votes, 'فصل', 'ریاضی');
+    votes = voteHint(votes, 'IMG_2026', 'ریاضی');
+    expect(loadHintsFromVotes(votes)).toEqual({});
+  });
+
+  it('keeps per-subject tallies and reports the leader margin', () => {
+    let votes: HintVotes = {};
+    votes = voteHint(votes, 'ردایی', 'ریاضی');
+    votes = voteHint(votes, 'ردایی', 'ریاضی');
+    expect(loadHintsFromVotes(votes)['ردایی']).toEqual({ subject: 'ریاضی', hits: 2 });
+    votes = voteHint(votes, 'ردایی', 'فارسی');
+    // 2 vs 1: ریاضی still leads, by one — below the suggest threshold
+    expect(loadHintsFromVotes(votes)['ردایی']).toEqual({ subject: 'ریاضی', hits: 1 });
+    votes = voteHint(votes, 'ردایی', 'فارسی');
+    // a tie suggests nothing
+    expect(loadHintsFromVotes(votes)['ردایی']).toBeUndefined();
+    votes = voteHint(votes, 'ردایی', 'فارسی');
+    votes = voteHint(votes, 'ردایی', 'فارسی');
+    expect(loadHintsFromVotes(votes)['ردایی']).toEqual({ subject: 'فارسی', hits: 2 });
   });
 });
