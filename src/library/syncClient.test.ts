@@ -6,6 +6,7 @@ import {
   fetchManifest,
   normalizePin,
   parseManifest,
+  parseScannedAddress,
   parseSyncAddress,
   postSyncMeta,
   syncErrorFa,
@@ -80,6 +81,23 @@ describe('parseSyncAddress', () => {
     expect(parseSyncAddress('192.168.1.1:abc')).toBeNull();
     expect(parseSyncAddress('192.168.1.300:8765')).toBeNull();
     expect(parseSyncAddress('ftp://192.168.1.1:21')).toBeNull();
+  });
+});
+
+describe('parseScannedAddress', () => {
+  it('accepts the desktop share QR payload (its LAN URL)', () => {
+    expect(parseScannedAddress('http://192.168.100.11:65014/')).toBe(
+      'http://192.168.100.11:65014',
+    );
+  });
+
+  it('rejects other QR contents and non-strings', () => {
+    expect(parseScannedAddress('hello')).toBeNull();
+    expect(parseScannedAddress('https://example.com/page')).not.toBeNull();
+    expect(parseScannedAddress('')).toBeNull();
+    expect(parseScannedAddress(null)).toBeNull();
+    expect(parseScannedAddress(undefined)).toBeNull();
+    expect(parseScannedAddress(42)).toBeNull();
   });
 });
 

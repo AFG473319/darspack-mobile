@@ -152,6 +152,17 @@ export function parseSyncAddress(input: string): string | null {
   return `${scheme}://${host.toLowerCase()}:${port}`;
 }
 
+/**
+ * Address from a scanned QR payload. The desktop share dialog's QR
+ * encodes its LAN URL (`http://host:port/`), which parseSyncAddress
+ * already accepts; any other QR content simply yields null and the
+ * scanner keeps looking. The PIN is never in the QR — it stays a
+ * manual entry.
+ */
+export function parseScannedAddress(data: unknown): string | null {
+  return typeof data === 'string' ? parseSyncAddress(data) : null;
+}
+
 /** PIN digits only, Persian/Arabic digits normalized to Latin. */
 export function normalizePin(input: string): string {
   if (typeof input !== 'string') return '';
