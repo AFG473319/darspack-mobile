@@ -248,33 +248,6 @@ export function LibraryScreen({
         </AnimatedPressable>
       </View>
 
-      {selectionMode ? (
-        <SelectionDock
-          count={selectedIds.size}
-          onClose={exitSelection}
-          actions={[
-            {
-              key: 'edit',
-              label: 'ویرایش گروهی',
-              Icon: Pencil,
-              disabled: selectedIds.size === 0,
-              onPress: () => onBulkEdit([...selectedIds]),
-            },
-            {
-              key: 'trash',
-              label: 'سطل زباله',
-              Icon: Trash2,
-              danger: true,
-              disabled: selectedIds.size === 0,
-              onPress: () => {
-                onBulkTrash([...selectedIds]);
-                exitSelection();
-              },
-            },
-          ]}
-        />
-      ) : null}
-
       {addPanelOpen ? (
         <View style={styles.addPanel}>
           <FadeRise delay={0} rise={10}>
@@ -457,6 +430,34 @@ export function LibraryScreen({
         }}
         onClose={() => setFilterOpen(false)}
       />
+
+      {/* Mounted last so the dock draws above the list's opaque rows. */}
+      {selectionMode ? (
+        <SelectionDock
+          count={selectedIds.size}
+          onClose={exitSelection}
+          actions={[
+            {
+              key: 'edit',
+              label: 'ویرایش گروهی',
+              Icon: Pencil,
+              disabled: selectedIds.size === 0,
+              onPress: () => onBulkEdit([...selectedIds]),
+            },
+            {
+              key: 'trash',
+              label: 'سطل زباله',
+              Icon: Trash2,
+              danger: true,
+              disabled: selectedIds.size === 0,
+              onPress: () => {
+                onBulkTrash([...selectedIds]);
+                exitSelection();
+              },
+            },
+          ]}
+        />
+      ) : null}
     </View>
   );
 }

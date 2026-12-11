@@ -407,10 +407,30 @@ export async function openRecordFile(file: LibraryFile): Promise<void> {
   throw lastError instanceof Error ? lastError : new Error('باز کردن فایل ناموفق بود.');
 }
 
+/** Subfolder created inside the picker-chosen folder for saved files. */
+export const DARS_PACK_DOWNLOADS_FOLDER = 'DarsPack';
+
 /** System folder picker (used once to choose the Downloads folder). */
 export async function pickDownloadsDirectory(): Promise<Directory | null> {
   const dir = await Directory.pickDirectoryAsync();
   return dir ?? null;
+}
+
+/** Whether a saved SAF tree URI already points at the DarsPack subfolder. */
+export function isDarsPackDownloadsUri(uri: string): boolean {
+  return uri.replace(/\/+$/, '').toLowerCase().endsWith(`/${DARS_PACK_DOWNLOADS_FOLDER.toLowerCase()}`);
+}
+
+/**
+ * Ensure saved files go into a `DarsPack` subfolder of the chosen folder
+ * (normally Downloads/DarsPack), not into the folder's root. Existing
+ * URIs from older builds are migrated the same way.
+ */
+export async function ensureDarsPackDownloadsDirectory(dirUri: string): Promise<Directory> {
+  const base = new Directory(isDarsPackDownloadsUri(dirUri) ? dirUri : dirUri.replace(/\/+$/, ''));
+  const target = isDarsPackDownloadsUri(dirUri) ? base : base.createDirectory(DARS_PACK_DOWNLOADS_FOLDER);
+  if (!target.exists) target.create({ idempotent: true });
+  return target;
 }
 
 /**

@@ -98,6 +98,7 @@ function createStyles(theme: ThemeTokens) {
   return StyleSheet.create({
     dock: {
       position: 'absolute',
+      zIndex: 10,
       left: theme.spacing.lg,
       right: theme.spacing.lg,
       bottom: theme.spacing.lg,

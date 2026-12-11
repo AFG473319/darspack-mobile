@@ -40,6 +40,8 @@ import {
   migrateLibrary,
   moveRecordFile,
   pickBackupFile,
+  ensureDarsPackDownloadsDirectory,
+  isDarsPackDownloadsUri,
   pickDownloadsDirectory,
   pickFiles,
   pickFolderFiles,
@@ -73,6 +75,7 @@ import {
 import {
   loadAppSettings,
   loadHintVotes,
+  saveOnboardingDone,
   saveDetectFromContent,
   saveDownloadsUri,
   saveHintVotes,
@@ -86,6 +89,7 @@ import { SyncScreen } from './ui/SyncScreen';
 import { FileDetail } from './ui/FileDetail';
 import { ImportReviewScreen } from './ui/ImportReviewScreen';
 import { LibraryScreen } from './ui/LibraryScreen';
+import { OnboardingScreen } from './ui/OnboardingScreen';
 import { TrashScreen } from './ui/TrashScreen';
 import { FadeRise } from './ui/motion';
 import { ThemeProvider, useTheme } from './ui/ThemeContext';
@@ -144,6 +148,7 @@ function AppShell(): JSX.Element {
   const styles = useMemo(() => createStyles(theme), [theme]);
 
   const [loaded, setLoaded] = useState(false);
+  const [showOnboarding, setShowOnboarding] = useState(false);
   const [catalog, setCatalog] = useState<Catalog>({ files: [], nextId: 1 });
   const catalogRef = useRef<Catalog>(catalog);
   const [screen, setScreen] = useState<Screen>({ name: 'home' });
@@ -211,6 +216,7 @@ function AppShell(): JSX.Element {
         setDownloadsUriState(settings.downloadsUri);
         setDetectEnabled(settings.detectFromContent);
         setSyncAddress(settings.syncAddress);
+        setShowOnboarding(!settings.onboardingDone);
         setHintVotes(votes);
         const files = saved.files.map((file) => ({
           ...file,
@@ -668,7 +674,7 @@ function AppShell(): JSX.Element {
     new Promise((resolve) => {
       Alert.alert(
         'ذخیره در دانلودها',
-        'پوشهٔ «دانلودها» (Downloads) گوشی را انتخاب کنید؛ فقط همین یک بار لازم است و فایل‌ها از این به بعد مستقیم آنجا ذخیره می‌شوند.',
+        'پوشهٔ «دانلودها» (Downloads) گوشی را انتخاب کنید؛ درس\u200cپک داخل آن یک پوشهٔ «DarsPack» می\u200cسازد و فایل\u200cها آنجا ذخیره می\u200cشوند. فقط همین یک بار لازم است.',
         [
           { text: 'لغو', style: 'cancel', onPress: () => resolve(false) },
           { text: 'انتخاب پوشه', onPress: () => resolve(true) },
@@ -685,13 +691,24 @@ function AppShell(): JSX.Element {
       if (!(await confirmPickDownloadsFolder())) return;
       const dir = await pickDownloadsDirectory();
       if (!dir) return;
-      uri = dir.uri;
+      const target = await ensureDarsPackDownloadsDirectory(dir.uri);
+      uri = target.uri;
+      setDownloadsUriState(uri);
+      await saveDownloadsUri(uri);
+      Alert.alert(
+        'پوشهٔ ذخیره',
+        'فایل\u200cها از این به بعد در پوشهٔ DarsPack داخل دانلودها ذخیره می\u200cشوند. می\u200cتوانی آن را از برنامهٔ فایل\u200cها پیدا کنی.',
+      );
+    } else if (!isDarsPackDownloadsUri(uri)) {
+      // Migrate a folder URI saved by an older build into its DarsPack subfolder.
+      const target = await ensureDarsPackDownloadsDirectory(uri);
+      uri = target.uri;
       setDownloadsUriState(uri);
       await saveDownloadsUri(uri);
     }
     try {
       const dest = await saveRecordToDirectory(file, uri);
-      Alert.alert('ذخیره در دانلودها', `فایل «${dest.name}» در پوشهٔ دانلودها ذخیره شد.`);
+      Alert.alert('ذخیره در دانلودها', `فایل «${dest.name}» در پوشهٔ دانلودها/DarsPack ذخیره شد.`);
     } catch (e) {
       // The picked folder may have lost access; forget it so the next
       // tap asks for the folder again instead of failing forever.
@@ -1123,14 +1140,23 @@ function AppShell(): JSX.Element {
     });
   };
 
+  const finishOnboarding = (): void => {
+    setShowOnboarding(false);
+    saveOnboardingDone(true);
+  };
+
   useEffect(() => {
     const subscription = BackHandler.addEventListener('hardwareBackPress', () => {
+      if (showOnboarding) {
+        finishOnboarding();
+        return true;
+      }
       if (screen.name === 'home') return false; // the one place back may exit
       goBack();
       return true;
     });
     return () => subscription.remove();
-  }, [screen]);
+  }, [screen, showOnboarding]);
 
   // ----- render -----
   const detailFile = screen.name === 'detail' ? findFile(screen.id) : undefined;
@@ -1158,6 +1184,8 @@ function AppShell(): JSX.Element {
             <ActivityIndicator color={theme.accent} />
             <Text style={styles.loadingText}>در حال بارگذاری…</Text>
           </View>
+        ) : showOnboarding ? (
+          <OnboardingScreen onFinish={finishOnboarding} />
         ) : screen.name === 'trash' ? (
           <TrashScreen
             files={trashedFiles}
@@ -1179,6 +1207,7 @@ function AppShell(): JSX.Element {
             detectFromContent={detectEnabled}
             onDetectFromContentChange={handleDetectChange}
             libraryUri={libraryUri}
+            downloadsUri={downloadsUri}
             libraryBusy={libraryBusy}
             onCancelBusy={busyCancellable ? handleCancelOperation : undefined}
             onChangeLibraryDirectory={handleChangeLibraryDirectory}

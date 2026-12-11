@@ -159,47 +159,19 @@ export function TrashScreen({ files, onBack, onRestore, onRestoreMany, onErase, 
         </View>
       ) : null}
 
-      {selectionMode ? (
-        <>
-          <SelectionDock
-            count={selectedIds.size}
-            onClose={exitSelection}
-            actions={[
-              {
-                key: 'restore',
-                label: 'بازیابی',
-                Icon: RotateCcw,
-                disabled: selectedIds.size === 0,
-                onPress: () => {
-                  onRestoreMany([...selectedIds]);
-                  exitSelection();
-                },
-              },
-              {
-                key: 'erase',
-                label: 'حذف همیشگی',
-                Icon: Trash2,
-                danger: true,
-                disabled: selectedIds.size === 0,
-                onPress: () => setConfirmBulk(true),
-              },
-            ]}
+      {selectionMode && confirmBulk && selectedIds.size > 0 ? (
+        <View style={styles.confirmWrap}>
+          <ConfirmBox
+            message={`${fa(selectedIds.size)} فایل انتخاب\u200cشده برای همیشه حذف می\u200cشوند و برنمی\u200cگردند.`}
+            confirmLabel="حذف همیشگی"
+            styles={styles}
+            onConfirm={() => {
+              onEraseMany([...selectedIds]);
+              exitSelection();
+            }}
+            onCancel={() => setConfirmBulk(false)}
           />
-          {confirmBulk && selectedIds.size > 0 ? (
-            <View style={styles.confirmWrap}>
-              <ConfirmBox
-                message={`${fa(selectedIds.size)} فایل انتخاب‌شده برای همیشه حذف می‌شوند و برنمی‌گردند.`}
-                confirmLabel="حذف همیشگی"
-                styles={styles}
-                onConfirm={() => {
-                  onEraseMany([...selectedIds]);
-                  exitSelection();
-                }}
-                onCancel={() => setConfirmBulk(false)}
-              />
-            </View>
-          ) : null}
-        </>
+        </View>
       ) : null}
 
       <FlatList<LibraryFile>
@@ -294,6 +266,34 @@ export function TrashScreen({ files, onBack, onRestore, onRestoreMany, onErase, 
           );
         }}
       />
+
+      {/* After the list so the dock is never covered by opaque rows. */}
+      {selectionMode ? (
+        <SelectionDock
+          count={selectedIds.size}
+          onClose={exitSelection}
+          actions={[
+            {
+              key: 'restore',
+              label: 'بازیابی',
+              Icon: RotateCcw,
+              disabled: selectedIds.size === 0,
+              onPress: () => {
+                onRestoreMany([...selectedIds]);
+                exitSelection();
+              },
+            },
+            {
+              key: 'erase',
+              label: 'حذف همیشگی',
+              Icon: Trash2,
+              danger: true,
+              disabled: selectedIds.size === 0,
+              onPress: () => setConfirmBulk(true),
+            },
+          ]}
+        />
+      ) : null}
     </View>
   );
 }

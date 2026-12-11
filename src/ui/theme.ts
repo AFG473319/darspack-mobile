@@ -312,7 +312,7 @@ export const THEME_FAMILIES: Record<
   ThemeFamily,
   { label: string; dark: PaletteName; light: PaletteName; swatch: string }
 > = {
-  classic: { label: 'کلاسیک', dark: 'dark', light: 'light', swatch: '#e0a83c' },
+  classic: { label: 'کلاسیک', dark: 'dark', light: 'light', swatch: '#2d3f6e' },
   green: { label: 'سبز', dark: 'green', light: 'green_light', swatch: '#5cb87f' },
   pink: { label: 'صورتی', dark: 'pink', light: 'pink_light', swatch: '#e58cab' },
   yellow: { label: 'زرد', dark: 'yellow', light: 'yellow_light', swatch: '#eec25a' },

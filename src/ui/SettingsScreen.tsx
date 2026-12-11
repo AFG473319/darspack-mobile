@@ -36,6 +36,8 @@ export interface SettingsScreenProps {
   detectFromContent: boolean;
   onDetectFromContentChange: (enabled: boolean) => void;
   libraryUri: string | null;
+  /** SAF URI of the chosen Downloads/DarsPack folder, when set once. */
+  downloadsUri: string | null;
   libraryBusy: string | null;
   onCancelBusy?: () => void;
   onChangeLibraryDirectory: () => void;
@@ -126,6 +128,7 @@ export function SettingsScreen(props: SettingsScreenProps): JSX.Element {
     detectFromContent,
     onDetectFromContentChange,
     libraryUri,
+    downloadsUri,
     libraryBusy,
     onChangeLibraryDirectory,
     onResetLibraryDirectory,
@@ -142,6 +145,18 @@ export function SettingsScreen(props: SettingsScreenProps): JSX.Element {
       <BackBar title="تنظیمات" onBack={onBack} />
 
       <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
+        {downloadsUri ? (
+          <FadeRise>
+            <View style={styles.card}>
+              <Text style={styles.rowTitle}>پوشهٔ ذخیرهٔ فایل\u200cها</Text>
+              <Text style={styles.rowHint}>
+                وقتی «ذخیره در دانلودها» می\u200cزنی، فایل در پوشهٔ DarsPack داخل دانلودها قرار می\u200cگیرد؛
+               همچنین آن را می\u200cتونی از تنظیمات گوشی\u200cات هم پیدا کنی.
+              </Text>
+            </View>
+          </FadeRise>
+        ) : null}
+
         <FadeRise>
         <Text style={styles.sectionTitle}>تم رنگی</Text>
         <View style={styles.card}>
