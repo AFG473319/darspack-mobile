@@ -24,7 +24,7 @@ import { countBySubject, searchFiles, unclassifiedCount } from '../core/search';
 import { persianDigits } from '../core/normalize';
 import type { FileKind, LibraryFile } from '../core/types';
 import type { FileIssue } from '../core/dedupe';
-import { ListChecks, Pencil, Plus, Settings as SettingsIcon, SlidersHorizontal, Trash2, X } from 'lucide-react-native';
+import { ChevronLeft, FileUp, FolderOpen, Pencil, Plus, Settings as SettingsIcon, SlidersHorizontal, Trash2, X } from 'lucide-react-native';
 import { FileRow } from './FileRow';
 import { FilterSheet } from './FilterSheet';
 import type { SubjectFilter } from './FilterSheet';
@@ -62,6 +62,35 @@ function filterSummary(
   return parts.length > 0 ? parts.join(' · ') : 'همهٔ فایل‌ها';
 }
 
+/** Mount-entrance wrapper (fade/rise) for bars and panels. */
+function AnimatedMount({ children, style }: { children: React.ReactNode; style?: object }): JSX.Element {
+  const anim = useRef(new Animated.Value(0)).current;
+  useEffect(() => {
+    anim.setValue(0);
+    Animated.timing(anim, { toValue: 1, duration: 200, useNativeDriver: true }).start();
+  }, [anim]);
+  return (
+    <Animated.View
+      style={[
+        style,
+        {
+          opacity: anim,
+          transform: [
+            {
+              translateY: anim.interpolate({
+                inputRange: [0, 1],
+                outputRange: [8, 0],
+              }),
+            },
+          ],
+        },
+      ]}
+    >
+      {children}
+    </Animated.View>
+  );
+}
+
 /** Add-method card with a staggered entrance animation when the panel opens. */
 function AddOptionCard({
   delay,
@@ -69,12 +98,16 @@ function AddOptionCard({
   hint,
   onPress,
   styles,
+  Icon,
+  iconColor,
 }: {
   delay: number;
   title: string;
   hint: string;
   onPress: () => void;
   styles: ReturnType<typeof createStyles>;
+  Icon: typeof FileUp;
+  iconColor: string;
 }): JSX.Element {
   const anim = useRef(new Animated.Value(0)).current;
   useEffect(() => {
@@ -113,8 +146,14 @@ function AddOptionCard({
         onPress={onPress}
         style={({ pressed }) => [styles.addOption, pressed ? styles.addOptionPressed : null]}
       >
-        <Text style={styles.addOptionTitle}>{title}</Text>
-        <Text style={styles.addOptionHint}>{hint}</Text>
+        <View style={styles.addOptionIconTile}>
+          <Icon size={24} color={iconColor} strokeWidth={2} />
+        </View>
+        <View style={styles.addOptionText}>
+          <Text style={styles.addOptionTitle}>{title}</Text>
+          <Text style={styles.addOptionHint}>{hint}</Text>
+        </View>
+        <ChevronLeft size={20} color={iconColor} strokeWidth={2.2} />
       </Pressable>
     </Animated.View>
   );
@@ -224,18 +263,25 @@ export function LibraryScreen({
       {/* Header */}
       <View style={styles.header}>
         <View style={styles.headerText}>
-          <Text style={styles.title}>درس‌پک</Text>
-          <Text style={styles.subtitle}>{fa(files.length)} فایل در کتابخانه</Text>
+          <Text style={styles.title} numberOfLines={1}>
+            درس‌پک
+          </Text>
+          <Text style={styles.subtitle} numberOfLines={1}>
+            {fa(files.length)} فایل در کتابخانه
+          </Text>
         </View>
         <Pressable
           accessibilityRole="button"
+          accessibilityLabel="سطل زباله"
           onPress={onOpenTrash}
-          style={({ pressed }) => [styles.ghostButton, pressed ? styles.ghostPressed : null]}
+          style={({ pressed }) => [styles.iconButton, pressed ? styles.ghostPressed : null]}
         >
-          <Trash2 size={16} color={theme.text} strokeWidth={2} />
-          <Text style={styles.ghostText}>
-            سطل زباله{trashCount > 0 ? ` (${fa(trashCount)})` : ''}
-          </Text>
+          <Trash2 size={19} color={theme.text} strokeWidth={2} />
+          {trashCount > 0 ? (
+            <View style={styles.trashBadge}>
+              <Text style={styles.trashBadgeText}>{fa(trashCount)}</Text>
+            </View>
+          ) : null}
         </Pressable>
         <Pressable
           accessibilityRole="button"
@@ -244,21 +290,6 @@ export function LibraryScreen({
           style={({ pressed }) => [styles.iconButton, pressed ? styles.ghostPressed : null]}
         >
           <SettingsIcon size={19} color={theme.text} strokeWidth={2} />
-        </Pressable>
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel="انتخاب چند فایل"
-          onPress={() => {
-            if (selectionMode) exitSelection();
-            else setSelectionMode(true);
-          }}
-          style={({ pressed }) => [
-            styles.iconButton,
-            selectionMode ? styles.iconButtonActive : null,
-            pressed ? styles.ghostPressed : null,
-          ]}
-        >
-          <ListChecks size={19} color={selectionMode ? theme.onAccent : theme.text} strokeWidth={2} />
         </Pressable>
         <Pressable
           accessibilityRole="button"
@@ -271,6 +302,7 @@ export function LibraryScreen({
       </View>
 
       {selectionMode ? (
+        <AnimatedMount style={styles.selectionBarWrap}>
         <View style={styles.selectionBar}>
           <Text style={styles.selectionCount}>
             {fa(selectedIds.size)} انتخاب شده
@@ -309,6 +341,7 @@ export function LibraryScreen({
             <Text style={styles.selectionActionText}>لغو انتخاب</Text>
           </Pressable>
         </View>
+        </AnimatedMount>
       ) : null}
 
       {addPanelOpen ? (
@@ -316,6 +349,8 @@ export function LibraryScreen({
           <AddOptionCard
             delay={0}
             styles={styles}
+            Icon={FileUp}
+            iconColor={theme.accent}
             title="انتخاب فایل‌ها"
             hint="یک یا چند فایل از گوشی انتخاب کنید"
             onPress={() => {
@@ -326,6 +361,8 @@ export function LibraryScreen({
           <AddOptionCard
             delay={70}
             styles={styles}
+            Icon={FolderOpen}
+            iconColor={theme.accent}
             title="انتخاب پوشه"
             hint="همهٔ فایل‌های داخل یک پوشه افزوده می‌شوند"
             onPress={() => {
@@ -545,15 +582,20 @@ function createStyles(theme: ThemeTokens) {
     backgroundColor: theme.accent,
     borderColor: theme.accent,
   },
+  selectionBarWrap: {
+    marginHorizontal: theme.spacing.lg,
+    marginTop: theme.spacing.md,
+  },
   selectionBar: {
     flexDirection: 'row-reverse',
     alignItems: 'center',
     flexWrap: 'wrap',
     gap: theme.spacing.sm,
     backgroundColor: theme.surface2,
-    borderBottomColor: theme.border,
-    borderBottomWidth: 1,
-    paddingHorizontal: theme.spacing.lg,
+    borderColor: theme.border,
+    borderWidth: 1,
+    borderRadius: theme.radius.md,
+    paddingHorizontal: theme.spacing.md,
     paddingVertical: theme.spacing.sm,
   },
   selectionCount: {
@@ -660,21 +702,52 @@ function createStyles(theme: ThemeTokens) {
     textAlign: 'right',
   },
   addPanel: {
-    flexDirection: 'row-reverse',
-    gap: theme.spacing.md,
+    gap: theme.spacing.sm,
     paddingHorizontal: theme.spacing.lg,
     paddingTop: theme.spacing.md,
   },
   addOption: {
-    flex: 1,
+    flexDirection: 'row-reverse',
+    alignItems: 'center',
+    gap: theme.spacing.md,
     backgroundColor: theme.surface,
     borderColor: theme.border,
     borderWidth: 1,
-    borderRadius: theme.radius.md,
-    minHeight: 64,
-    justifyContent: 'center',
+    borderRadius: theme.radius.lg,
+    minHeight: 78,
     paddingHorizontal: theme.spacing.md,
-    paddingVertical: theme.spacing.sm,
+    paddingVertical: theme.spacing.md,
+  },
+  addOptionIconTile: {
+    width: 48,
+    height: 48,
+    borderRadius: theme.radius.md,
+    backgroundColor: theme.accentDim,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  addOptionText: {
+    flex: 1,
+    minWidth: 0,
+  },
+  trashBadge: {
+    position: 'absolute',
+    top: -6,
+    end: -6,
+    minWidth: 19,
+    height: 19,
+    borderRadius: 999,
+    backgroundColor: theme.danger,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 4,
+  },
+  trashBadgeText: {
+    color: '#ffffff',
+    fontFamily: theme.font.bold,
+    fontSize: 10,
+    lineHeight: 14,
+    textAlign: 'center',
   },
   addOptionPressed: {
     backgroundColor: theme.surface2,

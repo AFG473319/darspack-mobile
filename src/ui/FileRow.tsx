@@ -135,6 +135,7 @@ function createStyles(theme: ThemeTokens) {
   },
   rowPressed: {
     backgroundColor: theme.surface2,
+    transform: [{ scale: 0.985 }],
   },
   rowUnavailable: {
     opacity: 0.75,

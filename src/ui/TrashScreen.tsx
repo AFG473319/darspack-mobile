@@ -116,6 +116,37 @@ function AnimatedConfirm({
   );
 }
 
+/** Staggered fade/rise entrance for a trash row. */
+function EntranceRow({ index, children }: { index: number; children: React.ReactNode }): JSX.Element {
+  const anim = useRef(new Animated.Value(0)).current;
+  useEffect(() => {
+    anim.setValue(0);
+    Animated.timing(anim, {
+      toValue: 1,
+      duration: 260,
+      delay: Math.min(index, 10) * 40,
+      useNativeDriver: true,
+    }).start();
+  }, [anim, index]);
+  return (
+    <Animated.View
+      style={{
+        opacity: anim,
+        transform: [
+          {
+            translateY: anim.interpolate({
+              inputRange: [0, 1],
+              outputRange: [12, 0],
+            }),
+          },
+        ],
+      }}
+    >
+      {children}
+    </Animated.View>
+  );
+}
+
 export function TrashScreen({ files, onBack, onRestore, onRestoreMany, onErase, onEraseMany, onEraseAll }: TrashScreenProps): JSX.Element {
   const { theme } = useTheme();
   const styles = useMemo(() => createStyles(theme), [theme]);
@@ -249,10 +280,11 @@ export function TrashScreen({ files, onBack, onRestore, onRestoreMany, onErase, 
             <Text style={styles.emptyText}>فایل‌های حذف‌شده اینجا می‌مانند تا خودت برگردانی یا پاک کنی.</Text>
           </View>
         }
-        renderItem={({ item }) => {
+        renderItem={({ item, index }) => {
           const deleted = deletedLabel(item.deletedAt);
           const selected = selectionMode && selectedIds.has(item.id);
           return (
+            <EntranceRow index={index}>
             <Pressable
               accessibilityRole="button"
               accessibilityState={{ selected }}
@@ -325,6 +357,7 @@ export function TrashScreen({ files, onBack, onRestore, onRestoreMany, onErase, 
                 </>
               ) : null}
             </Pressable>
+            </EntranceRow>
           );
         }}
       />

@@ -98,7 +98,7 @@ export function ThemeProvider({ children }: { children: ReactNode }): JSX.Elemen
       scheme,
       followSystem,
       paletteName,
-      theme: PALETTES[paletteName],
+      theme: PALETTES[paletteName] ?? PALETTES.dark,
       setFamily: (next: ThemeFamily) => {
         setFamilyState(next);
         AsyncStorage.setItem(FAMILY_KEY, next).catch(() => undefined);

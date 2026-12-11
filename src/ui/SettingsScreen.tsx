@@ -43,11 +43,11 @@ export interface SettingsScreenProps {
   onBack: () => void;
 }
 
-const AnimatedPressable = Animated.createAnimatedComponent(Pressable);
-
 /**
  * Segment button with animated selection: background/border cross-fade
- * between inactive and accent, plus a press-down scale dip.
+ * between inactive and accent, plus a press-down scale dip. The
+ * animation lives on a plain Animated.View wrapper around a regular
+ * Pressable (no animated-Pressable component) for native stability.
  */
 function AnimatedSegment({
   active,
@@ -82,20 +82,24 @@ function AnimatedSegment({
   });
 
   return (
-    <AnimatedPressable
-      accessibilityRole="button"
-      accessibilityState={{ selected: active }}
-      onPress={onPress}
-      onPressIn={() =>
-        Animated.timing(pressScale, { toValue: 0.96, duration: 90, useNativeDriver: true }).start()
-      }
-      onPressOut={() =>
-        Animated.timing(pressScale, { toValue: 1, duration: 120, useNativeDriver: true }).start()
-      }
+    <Animated.View
       style={[styles.segment, { backgroundColor, borderColor, transform: [{ scale: pressScale }] }]}
     >
-      {children}
-    </AnimatedPressable>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityState={{ selected: active }}
+        onPress={onPress}
+        onPressIn={() =>
+          Animated.timing(pressScale, { toValue: 0.96, duration: 90, useNativeDriver: true }).start()
+        }
+        onPressOut={() =>
+          Animated.timing(pressScale, { toValue: 1, duration: 120, useNativeDriver: true }).start()
+        }
+        style={styles.segmentPress}
+      >
+        {children}
+      </Pressable>
+    </Animated.View>
   );
 }
 
@@ -346,13 +350,17 @@ function createStyles(theme: ThemeTokens) {
     segment: {
       flex: 1,
       minHeight: 56,
-      alignItems: 'center',
-      justifyContent: 'center',
-      gap: theme.spacing.xs + 2,
       backgroundColor: theme.surface2,
       borderColor: theme.border,
       borderWidth: 1,
       borderRadius: theme.radius.md,
+      overflow: 'hidden',
+    },
+    segmentPress: {
+      flex: 1,
+      alignItems: 'center',
+      justifyContent: 'center',
+      gap: theme.spacing.xs + 2,
       paddingVertical: theme.spacing.sm,
     },
     segmentActive: {

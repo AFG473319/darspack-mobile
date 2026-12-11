@@ -500,6 +500,23 @@ function AppShell(): JSX.Element {
     setScreen({ name: 'home' });
   };
 
+  const handleBulkApplyPerFile = (
+    items: Array<{ id: number; values: ClassifyValues }>,
+  ): void => {
+    const byId = new Map(items.map((item) => [item.id, item.values]));
+    const saved: LibraryFile[] = [];
+    const files = catalogRef.current.files.map((file) => {
+      const draft = byId.get(file.id);
+      if (!draft) return file;
+      const applied = applyDraft(file, draft);
+      saved.push(applied);
+      return applied;
+    });
+    persist({ ...catalogRef.current, files });
+    learnFromSaves(saved);
+    setScreen({ name: 'home' });
+  };
+
   const handleRestoreMany = (ids: number[]): void => {
     const idSet = new Set(ids);
     for (const file of catalogRef.current.files) {
@@ -775,9 +792,12 @@ function AppShell(): JSX.Element {
           />
         ) : screen.name === 'bulkEdit' ? (
           <BulkEditScreen
-            count={screen.ids.length}
+            files={screen.ids
+              .map((id) => findFile(id))
+              .filter((file): file is LibraryFile => Boolean(file))}
             subjects={subjects}
-            onSave={(values) => handleBulkApply(screen.ids, values)}
+            onSaveSame={(values) => handleBulkApply(screen.ids, values)}
+            onSavePerFile={handleBulkApplyPerFile}
             onBack={goBack}
           />
         ) : screen.name === 'import' ? (
