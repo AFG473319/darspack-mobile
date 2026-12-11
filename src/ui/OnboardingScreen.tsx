@@ -98,6 +98,7 @@ const PAGES: readonly Page[] = [
 
 function StepDots({ total, active }: { total: number; active: number }): JSX.Element {
   const { theme } = useTheme();
+  const styles = useMemo(() => createStyles(theme), [theme]);
   return (
     <View style={styles.dots}>
       {Array.from({ length: total }, (_, i) => (
