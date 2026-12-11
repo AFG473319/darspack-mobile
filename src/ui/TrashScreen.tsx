@@ -61,6 +61,7 @@ function AnimatedConfirm({
   onCancel: () => void;
   styles: ReturnType<typeof createStyles>;
 }): JSX.Element {
+  const { theme } = useTheme();
   const anim = useRef(new Animated.Value(0)).current;
   useEffect(() => {
     anim.setValue(0);
@@ -99,7 +100,7 @@ function AnimatedConfirm({
             onPress={onConfirm}
             style={({ pressed }) => [styles.confirmButton, pressed ? styles.confirmButtonPressed : null]}
           >
-            <Trash2 size={16} color={styles.confirmButtonTextColor} strokeWidth={2} />
+            <Trash2 size={16} color={theme.onAccent} strokeWidth={2} />
             <Text style={styles.confirmButtonText}>{confirmLabel}</Text>
           </Pressable>
           <Pressable
@@ -487,7 +488,6 @@ function createStyles(theme: ThemeTokens) {
       fontSize: 14,
       lineHeight: 24,
     },
-    confirmButtonTextColor: theme.onAccent,
     cancelButton: {
       borderColor: theme.border,
       borderWidth: 1,
