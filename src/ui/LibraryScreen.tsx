@@ -1,310 +1,115 @@
 /**
- * Main library screen.
+ * Main library screen (standalone, on-device files only).
  *
- * Two data sources, chosen by whether a LAN config is saved:
- * - Remote (config present): createLanClient search + subjects, refetched
- *   on filter/config changes; the search input is debounced (~300ms).
- * - Sample (no config): in-memory search over SAMPLE_FILES.
- *
- * Subject/kind filters, the header status line, the error banner and the
- * empty/loading states all live here; App owns only screen navigation.
+ * One compact header, one search field, and one filter bar that opens
+ * the filter sheet — no permanent chip rows. The add-file panel offers
+ * the file picker and the folder picker; shared files arrive on their
+ * own and land in the import review.
  */
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import type { JSX } from 'react';
 import {
   ActivityIndicator,
+  BackHandler,
   FlatList,
   Pressable,
   RefreshControl,
-  ScrollView,
   StyleSheet,
   Text,
   TextInput,
   View,
 } from 'react-native';
-import { ALLOWED_KINDS } from '../core/types';
-import type { FileKind, LibraryFile, SubjectSummary } from '../core/types';
-import {
-  countBySubject,
-  searchFiles,
-  unclassifiedCount,
-} from '../core/search';
+import { countBySubject, searchFiles, unclassifiedCount } from '../core/search';
 import { persianDigits } from '../core/normalize';
-import { SAMPLE_FILES } from '../data/sample';
-import { createLanClient, LanError } from '../api/client';
-import type { LanConfig } from './ConnectScreen';
+import type { FileKind, LibraryFile } from '../core/types';
+import type { FileIssue } from '../core/dedupe';
 import { FileRow } from './FileRow';
+import { FilterSheet } from './FilterSheet';
+import type { SubjectFilter } from './FilterSheet';
 import { theme } from './theme';
 
 export interface LibraryScreenProps {
-  /** Saved LAN config, or null in sample mode. */
-  lanConfig: LanConfig | null;
-  /** Bumped by App on every save/disconnect so fetching always reruns. */
-  refreshKey: number;
-  onOpenConnect: () => void;
-  onSelectFile: (file: LibraryFile, fileUrl: string | null) => void;
-}
-
-type SubjectSelection =
-  | { mode: 'all' }
-  | { mode: 'unclassified' }
-  | { mode: 'subject'; subjectId: number | null; subjectName: string };
-
-interface ErrorInfo {
-  message: string;
-  code: string | null;
-}
-
-interface NormalizedSubject {
-  id: number | null;
-  name: string;
-  count: number;
+  files: LibraryFile[];
+  issues: Map<number, FileIssue>;
+  trashCount: number;
+  busy: string | null;
+  onAddFiles: () => void;
+  onAddFolder: () => void;
+  onOpenTrash: () => void;
+  onSelectFile: (file: LibraryFile) => void;
+  onRevalidate: () => void;
 }
 
 function fa(n: number): string {
   return persianDigits(String(n));
 }
 
-function toErrorInfo(e: unknown): ErrorInfo {
-  if (e instanceof LanError) {
-    return { message: e.message, code: e.code };
-  }
-  if (typeof e === 'object' && e !== null) {
-    const record = e as Record<string, unknown>;
-    if (typeof record['message'] === 'string') {
-      return {
-        message: record['message'],
-        code: typeof record['code'] === 'string' ? record['code'] : null,
-      };
-    }
-  }
-  return {
-    message: 'دریافت فایل‌ها با خطا روبه‌رو شد؛ اتصال وای‌فای را بررسی کنید.',
-    code: null,
-  };
+function filterSummary(
+  kindFilter: FileKind | null,
+  subjectFilter: SubjectFilter,
+): string {
+  const parts: string[] = [];
+  if (subjectFilter === 'unclassified') parts.push('بدون درس');
+  else if (subjectFilter) parts.push(subjectFilter);
+  if (kindFilter) parts.push(kindFilter);
+  return parts.length > 0 ? parts.join(' · ') : 'همهٔ فایل‌ها';
 }
 
 export function LibraryScreen({
-  lanConfig,
-  refreshKey,
-  onOpenConnect,
+  files,
+  issues,
+  trashCount,
+  busy,
+  onAddFiles,
+  onAddFolder,
+  onOpenTrash,
   onSelectFile,
+  onRevalidate,
 }: LibraryScreenProps): JSX.Element {
   const [query, setQuery] = useState('');
-  const [debouncedQuery, setDebouncedQuery] = useState('');
   const [kindFilter, setKindFilter] = useState<FileKind | null>(null);
-  const [subjectSelection, setSubjectSelection] = useState<SubjectSelection>({
-    mode: 'all',
-  });
+  const [subjectFilter, setSubjectFilter] = useState<SubjectFilter>(null);
+  const [filterOpen, setFilterOpen] = useState(false);
+  const [addPanelOpen, setAddPanelOpen] = useState(false);
 
-  const isRemote = Boolean(lanConfig?.baseUrl && lanConfig?.pin);
-  const baseUrl = lanConfig?.baseUrl ?? '';
-  const pin = lanConfig?.pin ?? '';
-
-  // Reset the subject filter whenever the connection source changes.
+  // Back with the filter sheet open only closes the sheet — it must
+  // never fall through to the app-level handler and exit the app.
   useEffect(() => {
-    setSubjectSelection({ mode: 'all' });
-  }, [isRemote, refreshKey]);
+    if (!filterOpen) return;
+    const subscription = BackHandler.addEventListener('hardwareBackPress', () => {
+      setFilterOpen(false);
+      return true;
+    });
+    return () => subscription.remove();
+  }, [filterOpen]);
 
-  // Debounce the search input (~300ms, like the phone-web client).
-  useEffect(() => {
-    const timer = setTimeout(() => setDebouncedQuery(query), 300);
-    return () => clearTimeout(timer);
-  }, [query]);
-
-  // ----- remote state -----
-  const [remoteFiles, setRemoteFiles] = useState<LibraryFile[]>([]);
-  const [remoteTotal, setRemoteTotal] = useState<number | null>(null);
-  const [remoteTruncated, setRemoteTruncated] = useState(false);
-  const [remoteSubjects, setRemoteSubjects] = useState<SubjectSummary[]>([]);
-  const [remoteUnclassified, setRemoteUnclassified] = useState(0);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<ErrorInfo | null>(null);
-  const [manualRefreshTick, setManualRefreshTick] = useState(0);
-  const searchSeqRef = useRef(0);
-
-  // Subjects for the chips (remote refreshes with the config; sample is static).
-  useEffect(() => {
-    if (!isRemote) {
-      setRemoteSubjects([]);
-      setRemoteUnclassified(0);
-      return;
+  const kindCounts = useMemo(() => {
+    const counts = new Map<FileKind, number>();
+    for (const file of files) {
+      if (file.kind) counts.set(file.kind, (counts.get(file.kind) ?? 0) + 1);
     }
-    let cancelled = false;
-    const client = createLanClient({ baseUrl, pin });
-    client
-      .subjects()
-      .then((data) => {
-        if (cancelled) return;
-        setRemoteSubjects(data.subjects);
-        setRemoteUnclassified(data.unclassified);
-      })
-      .catch((e: unknown) => {
-        if (cancelled) return;
-        setError(toErrorInfo(e));
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [isRemote, baseUrl, pin, refreshKey]);
+    return counts;
+  }, [files]);
 
-  // Remote search on filter/config change. A sequence number keeps a slow
-  // earlier reply from overwriting a newer one (desktop M29 lesson).
-  useEffect(() => {
-    if (!isRemote) return;
-    const mySeq = ++searchSeqRef.current;
-    setLoading(true);
+  const subjectCounts = useMemo(() => countBySubject(files), [files]);
+  const unclassified = useMemo(() => unclassifiedCount(files), [files]);
 
-    const params: {
-      query?: string;
-      subjectId?: number;
-      kind?: FileKind;
-      unclassified?: boolean;
-    } = {};
-    const trimmedQuery = debouncedQuery.trim();
-    if (trimmedQuery) params.query = trimmedQuery;
-    if (kindFilter) params.kind = kindFilter;
-    if (subjectSelection.mode === 'unclassified') {
-      params.unclassified = true;
-    } else if (
-      subjectSelection.mode === 'subject' &&
-      subjectSelection.subjectId != null
-    ) {
-      params.subjectId = subjectSelection.subjectId;
-    }
-
-    const client = createLanClient({ baseUrl, pin });
-    client
-      .search(params)
-      .then((data) => {
-        if (mySeq !== searchSeqRef.current) return;
-        setRemoteFiles(data.files);
-        setRemoteTotal(data.total);
-        setRemoteTruncated(data.truncated);
-        setError(null);
-      })
-      .catch((e: unknown) => {
-        if (mySeq !== searchSeqRef.current) return;
-        setError(toErrorInfo(e));
-      })
-      .finally(() => {
-        if (mySeq === searchSeqRef.current) setLoading(false);
-      });
-  }, [
-    isRemote,
-    baseUrl,
-    pin,
-    refreshKey,
-    manualRefreshTick,
-    debouncedQuery,
-    kindFilter,
-    subjectSelection,
-  ]);
-
-  // ----- sample (local) data -----
-  const sampleFiles = useMemo<LibraryFile[]>(() => {
-    const filters: {
-      subjectName?: string;
-      kind?: FileKind;
-      unclassifiedOnly?: boolean;
-    } = {};
+  const visibleFiles = useMemo(() => {
+    const filters: { kind?: FileKind; subjectName?: string; unclassifiedOnly?: boolean } = {};
     if (kindFilter) filters.kind = kindFilter;
-    if (subjectSelection.mode === 'unclassified') {
-      filters.unclassifiedOnly = true;
-    } else if (subjectSelection.mode === 'subject') {
-      filters.subjectName = subjectSelection.subjectName;
-    }
-    return searchFiles(SAMPLE_FILES, debouncedQuery, filters);
-  }, [debouncedQuery, kindFilter, subjectSelection]);
+    if (subjectFilter === 'unclassified') filters.unclassifiedOnly = true;
+    else if (subjectFilter) filters.subjectName = subjectFilter;
+    return searchFiles(files, query, filters);
+  }, [files, query, kindFilter, subjectFilter]);
 
-  const sampleSubjects = useMemo<NormalizedSubject[]>(
-    () =>
-      countBySubject(SAMPLE_FILES).map((s) => ({
-        id: null,
-        name: s.name,
-        count: s.count,
-      })),
-    [],
-  );
-  const sampleUnclassified = useMemo(
-    () => unclassifiedCount(SAMPLE_FILES),
-    [],
-  );
-
-  const files = isRemote ? remoteFiles : sampleFiles;
-  const subjects: NormalizedSubject[] = isRemote
-    ? remoteSubjects.map((s) => ({ id: s.id, name: s.name, count: s.count }))
-    : sampleSubjects;
-  const unclassified = isRemote ? remoteUnclassified : sampleUnclassified;
-
-  const knownTotal = subjects.reduce((sum, s) => sum + s.count, 0) + unclassified;
-  const hasActiveFilter = Boolean(
-    query.trim() || kindFilter || subjectSelection.mode !== 'all',
-  );
-
-  const statusText = !isRemote
-    ? 'داده نمونه'
-    : error
-      ? 'آفلاین'
-      : 'متصل به کامپیوتر';
-  const statusColor = !isRemote
-    ? theme.muted
-    : error
-      ? theme.danger
-      : theme.accent;
-
-  const footerText = isRemote
-    ? remoteTruncated && remoteTotal != null
-      ? `نمایش ${fa(files.length)} از ${fa(remoteTotal)} فایل`
-      : `${fa(remoteTotal ?? files.length)} فایل`
-    : hasActiveFilter
-      ? `نمایش ${fa(files.length)} از ${fa(SAMPLE_FILES.length)} فایل`
-      : `${fa(files.length)} فایل`;
-
-  const isPinError = error != null && (error.code === 'pin' || error.code === 'lockout');
+  const hasActiveFilter = Boolean(query.trim() || kindFilter || subjectFilter !== null);
+  const summary = filterSummary(kindFilter, subjectFilter);
 
   const clearFilters = (): void => {
     setQuery('');
-    setDebouncedQuery('');
     setKindFilter(null);
-    setSubjectSelection({ mode: 'all' });
+    setSubjectFilter(null);
   };
-
-  const handleSelectFile = (file: LibraryFile): void => {
-    const fileUrl = isRemote
-      ? createLanClient({ baseUrl, pin }).fileUrl(file.id)
-      : null;
-    onSelectFile(file, fileUrl);
-  };
-
-  const isSubjectActive = (selection: SubjectSelection): boolean => {
-    if (selection.mode !== subjectSelection.mode) return false;
-    if (selection.mode === 'subject' && subjectSelection.mode === 'subject') {
-      return selection.subjectName === subjectSelection.subjectName;
-    }
-    return true;
-  };
-
-  const renderChip = (
-    key: string,
-    label: string,
-    count: number | null,
-    active: boolean,
-    onPress: () => void,
-  ): JSX.Element => (
-    <Pressable
-      key={key}
-      accessibilityRole="button"
-      accessibilityState={{ selected: active }}
-      onPress={onPress}
-      style={[styles.chip, active ? styles.chipActive : null]}
-    >
-      <Text style={[styles.chipText, active ? styles.chipTextActive : null]}>
-        {label}
-        {count != null ? <Text style={styles.chipCount}> {fa(count)}</Text> : null}
-      </Text>
-    </Pressable>
-  );
 
   return (
     <View style={styles.root}>
@@ -312,22 +117,59 @@ export function LibraryScreen({
       <View style={styles.header}>
         <View style={styles.headerText}>
           <Text style={styles.title}>درسپک</Text>
-          <View style={styles.statusRow}>
-            <View style={[styles.statusDot, { backgroundColor: statusColor }]} />
-            <Text style={styles.statusText}>{statusText}</Text>
-          </View>
+          <Text style={styles.subtitle}>{fa(files.length)} فایل در کتابخانه</Text>
         </View>
         <Pressable
           accessibilityRole="button"
-          onPress={onOpenConnect}
-          style={({ pressed }) => [
-            styles.connectButton,
-            pressed ? styles.connectButtonPressed : null,
-          ]}
+          onPress={onOpenTrash}
+          style={({ pressed }) => [styles.ghostButton, pressed ? styles.ghostPressed : null]}
         >
-          <Text style={styles.connectText}>اتصال</Text>
+          <Text style={styles.ghostText}>
+            سطل زباله{trashCount > 0 ? ` (${fa(trashCount)})` : ''}
+          </Text>
+        </Pressable>
+        <Pressable
+          accessibilityRole="button"
+          onPress={() => setAddPanelOpen((open) => !open)}
+          style={({ pressed }) => [styles.addButton, pressed ? styles.addPressed : null]}
+        >
+          <Text style={styles.addText}>＋ فایل</Text>
         </Pressable>
       </View>
+
+      {addPanelOpen ? (
+        <View style={styles.addPanel}>
+          <Pressable
+            accessibilityRole="button"
+            onPress={() => {
+              setAddPanelOpen(false);
+              onAddFiles();
+            }}
+            style={({ pressed }) => [styles.addOption, pressed ? styles.addOptionPressed : null]}
+          >
+            <Text style={styles.addOptionTitle}>انتخاب فایل‌ها</Text>
+            <Text style={styles.addOptionHint}>یک یا چند فایل از گوشی انتخاب کنید</Text>
+          </Pressable>
+          <Pressable
+            accessibilityRole="button"
+            onPress={() => {
+              setAddPanelOpen(false);
+              onAddFolder();
+            }}
+            style={({ pressed }) => [styles.addOption, pressed ? styles.addOptionPressed : null]}
+          >
+            <Text style={styles.addOptionTitle}>انتخاب پوشه</Text>
+            <Text style={styles.addOptionHint}>همهٔ فایل‌های داخل یک پوشه افزوده می‌شوند</Text>
+          </Pressable>
+        </View>
+      ) : null}
+
+      {busy ? (
+        <View style={styles.busyRow}>
+          <ActivityIndicator color={theme.accent} />
+          <Text style={styles.busyText}>{busy}</Text>
+        </View>
+      ) : null}
 
       {/* Search */}
       <View style={styles.searchWrap}>
@@ -351,122 +193,115 @@ export function LibraryScreen({
         ) : null}
       </View>
 
-      {/* Kind chips */}
-      <ScrollView
-        horizontal
-        showsHorizontalScrollIndicator={false}
-        contentContainerStyle={styles.chipRow}
+      {/* Filter bar (single bar; opens the sheet) */}
+      <Pressable
+        accessibilityRole="button"
+        onPress={() => setFilterOpen(true)}
+        style={({ pressed }) => [styles.filterBar, pressed ? styles.filterBarPressed : null]}
       >
-        {renderChip('kind-all', 'همه', null, kindFilter == null, () =>
-          setKindFilter(null),
-        )}
-        {ALLOWED_KINDS.map((kind) =>
-          renderChip(
-            `kind-${kind}`,
-            kind,
-            null,
-            kindFilter === kind,
-            () => setKindFilter(kind),
-          ),
-        )}
-      </ScrollView>
+        <Text style={styles.filterSummary} numberOfLines={1}>
+          {summary}
+          {hasActiveFilter ? ` · ${fa(visibleFiles.length)} نتیجه` : ''}
+        </Text>
+        <Text style={styles.filterAction}>پالودن</Text>
+      </Pressable>
 
-      {/* Subject chips */}
-      <ScrollView
-        horizontal
-        showsHorizontalScrollIndicator={false}
-        contentContainerStyle={styles.chipRow}
-      >
-        {renderChip('subject-all', 'همه', knownTotal, isSubjectActive({ mode: 'all' }), () =>
-          setSubjectSelection({ mode: 'all' }),
-        )}
-        {renderChip(
-          'subject-unclassified',
-          'بدون درس',
-          unclassified,
-          isSubjectActive({ mode: 'unclassified' }),
-          () => setSubjectSelection({ mode: 'unclassified' }),
-        )}
-        {subjects.map((subject) =>
-          renderChip(
-            `subject-${subject.id ?? subject.name}`,
-            subject.name,
-            subject.count,
-            isSubjectActive({
-              mode: 'subject',
-              subjectId: subject.id,
-              subjectName: subject.name,
-            }),
-            () =>
-              setSubjectSelection({
-                mode: 'subject',
-                subjectId: subject.id,
-                subjectName: subject.name,
-              }),
-          ),
-        )}
-      </ScrollView>
-
-      {/* Error banner */}
-      {error ? (
-        <View style={styles.errorBanner}>
-          <Text style={styles.errorText}>{error.message}</Text>
-          {isPinError ? (
-            <Pressable
-              accessibilityRole="button"
-              onPress={onOpenConnect}
-              style={styles.pinButton}
-            >
-              <Text style={styles.pinButtonText}>وارد کردن پین</Text>
-            </Pressable>
-          ) : null}
-        </View>
+      {unclassified > 0 && subjectFilter !== 'unclassified' ? (
+        <Pressable
+          accessibilityRole="button"
+          onPress={() => setSubjectFilter('unclassified')}
+          style={styles.nudgeRow}
+        >
+          <Text style={styles.nudgeText}>
+            {fa(unclassified)} فایل هنوز درس ندارد — نمایش آن‌ها
+          </Text>
+        </Pressable>
       ) : null}
 
       {/* File list */}
       <FlatList<LibraryFile>
-        data={files}
+        data={visibleFiles}
         keyExtractor={(item) => String(item.id)}
         renderItem={({ item }) => (
-          <FileRow file={item} onPress={handleSelectFile} />
+          <FileRow file={item} issueKind={issues.get(item.id)?.kind ?? null} onPress={onSelectFile} />
         )}
         contentContainerStyle={styles.listContent}
         refreshControl={
-          isRemote ? (
-            <RefreshControl
-              refreshing={loading}
-              onRefresh={() => setManualRefreshTick((t) => t + 1)}
-              tintColor={theme.accent}
-              colors={[theme.accent]}
-            />
-          ) : undefined
+          <RefreshControl
+            refreshing={false}
+            onRefresh={onRevalidate}
+            tintColor={theme.accent}
+            colors={[theme.accent]}
+          />
         }
         ListEmptyComponent={
-          loading && isRemote ? (
+          files.length === 0 ? (
             <View style={styles.emptyBox}>
-              <ActivityIndicator color={theme.accent} />
-              <Text style={styles.emptyText}>در حال دریافت فایل‌ها…</Text>
+              <Text style={styles.emptyTitle}>هنوز فایلی در کتابخانه نیست</Text>
+              <Text style={styles.emptyText}>
+                فایل‌های درسی‌ات را اضافه کن تا همیشه پیداشان کنی؛ مثلاً جزوه‌ها و نمونه‌سوال‌ها.
+              </Text>
+              <View style={styles.emptyButtons}>
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={onAddFiles}
+                  style={({ pressed }) => [styles.emptyPrimary, pressed ? styles.primaryPressed : null]}
+                >
+                  <Text style={styles.emptyPrimaryText}>انتخاب فایل‌ها</Text>
+                </Pressable>
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={onAddFolder}
+                  style={({ pressed }) => [styles.emptySecondary, pressed ? styles.ghostPressed : null]}
+                >
+                  <Text style={styles.emptySecondaryText}>انتخاب پوشه</Text>
+                </Pressable>
+              </View>
+              <Text style={styles.emptyHint}>
+                از برنامه‌های دیگر هم می‌توانی با «اشتراک‌گذاری» فایل بفرستی به درسپک.
+              </Text>
             </View>
-          ) : error ? undefined : (
+          ) : (
             <View style={styles.emptyBox}>
-              <Text style={styles.emptyText}>فایلی پیدا نشد</Text>
+              <Text style={styles.emptyTitle}>فایلی پیدا نشد</Text>
               {hasActiveFilter ? (
                 <Pressable
                   accessibilityRole="button"
                   onPress={clearFilters}
                   style={styles.clearFiltersButton}
                 >
-                  <Text style={styles.clearFiltersText}>پاک کردن فیلترها</Text>
+                  <Text style={styles.clearFiltersText}>پاک کردن پالودن‌ها</Text>
                 </Pressable>
               ) : null}
             </View>
           )
         }
         ListFooterComponent={
-          files.length > 0 ? (
-            <Text style={styles.footer}>{footerText}</Text>
+          visibleFiles.length > 0 ? (
+            <Text style={styles.footer}>
+              {hasActiveFilter
+                ? `نمایش ${fa(visibleFiles.length)} از ${fa(files.length)} فایل`
+                : `${fa(visibleFiles.length)} فایل`}
+            </Text>
           ) : undefined
         }
+      />
+
+      <FilterSheet
+        visible={filterOpen}
+        kindFilter={kindFilter}
+        subjectFilter={subjectFilter}
+        kindCounts={kindCounts}
+        subjectCounts={subjectCounts}
+        unclassifiedCount={unclassified}
+        totalCount={files.length}
+        onSelectKind={setKindFilter}
+        onSelectSubject={setSubjectFilter}
+        onClearAll={() => {
+          setKindFilter(null);
+          setSubjectFilter(null);
+        }}
+        onClose={() => setFilterOpen(false)}
       />
     </View>
   );
@@ -485,6 +320,7 @@ const styles = StyleSheet.create({
     borderBottomWidth: 1,
     paddingHorizontal: theme.spacing.lg,
     paddingVertical: theme.spacing.md,
+    gap: theme.spacing.sm,
   },
   headerText: {
     flex: 1,
@@ -494,43 +330,98 @@ const styles = StyleSheet.create({
     color: theme.text,
     fontFamily: theme.font.bold,
     fontSize: 18,
-    lineHeight: 27,
+    lineHeight: 30,
     textAlign: 'right',
   },
-  statusRow: {
-    flexDirection: 'row-reverse',
-    alignItems: 'center',
-    marginTop: 2,
-  },
-  statusDot: {
-    width: 8,
-    height: 8,
-    borderRadius: theme.radius.pill,
-    marginStart: theme.spacing.sm,
-  },
-  statusText: {
+  subtitle: {
     color: theme.muted,
     fontFamily: theme.font.regular,
     fontSize: 12,
-    lineHeight: 18,
+    lineHeight: 20,
     textAlign: 'right',
   },
-  connectButton: {
+  ghostButton: {
     borderColor: theme.border,
     borderWidth: 1,
     borderRadius: theme.radius.sm,
+    minHeight: 44,
+    justifyContent: 'center',
     paddingHorizontal: theme.spacing.md,
-    paddingVertical: theme.spacing.sm,
-    marginStart: theme.spacing.md,
   },
-  connectButtonPressed: {
+  ghostPressed: {
     backgroundColor: theme.surface2,
   },
-  connectText: {
+  ghostText: {
     color: theme.text,
     fontFamily: theme.font.medium,
+    fontSize: 12.5,
+    lineHeight: 21,
+    textAlign: 'right',
+  },
+  addButton: {
+    backgroundColor: theme.accent,
+    borderRadius: theme.radius.sm,
+    minHeight: 44,
+    justifyContent: 'center',
+    paddingHorizontal: theme.spacing.md,
+  },
+  addPressed: {
+    opacity: 0.85,
+  },
+  addText: {
+    color: theme.onAccent,
+    fontFamily: theme.font.bold,
     fontSize: 13,
+    lineHeight: 22,
+    textAlign: 'right',
+  },
+  addPanel: {
+    flexDirection: 'row-reverse',
+    gap: theme.spacing.md,
+    paddingHorizontal: theme.spacing.lg,
+    paddingTop: theme.spacing.md,
+  },
+  addOption: {
+    flex: 1,
+    backgroundColor: theme.surface,
+    borderColor: theme.border,
+    borderWidth: 1,
+    borderRadius: theme.radius.md,
+    minHeight: 64,
+    justifyContent: 'center',
+    paddingHorizontal: theme.spacing.md,
+    paddingVertical: theme.spacing.sm,
+  },
+  addOptionPressed: {
+    backgroundColor: theme.surface2,
+  },
+  addOptionTitle: {
+    color: theme.text,
+    fontFamily: theme.font.semiBold,
+    fontSize: 14.5,
+    lineHeight: 25,
+    textAlign: 'right',
+  },
+  addOptionHint: {
+    color: theme.muted,
+    fontFamily: theme.font.regular,
+    fontSize: 11.5,
     lineHeight: 19,
+    textAlign: 'right',
+    marginTop: 2,
+  },
+  busyRow: {
+    flexDirection: 'row-reverse',
+    alignItems: 'center',
+    gap: theme.spacing.sm,
+    paddingHorizontal: theme.spacing.lg,
+    paddingTop: theme.spacing.md,
+  },
+  busyText: {
+    color: theme.muted,
+    fontFamily: theme.font.regular,
+    fontSize: 13,
+    lineHeight: 22,
     textAlign: 'right',
   },
   searchWrap: {
@@ -545,17 +436,18 @@ const styles = StyleSheet.create({
     color: theme.text,
     fontFamily: theme.font.regular,
     fontSize: 15.5,
-    lineHeight: 24,
+    lineHeight: 26,
+    minHeight: 54,
     textAlign: 'right',
     paddingHorizontal: theme.spacing.md,
-    paddingVertical: theme.spacing.md + 1,
+    paddingVertical: theme.spacing.md,
   },
   clearButton: {
     position: 'absolute',
     left: theme.spacing.lg + theme.spacing.xs,
-    top: theme.spacing.md + 6,
-    width: 36,
-    height: 36,
+    top: theme.spacing.md + 8,
+    width: 40,
+    height: 40,
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -565,71 +457,49 @@ const styles = StyleSheet.create({
     fontSize: 22,
     lineHeight: 26,
   },
-  chipRow: {
-    paddingHorizontal: theme.spacing.lg,
-    paddingTop: theme.spacing.sm,
-    gap: theme.spacing.sm,
-  },
-  chip: {
-    backgroundColor: theme.chip,
-    borderColor: theme.chipBorder,
-    borderWidth: 1,
-    borderRadius: theme.radius.pill,
-    paddingHorizontal: theme.spacing.md,
-    paddingVertical: theme.spacing.sm,
-  },
-  chipActive: {
-    backgroundColor: theme.chipActive,
-    borderColor: theme.chipActiveBorder,
-  },
-  chipText: {
-    color: theme.text,
-    fontFamily: theme.font.medium,
-    fontSize: 13,
-    lineHeight: 19,
-    textAlign: 'right',
-  },
-  chipTextActive: {
-    color: theme.text,
-  },
-  chipCount: {
-    color: theme.muted,
-    fontFamily: theme.font.medium,
-    fontSize: 12.5,
-  },
-  errorBanner: {
+  filterBar: {
     flexDirection: 'row-reverse',
     alignItems: 'center',
-    backgroundColor: theme.dangerBg,
-    borderColor: theme.danger,
+    backgroundColor: theme.surface,
+    borderColor: theme.border,
     borderWidth: 1,
     borderRadius: theme.radius.md,
+    minHeight: 48,
     marginHorizontal: theme.spacing.lg,
     marginTop: theme.spacing.md,
     paddingHorizontal: theme.spacing.md,
     paddingVertical: theme.spacing.sm,
   },
-  errorText: {
+  filterBarPressed: {
+    backgroundColor: theme.surface2,
+  },
+  filterSummary: {
     flex: 1,
-    color: theme.danger,
-    fontFamily: theme.font.regular,
-    fontSize: 13,
-    lineHeight: 20,
+    color: theme.text,
+    fontFamily: theme.font.medium,
+    fontSize: 13.5,
+    lineHeight: 23,
     textAlign: 'right',
   },
-  pinButton: {
-    borderColor: theme.danger,
-    borderWidth: 1,
-    borderRadius: theme.radius.sm,
-    paddingHorizontal: theme.spacing.md,
-    paddingVertical: theme.spacing.sm,
-    marginStart: theme.spacing.sm,
+  filterAction: {
+    color: theme.accent,
+    fontFamily: theme.font.semiBold,
+    fontSize: 13,
+    lineHeight: 22,
+    textAlign: 'right',
+    marginStart: theme.spacing.md,
   },
-  pinButtonText: {
-    color: theme.danger,
+  nudgeRow: {
+    marginHorizontal: theme.spacing.lg,
+    marginTop: theme.spacing.sm,
+    minHeight: 44,
+    justifyContent: 'center',
+  },
+  nudgeText: {
+    color: theme.warning,
     fontFamily: theme.font.medium,
     fontSize: 13,
-    lineHeight: 19,
+    lineHeight: 22,
     textAlign: 'right',
   },
   listContent: {
@@ -640,34 +510,85 @@ const styles = StyleSheet.create({
   emptyBox: {
     alignItems: 'center',
     paddingVertical: theme.spacing.xl + theme.spacing.md,
+    paddingHorizontal: theme.spacing.md,
     gap: theme.spacing.md,
+  },
+  emptyTitle: {
+    color: theme.text,
+    fontFamily: theme.font.semiBold,
+    fontSize: 16,
+    lineHeight: 27,
+    textAlign: 'center',
   },
   emptyText: {
     color: theme.muted,
     fontFamily: theme.font.regular,
+    fontSize: 13.5,
+    lineHeight: 23,
+    textAlign: 'center',
+  },
+  emptyButtons: {
+    flexDirection: 'row-reverse',
+    gap: theme.spacing.md,
+    marginTop: theme.spacing.sm,
+  },
+  emptyPrimary: {
+    backgroundColor: theme.accent,
+    borderRadius: theme.radius.md,
+    minHeight: 50,
+    justifyContent: 'center',
+    paddingHorizontal: theme.spacing.lg,
+  },
+  primaryPressed: {
+    opacity: 0.85,
+  },
+  emptyPrimaryText: {
+    color: theme.onAccent,
+    fontFamily: theme.font.bold,
     fontSize: 14.5,
-    lineHeight: 22,
+    lineHeight: 25,
+  },
+  emptySecondary: {
+    borderColor: theme.border,
+    borderWidth: 1,
+    borderRadius: theme.radius.md,
+    minHeight: 50,
+    justifyContent: 'center',
+    paddingHorizontal: theme.spacing.lg,
+  },
+  emptySecondaryText: {
+    color: theme.text,
+    fontFamily: theme.font.medium,
+    fontSize: 14.5,
+    lineHeight: 25,
+  },
+  emptyHint: {
+    color: theme.faint,
+    fontFamily: theme.font.regular,
+    fontSize: 12,
+    lineHeight: 20,
     textAlign: 'center',
   },
   clearFiltersButton: {
     borderColor: theme.border,
     borderWidth: 1,
     borderRadius: theme.radius.sm,
+    minHeight: 44,
+    justifyContent: 'center',
     paddingHorizontal: theme.spacing.lg,
-    paddingVertical: theme.spacing.sm,
   },
   clearFiltersText: {
     color: theme.text,
     fontFamily: theme.font.medium,
     fontSize: 13.5,
-    lineHeight: 20,
+    lineHeight: 23,
     textAlign: 'right',
   },
   footer: {
     color: theme.muted,
     fontFamily: theme.font.regular,
     fontSize: 12.5,
-    lineHeight: 19,
+    lineHeight: 21,
     textAlign: 'right',
     marginTop: theme.spacing.sm,
   },

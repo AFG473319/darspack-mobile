@@ -1,11 +1,12 @@
 /**
- * Detail view for one file: metadata grid, tags, availability warning,
- * and the open/download action (remote only; sample files are disabled).
+ * Detail view for one stored file: metadata grid, tags, duplicate /
+ * conflict explanation with links to the grouped files, and the
+ * open / edit / trash actions.
  */
 import { useState } from 'react';
 import type { JSX } from 'react';
 import {
-  Linking,
+  ActivityIndicator,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -13,15 +14,20 @@ import {
   View,
 } from 'react-native';
 import type { LibraryFile } from '../core/types';
+import type { FileIssue } from '../core/dedupe';
 import { formatBytes } from '../core/format';
 import { persianDigits } from '../core/normalize';
+import { openRecordFile } from '../library/files';
+import { BackBar } from './BackBar';
 import { kindColor, theme } from './theme';
 
 export interface FileDetailProps {
   file: LibraryFile;
-  /** Remote download URL, or null for sample files. */
-  fileUrl: string | null;
+  issue: FileIssue | null;
   onBack: () => void;
+  onEdit: () => void;
+  onTrash: () => void;
+  onOpenFile: (id: number) => void;
 }
 
 interface MetaItem {
@@ -29,18 +35,27 @@ interface MetaItem {
   value: string;
 }
 
+function formatImportedAt(iso: string | undefined): string | null {
+  if (!iso) return null;
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return iso;
+  try {
+    return date.toLocaleDateString('fa-IR');
+  } catch {
+    return iso.slice(0, 10);
+  }
+}
+
 function metaItems(file: LibraryFile): MetaItem[] {
   const items: MetaItem[] = [
     { label: 'درس', value: file.subject ?? 'بدون درس' },
     {
       label: 'فصل',
-      value:
-        file.chapter != null ? persianDigits(String(file.chapter)) : '—',
+      value: file.chapter != null ? persianDigits(String(file.chapter)) : '—',
     },
     {
       label: 'درس کتاب',
-      value:
-        file.lesson != null ? persianDigits(String(file.lesson)) : '—',
+      value: file.lesson != null ? persianDigits(String(file.lesson)) : '—',
     },
     { label: 'نوع', value: file.kind ?? '—' },
     { label: 'حجم', value: formatBytes(file.size) },
@@ -48,38 +63,34 @@ function metaItems(file: LibraryFile): MetaItem[] {
   if (file.schoolYear) {
     items.push({ label: 'سال تحصیلی', value: file.schoolYear });
   }
+  const imported = formatImportedAt(file.importedAt);
+  if (imported) items.push({ label: 'تاریخ افزودن', value: imported });
   return items;
 }
 
-export function FileDetail({ file, fileUrl, onBack }: FileDetailProps): JSX.Element {
+export function FileDetail({ file, issue, onBack, onEdit, onTrash, onOpenFile }: FileDetailProps): JSX.Element {
   const [openError, setOpenError] = useState<string | null>(null);
-  const isSample = fileUrl == null;
-  const canOpen = !isSample && file.available;
+  const [opening, setOpening] = useState(false);
+  const canOpen = file.available;
 
   const handleOpen = (): void => {
-    if (!canOpen || !fileUrl) return;
+    if (!canOpen || opening) return;
     setOpenError(null);
-    Linking.openURL(fileUrl).catch(() => {
-      setOpenError('باز کردن فایل ناموفق بود؛ اتصال شبکه را بررسی کنید.');
-    });
+    setOpening(true);
+    openRecordFile(file)
+      .catch(() => {
+        setOpenError('باز کردن فایل ناموفق بود؛ برنامه‌ای برای این نوع فایل پیدا نشد.');
+      })
+      .finally(() => setOpening(false));
   };
 
   const badgeColor = file.kind ? kindColor(file.kind) : null;
 
   return (
     <View style={styles.root}>
-      <Pressable
-        accessibilityRole="button"
-        onPress={onBack}
-        style={({ pressed }) => [styles.backButton, pressed ? styles.backPressed : null]}
-      >
-        <Text style={styles.backText}>بازگشت</Text>
-      </Pressable>
+      <BackBar title="جزئیات فایل" onBack={onBack} />
 
-      <ScrollView
-        contentContainerStyle={styles.content}
-        showsVerticalScrollIndicator={false}
-      >
+      <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
         <Text style={styles.title}>{file.name}</Text>
 
         {file.kind && badgeColor ? (
@@ -96,8 +107,33 @@ export function FileDetail({ file, fileUrl, onBack }: FileDetailProps): JSX.Elem
         {!file.available ? (
           <View style={styles.warning}>
             <Text style={styles.warningText}>
-              این فایل در دسترس نیست؛ فایل اصلی روی کامپیوتر پیدا نشد.
+              این فایل روی گوشی پیدا نشد؛ نسخهٔ ذخیره‌شده در دسترس نیست.
             </Text>
+          </View>
+        ) : null}
+
+        {issue ? (
+          <View style={styles.issueBox}>
+            <Text style={styles.issueTitle}>
+              {issue.kind === 'duplicate' ? 'محتوای تکراری' : 'نسخه‌های متفاوت با نام یکسان'}
+            </Text>
+            <Text style={styles.issueText}>
+              {issue.kind === 'duplicate'
+                ? 'این فایل دقیقاً محتوای یکسانی با فایل‌های زیر دارد. هیچ‌کدام خودکار حذف نشده‌اند؛ نگه‌داشتن یا حذف با شماست.'
+                : 'این فایل هم‌نام است ولی محتوایش با فایل‌های زیر فرق دارد؛ احتمالاً نسخهٔ متفاوتی از همان فایل است.'}
+            </Text>
+            {issue.otherIds.map((otherId, index) => (
+              <Pressable
+                key={otherId}
+                accessibilityRole="button"
+                onPress={() => onOpenFile(otherId)}
+                style={({ pressed }) => [styles.issueLink, pressed ? styles.issueLinkPressed : null]}
+              >
+                <Text style={styles.issueLinkText} numberOfLines={1}>
+                  {issue.otherNames[index] ?? `فایل ${persianDigits(String(otherId))}`}
+                </Text>
+              </Pressable>
+            ))}
           </View>
         ) : null}
 
@@ -129,7 +165,7 @@ export function FileDetail({ file, fileUrl, onBack }: FileDetailProps): JSX.Elem
 
         <Pressable
           accessibilityRole="button"
-          disabled={!canOpen}
+          disabled={!canOpen || opening}
           onPress={handleOpen}
           style={({ pressed }) => [
             styles.primaryButton,
@@ -137,21 +173,31 @@ export function FileDetail({ file, fileUrl, onBack }: FileDetailProps): JSX.Elem
             pressed && canOpen ? styles.primaryPressed : null,
           ]}
         >
-          <Text
-            style={[
-              styles.primaryText,
-              canOpen ? null : styles.primaryTextDisabled,
-            ]}
-          >
-            {isSample ? 'فایل نمونه' : 'باز کردن / دانلود'}
-          </Text>
+          {opening ? (
+            <ActivityIndicator color={theme.onAccent} />
+          ) : (
+            <Text style={[styles.primaryText, canOpen ? null : styles.primaryTextDisabled]}>
+              باز کردن فایل
+            </Text>
+          )}
         </Pressable>
 
-        {isSample ? (
-          <Text style={styles.hint}>
-            این فایل نمونه است؛ برای باز کردن فایل واقعی به کامپیوتر وصل شوید.
-          </Text>
-        ) : null}
+        <Pressable
+          accessibilityRole="button"
+          onPress={onEdit}
+          style={({ pressed }) => [styles.secondaryButton, pressed ? styles.secondaryPressed : null]}
+        >
+          <Text style={styles.secondaryText}>ویرایش اطلاعات</Text>
+        </Pressable>
+
+        <Pressable
+          accessibilityRole="button"
+          onPress={onTrash}
+          style={({ pressed }) => [styles.dangerButton, pressed ? styles.dangerPressed : null]}
+        >
+          <Text style={styles.dangerText}>انتقال به سطل زباله</Text>
+        </Pressable>
+
         {openError ? <Text style={styles.errorText}>{openError}</Text> : null}
       </ScrollView>
     </View>
@@ -163,47 +209,30 @@ const styles = StyleSheet.create({
     flex: 1,
     backgroundColor: theme.background,
   },
-  backButton: {
-    alignSelf: 'flex-start',
-    marginHorizontal: theme.spacing.lg,
-    marginTop: theme.spacing.sm,
-    paddingHorizontal: theme.spacing.md,
-    paddingVertical: theme.spacing.sm,
-    borderRadius: theme.radius.sm,
-  },
-  backPressed: {
-    backgroundColor: theme.surface2,
-  },
-  backText: {
-    color: theme.muted,
-    fontFamily: theme.font.medium,
-    fontSize: 14,
-    textAlign: 'right',
-  },
   content: {
     paddingHorizontal: theme.spacing.lg,
-    paddingTop: theme.spacing.sm,
+    paddingTop: theme.spacing.md,
     paddingBottom: theme.spacing.xl,
   },
   title: {
     color: theme.text,
     fontFamily: theme.font.bold,
     fontSize: 19,
-    lineHeight: 30,
+    lineHeight: 32,
     textAlign: 'right',
   },
   badge: {
     alignSelf: 'flex-start',
     borderWidth: 1,
     borderRadius: theme.radius.pill,
-    paddingHorizontal: theme.spacing.sm,
-    paddingVertical: 2,
+    paddingHorizontal: theme.spacing.sm + 2,
+    paddingVertical: 3,
     marginTop: theme.spacing.sm,
   },
   badgeText: {
     fontFamily: theme.font.medium,
     fontSize: 12,
-    lineHeight: 18,
+    lineHeight: 20,
     textAlign: 'right',
   },
   warning: {
@@ -219,7 +248,46 @@ const styles = StyleSheet.create({
     color: theme.danger,
     fontFamily: theme.font.medium,
     fontSize: 13,
-    lineHeight: 20,
+    lineHeight: 22,
+    textAlign: 'right',
+  },
+  issueBox: {
+    backgroundColor: theme.warningBg,
+    borderColor: theme.warning,
+    borderWidth: 1,
+    borderRadius: theme.radius.md,
+    paddingHorizontal: theme.spacing.md,
+    paddingVertical: theme.spacing.md,
+    marginTop: theme.spacing.md,
+  },
+  issueTitle: {
+    color: theme.warning,
+    fontFamily: theme.font.semiBold,
+    fontSize: 14,
+    lineHeight: 24,
+    textAlign: 'right',
+  },
+  issueText: {
+    color: theme.text,
+    fontFamily: theme.font.regular,
+    fontSize: 13,
+    lineHeight: 22,
+    textAlign: 'right',
+    marginTop: theme.spacing.xs,
+  },
+  issueLink: {
+    minHeight: 44,
+    justifyContent: 'center',
+    marginTop: theme.spacing.xs,
+  },
+  issueLinkPressed: {
+    opacity: 0.7,
+  },
+  issueLinkText: {
+    color: theme.accent,
+    fontFamily: theme.font.medium,
+    fontSize: 13.5,
+    lineHeight: 23,
     textAlign: 'right',
   },
   grid: {
@@ -241,14 +309,14 @@ const styles = StyleSheet.create({
     color: theme.muted,
     fontFamily: theme.font.regular,
     fontSize: 12,
-    lineHeight: 18,
+    lineHeight: 20,
     textAlign: 'right',
   },
   cellValue: {
     color: theme.text,
     fontFamily: theme.font.semiBold,
     fontSize: 14.5,
-    lineHeight: 22,
+    lineHeight: 24,
     textAlign: 'right',
     marginTop: 2,
   },
@@ -265,7 +333,7 @@ const styles = StyleSheet.create({
     color: theme.text,
     fontFamily: theme.font.regular,
     fontSize: 14,
-    lineHeight: 22,
+    lineHeight: 24,
     textAlign: 'right',
     marginTop: theme.spacing.xs,
   },
@@ -280,7 +348,7 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderRadius: theme.radius.pill,
     paddingHorizontal: theme.spacing.sm + 2,
-    paddingVertical: theme.spacing.xs,
+    paddingVertical: theme.spacing.xs + 1,
     marginEnd: theme.spacing.sm,
     marginBottom: theme.spacing.sm,
   },
@@ -288,13 +356,15 @@ const styles = StyleSheet.create({
     color: theme.muted,
     fontFamily: theme.font.medium,
     fontSize: 12.5,
-    lineHeight: 19,
+    lineHeight: 21,
     textAlign: 'right',
   },
   primaryButton: {
     backgroundColor: theme.accent,
     borderRadius: theme.radius.md,
     alignItems: 'center',
+    justifyContent: 'center',
+    minHeight: 54,
     paddingVertical: theme.spacing.md,
     marginTop: theme.spacing.lg,
   },
@@ -309,25 +379,57 @@ const styles = StyleSheet.create({
     color: theme.onAccent,
     fontFamily: theme.font.bold,
     fontSize: 15.5,
-    lineHeight: 24,
+    lineHeight: 26,
     textAlign: 'right',
   },
   primaryTextDisabled: {
     color: theme.muted,
   },
-  hint: {
-    color: theme.muted,
-    fontFamily: theme.font.regular,
-    fontSize: 13,
-    lineHeight: 20,
-    textAlign: 'right',
+  secondaryButton: {
+    borderColor: theme.border,
+    borderWidth: 1,
+    borderRadius: theme.radius.md,
+    alignItems: 'center',
+    justifyContent: 'center',
+    minHeight: 50,
+    paddingVertical: theme.spacing.md,
     marginTop: theme.spacing.md,
+  },
+  secondaryPressed: {
+    backgroundColor: theme.surface2,
+  },
+  secondaryText: {
+    color: theme.text,
+    fontFamily: theme.font.medium,
+    fontSize: 14.5,
+    lineHeight: 25,
+    textAlign: 'right',
+  },
+  dangerButton: {
+    borderColor: theme.danger,
+    borderWidth: 1,
+    borderRadius: theme.radius.md,
+    alignItems: 'center',
+    justifyContent: 'center',
+    minHeight: 50,
+    paddingVertical: theme.spacing.md,
+    marginTop: theme.spacing.md,
+  },
+  dangerPressed: {
+    backgroundColor: theme.dangerBg,
+  },
+  dangerText: {
+    color: theme.danger,
+    fontFamily: theme.font.medium,
+    fontSize: 14.5,
+    lineHeight: 25,
+    textAlign: 'right',
   },
   errorText: {
     color: theme.danger,
     fontFamily: theme.font.regular,
     fontSize: 13,
-    lineHeight: 20,
+    lineHeight: 22,
     textAlign: 'right',
     marginTop: theme.spacing.md,
   },

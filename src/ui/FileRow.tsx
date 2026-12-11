@@ -1,16 +1,18 @@
 /**
  * One library file as an RTL list row: name, subject/kind/position/size
- * meta line, and an unavailable state.
+ * meta line, a duplicate/conflict flag, and an unavailable state.
  */
 import type { JSX } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
-import type { LibraryFile } from '../core/types';
 import { formatBytes } from '../core/format';
 import { persianDigits } from '../core/normalize';
+import type { LibraryFile } from '../core/types';
+import type { FileIssueKind } from '../core/dedupe';
 import { kindColor, theme } from './theme';
 
 export interface FileRowProps {
   file: LibraryFile;
+  issueKind?: FileIssueKind | null;
   onPress: (file: LibraryFile) => void;
 }
 
@@ -25,7 +27,11 @@ function positionText(file: LibraryFile): string {
   return parts.join(' / ');
 }
 
-export function FileRow({ file, onPress }: FileRowProps): JSX.Element {
+export function issueLabel(kind: FileIssueKind): string {
+  return kind === 'duplicate' ? 'تکراری' : 'هم‌نام متفاوت';
+}
+
+export function FileRow({ file, issueKind, onPress }: FileRowProps): JSX.Element {
   const metaParts: string[] = [file.subject ?? 'بدون درس'];
   const position = positionText(file);
   if (position) metaParts.push(position);
@@ -52,6 +58,7 @@ export function FileRow({ file, onPress }: FileRowProps): JSX.Element {
         </Text>
         <View style={styles.metaRow}>
           <Text style={styles.meta}>{metaParts.join(' · ')}</Text>
+          {issueKind ? <Text style={styles.issue}>{issueLabel(issueKind)}</Text> : null}
           {file.available ? null : (
             <Text style={styles.missing}>در دسترس نیست</Text>
           )}
@@ -97,7 +104,7 @@ const styles = StyleSheet.create({
     color: theme.text,
     fontFamily: theme.font.semiBold,
     fontSize: 15,
-    lineHeight: 23,
+    lineHeight: 26,
     textAlign: 'right',
   },
   nameUnavailable: {
@@ -107,20 +114,28 @@ const styles = StyleSheet.create({
     flexDirection: 'row-reverse',
     flexWrap: 'wrap',
     alignItems: 'center',
-    marginTop: theme.spacing.xs,
+    marginTop: theme.spacing.xs + 2,
   },
   meta: {
     color: theme.muted,
     fontFamily: theme.font.regular,
     fontSize: 12.5,
-    lineHeight: 19,
+    lineHeight: 21,
     textAlign: 'right',
+  },
+  issue: {
+    color: theme.warning,
+    fontFamily: theme.font.semiBold,
+    fontSize: 12,
+    lineHeight: 20,
+    textAlign: 'right',
+    marginStart: theme.spacing.sm,
   },
   missing: {
     color: theme.danger,
     fontFamily: theme.font.semiBold,
     fontSize: 12,
-    lineHeight: 19,
+    lineHeight: 20,
     textAlign: 'right',
     marginStart: theme.spacing.sm,
   },
@@ -128,13 +143,13 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderRadius: theme.radius.pill,
     paddingHorizontal: theme.spacing.sm,
-    paddingVertical: 2,
+    paddingVertical: 3,
     marginStart: theme.spacing.sm,
   },
   badgeText: {
     fontFamily: theme.font.medium,
     fontSize: 11.5,
-    lineHeight: 17,
+    lineHeight: 20,
     textAlign: 'right',
   },
 });

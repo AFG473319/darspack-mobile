@@ -25,11 +25,10 @@ import type { FileKind, LibraryFile } from './types';
 
 export interface SearchFilters {
   /**
-   * Accepted for symmetry with the LAN API filters, but IGNORED by this
-   * in-memory search: LibraryFile carries the subject *name* only (the
-   * sample/offline data has no server subject ids), so there is nothing
-   * an id could be matched against here. The LAN client sends
-   * `subject_id` to the server instead. Use `subjectName` in-memory.
+   * Accepted for symmetry with id-based filters elsewhere, but IGNORED
+   * by this in-memory search: LibraryFile carries the subject *name*
+   * only, so there is nothing an id could be matched against here.
+   * Use `subjectName` in-memory.
    */
   subjectId?: number | null;
   /** Filter to files classified under this subject name (matchKey-equal). */
@@ -190,12 +189,10 @@ export function unclassifiedCount(files: readonly LibraryFile[]): number {
 }
 
 /**
- * Count files per subject name, for sample-data subject chips.
+ * Count files per subject name, for the filter sheet.
  *
- * Returns plain {name, count} pairs, not SubjectSummary objects:
- * `SubjectSummary.id` is a server subject id, and in-memory/sample files
- * have no ids to offer. Ordered by count descending (ties keep
- * first-appearance order). Unclassified files are excluded; see
+ * Returns plain {name, count} pairs. Ordered by count descending (ties
+ * keep first-appearance order). Unclassified files are excluded; see
  * unclassifiedCount() for those.
  */
 export function countBySubject(

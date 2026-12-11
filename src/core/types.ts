@@ -1,8 +1,9 @@
 /**
  * Shared core types for darspack-mobile.
  *
- * These mirror the desktop LAN API JSON (/api/search, /api/subjects) so the
- * same shapes work for both the server client and the in-memory sample data.
+ * A LibraryFile is one file in the on-device library: the metadata record
+ * for a file copied into the app's own storage. `available` reflects
+ * whether the stored copy was present the last time it was checked.
  */
 import { matchKey } from './normalize';
 
@@ -10,34 +11,24 @@ export type FileKind = 'جزوه' | 'نمونه\u200Cسوال' | 'کاربرگ' 
 
 export interface LibraryFile {
   id: number;
+  /** Display name (the original file name, user-editable). */
   name: string;
+  /** File name inside the library/trash folder (unique, generated at import). */
+  storedName?: string;
   subject: string | null;
   chapter: number | null;
   lesson: number | null;
   kind: FileKind | null;
   size: number;
+  /** SHA-256 hex of the stored content, when computed at import. */
+  hash?: string | null;
   available: boolean;
   schoolYear?: string | null;
   note?: string;
   tags?: string[];
   importedAt?: string;
-}
-
-export interface SubjectSummary {
-  id: number;
-  name: string;
-  count: number;
-}
-
-export interface SearchResponse {
-  files: LibraryFile[];
-  total: number;
-  truncated: boolean;
-}
-
-export interface SubjectsResponse {
-  subjects: SubjectSummary[];
-  unclassified: number;
+  /** ISO timestamp when moved to trash; absent/null while active. */
+  deletedAt?: string | null;
 }
 
 /** Canonical file kinds (نوع فایل) — keep in lockstep with the server. */

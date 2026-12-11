@@ -22,6 +22,8 @@ export const theme = {
   primary: '#2d3f6e',
   danger: '#e08a84',
   dangerBg: 'rgba(217, 115, 110, 0.14)',
+  warning: '#e8c268',
+  warningBg: 'rgba(232, 194, 104, 0.13)',
   success: '#8fd08f',
   chip: '#22262f',
   chipBorder: '#2e3440',

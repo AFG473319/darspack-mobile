@@ -1,0 +1,69 @@
+/**
+ * Standard sub-screen header: an explicit back button and an optional
+ * title. The hardware back button does the same thing (handled in App);
+ * this bar is the on-screen equivalent.
+ */
+import type { JSX } from 'react';
+import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { theme } from './theme';
+
+export interface BackBarProps {
+  title?: string;
+  onBack: () => void;
+}
+
+export function BackBar({ title, onBack }: BackBarProps): JSX.Element {
+  return (
+    <View style={styles.bar}>
+      <Pressable
+        accessibilityRole="button"
+        onPress={onBack}
+        style={({ pressed }) => [styles.backButton, pressed ? styles.backPressed : null]}
+      >
+        <Text style={styles.backText}>‹ بازگشت</Text>
+      </Pressable>
+      {title ? (
+        <Text style={styles.title} numberOfLines={1}>
+          {title}
+        </Text>
+      ) : null}
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  bar: {
+    flexDirection: 'row-reverse',
+    alignItems: 'center',
+    backgroundColor: theme.surface,
+    borderBottomColor: theme.borderSoft,
+    borderBottomWidth: 1,
+    paddingHorizontal: theme.spacing.md,
+    paddingVertical: theme.spacing.sm,
+    gap: theme.spacing.sm,
+  },
+  backButton: {
+    minHeight: 44,
+    justifyContent: 'center',
+    paddingHorizontal: theme.spacing.sm,
+    borderRadius: theme.radius.sm,
+  },
+  backPressed: {
+    backgroundColor: theme.surface2,
+  },
+  backText: {
+    color: theme.accent,
+    fontFamily: theme.font.semiBold,
+    fontSize: 15,
+    lineHeight: 25,
+    textAlign: 'right',
+  },
+  title: {
+    flex: 1,
+    color: theme.text,
+    fontFamily: theme.font.semiBold,
+    fontSize: 15,
+    lineHeight: 25,
+    textAlign: 'right',
+  },
+});

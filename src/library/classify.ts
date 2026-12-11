@@ -1,0 +1,96 @@
+/**
+ * Classification drafts (پیش‌نویس دسته‌بندی) — pure helpers shared by the
+ * import review and the edit screen.
+ *
+ * The values a form starts with, never what gets saved on their own:
+ * a freshly imported file keeps `subject: null` in the catalog until the
+ * user saves the review form, even though the form pre-fills the
+ * filename suggestion.
+ */
+import { latinDigits, matchKey } from '../core/normalize';
+import { DEFAULT_SUBJECTS, suggestFromFilename } from '../core/suggest';
+import type { FileKind, LibraryFile } from '../core/types';
+import { stemOf } from './filenames';
+
+export interface ClassifyValues {
+  subject: string | null;
+  chapter: number | null;
+  lesson: number | null;
+  kind: FileKind | null;
+  tags: string[];
+  note: string;
+  schoolYear: string | null;
+  name: string;
+}
+
+/**
+ * Subject choices for the picker: the built-in list first, then any
+ * subject already used in the library that is not on it (so a custom
+ * subject stays selectable in later edits). Compared by match key.
+ */
+export function subjectChoices(files: readonly LibraryFile[]): string[] {
+  const out: string[] = [...DEFAULT_SUBJECTS];
+  const seen = new Set(DEFAULT_SUBJECTS.map((s) => matchKey(s)));
+  for (const file of files) {
+    const subject = file.subject?.trim();
+    if (!subject) continue;
+    const key = matchKey(subject);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(subject);
+  }
+  return out;
+}
+
+/** Draft pre-filled with the filename suggestion for a new import. */
+export function suggestionDraft(name: string, subjects: readonly string[]): ClassifyValues {
+  const suggestion = suggestFromFilename(stemOf(name), [...subjects]);
+  return {
+    subject: suggestion.subject,
+    chapter: suggestion.chapter,
+    lesson: suggestion.lesson,
+    kind: suggestion.kind,
+    tags: [],
+    note: '',
+    schoolYear: null,
+    name,
+  };
+}
+
+/** Draft initialized from a stored record (edit screen). */
+export function draftFromFile(file: LibraryFile): ClassifyValues {
+  return {
+    subject: file.subject,
+    chapter: file.chapter,
+    lesson: file.lesson,
+    kind: file.kind,
+    tags: [...(file.tags ?? [])],
+    note: file.note ?? '',
+    schoolYear: file.schoolYear ?? null,
+    name: file.name,
+  };
+}
+
+/** Parse a chapter/lesson text input (Persian digits allowed) to a number or null. */
+export function parseChapterLesson(text: string): number | null {
+  const latin = latinDigits(text);
+  const digits = latin.replace(/[^\d]/g, '').slice(0, 2);
+  if (!digits) return null;
+  const value = Number.parseInt(digits, 10);
+  return Number.isFinite(value) && value >= 1 ? value : null;
+}
+
+/** Split a tags text input on commas (Latin or Persian) into a clean list. */
+export function parseTags(text: string): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const part of text.split(/[,،]/)) {
+    const tag = part.trim();
+    if (!tag) continue;
+    const key = matchKey(tag);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(tag);
+  }
+  return out;
+}
