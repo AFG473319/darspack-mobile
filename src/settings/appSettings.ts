@@ -7,6 +7,7 @@ import type { HintVotes } from '../core/suggest';
 const DETECT_KEY = 'darspack.detectFromContent';
 const LIBRARY_URI_KEY = 'darspack.libraryUri';
 const DOWNLOADS_URI_KEY = 'darspack.downloadsUri';
+const BACKUP_URI_KEY = 'darspack.backupUri';
 const HINT_VOTES_KEY = 'darspack.hintVotes';
 const SYNC_ADDRESS_KEY = 'darspack.syncAddress';
 const ONBOARDING_DONE_KEY = 'darspack.onboardingDone';
@@ -15,6 +16,8 @@ export interface AppSettings {
   detectFromContent: boolean;
   libraryUri: string | null;
   downloadsUri: string | null;
+  /** Folder backup ZIPs are written to, picked on first export. */
+  backupUri: string | null;
   /** Last desktop address used for sync (never the PIN). */
   syncAddress: string | null;
   /** The first-launch walkthrough only runs once. */
@@ -23,10 +26,11 @@ export interface AppSettings {
 
 export async function loadAppSettings(): Promise<AppSettings> {
   try {
-    const [detect, libraryUri, downloadsUri, syncAddress, onboardingDone] = await Promise.all([
+    const [detect, libraryUri, downloadsUri, backupUri, syncAddress, onboardingDone] = await Promise.all([
       AsyncStorage.getItem(DETECT_KEY),
       AsyncStorage.getItem(LIBRARY_URI_KEY),
       AsyncStorage.getItem(DOWNLOADS_URI_KEY),
+      AsyncStorage.getItem(BACKUP_URI_KEY),
       AsyncStorage.getItem(SYNC_ADDRESS_KEY),
       AsyncStorage.getItem(ONBOARDING_DONE_KEY),
     ]);
@@ -35,6 +39,7 @@ export async function loadAppSettings(): Promise<AppSettings> {
       detectFromContent: detect !== '0',
       libraryUri: libraryUri && libraryUri.length > 0 ? libraryUri : null,
       downloadsUri: downloadsUri && downloadsUri.length > 0 ? downloadsUri : null,
+      backupUri: backupUri && backupUri.length > 0 ? backupUri : null,
       syncAddress: syncAddress && syncAddress.length > 0 ? syncAddress : null,
       onboardingDone: onboardingDone === '1',
     };
@@ -43,6 +48,7 @@ export async function loadAppSettings(): Promise<AppSettings> {
       detectFromContent: true,
       libraryUri: null,
       downloadsUri: null,
+      backupUri: null,
       syncAddress: null,
       onboardingDone: false,
     };
@@ -88,6 +94,16 @@ export async function saveDownloadsUri(uri: string | null): Promise<void> {
   try {
     if (uri) await AsyncStorage.setItem(DOWNLOADS_URI_KEY, uri);
     else await AsyncStorage.removeItem(DOWNLOADS_URI_KEY);
+  } catch {
+    // Best-effort.
+  }
+}
+
+/** Persisted backup folder (SAF tree URI), picked on first export. */
+export async function saveBackupUri(uri: string | null): Promise<void> {
+  try {
+    if (uri) await AsyncStorage.setItem(BACKUP_URI_KEY, uri);
+    else await AsyncStorage.removeItem(BACKUP_URI_KEY);
   } catch {
     // Best-effort.
   }

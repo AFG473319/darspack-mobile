@@ -494,6 +494,30 @@ export async function saveRecordToDirectory(file: LibraryFile, dirUri: string): 
   return dest;
 }
 
+/**
+ * Write in-memory bytes into a user-picked folder (a SAF `content://`
+ * tree on Android, same contract as saveRecordToDirectory) under a
+ * fixed name, replacing any existing file with that name.
+ */
+export async function writeBytesToDirectory(
+  dirUri: string,
+  name: string,
+  bytes: Uint8Array,
+  mimeType: string,
+): Promise<File> {
+  const dir = new Directory(dirUri);
+  let dest: File;
+  try {
+    dest = dir.createFile(name, mimeType);
+  } catch {
+    dest = new File(dir, name);
+    if (dest.exists) dest.delete();
+    dest.create();
+  }
+  await dest.write(bytes);
+  return dest;
+}
+
 export interface PickedSource {
   uri: string;
   name: string;

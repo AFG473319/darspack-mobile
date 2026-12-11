@@ -55,6 +55,7 @@ import {
   setLibraryRoot,
   shareRecordFile,
   storedFileFor,
+  writeBytesToDirectory,
   writeStoredFile,
 } from './library/files';
 import {
@@ -78,6 +79,7 @@ import {
   loadHintVotes,
   saveOnboardingDone,
   saveDetectFromContent,
+  saveBackupUri,
   saveDownloadsUri,
   saveHintVotes,
   saveLibraryUri,
@@ -158,6 +160,7 @@ function AppShell(): JSX.Element {
   const [detectEnabled, setDetectEnabled] = useState(true);
   const [libraryUri, setLibraryUriState] = useState<string | null>(null);
   const [downloadsUri, setDownloadsUriState] = useState<string | null>(null);
+  const [backupUri, setBackupUriState] = useState<string | null>(null);
   const [syncAddress, setSyncAddress] = useState<string | null>(null);
   const [libraryBusy, setLibraryBusy] = useState<string | null>(null);
   const [detections, setDetections] = useState<Map<number, DetectionResult>>(new Map());
@@ -215,6 +218,7 @@ function AppShell(): JSX.Element {
         setLibraryRoot(settings.libraryUri);
         setLibraryUriState(settings.libraryUri);
         setDownloadsUriState(settings.downloadsUri);
+        setBackupUriState(settings.backupUri);
         setDetectEnabled(settings.detectFromContent);
         setSyncAddress(settings.syncAddress);
         setShowOnboarding(!settings.onboardingDone);
@@ -683,6 +687,19 @@ function AppShell(): JSX.Element {
       );
     });
 
+  /** One-time explanation before the system folder picker opens for backups. */
+  const confirmPickBackupFolder = (): Promise<boolean> =>
+    new Promise((resolve) => {
+      Alert.alert(
+        'ذخیرهٔ پشتیبان روی گوشی',
+        'پوشه‌ای را انتخاب کنید؛ فایل پشتیبان (ZIP) از این به بعد مستقیم آنجا ذخیره می‌شود و لازم نیست آن را جایی به اشتراک بگذاری.',
+        [
+          { text: 'لغو', style: 'cancel', onPress: () => resolve(false) },
+          { text: 'انتخاب پوشه', onPress: () => resolve(true) },
+        ],
+      );
+    });
+
   const handleSaveToDownloads = async (file: LibraryFile): Promise<void> => {
     if (!file.available) {
       throw new Error('فایل روی گوشی پیدا نشد.');
@@ -789,19 +806,34 @@ function AppShell(): JSX.Element {
           Alert.alert('ساخت پشتیبان', 'فایلی برای پشتیبان‌گیری پیدا نشد.');
           return;
         }
+        let uri = backupUri;
+        if (!uri) {
+          if (!(await confirmPickBackupFolder())) return;
+          const dir = await pickDownloadsDirectory();
+          if (!dir) return;
+          uri = dir.uri;
+          setBackupUriState(uri);
+          await saveBackupUri(uri);
+        }
         const stamp = new Date().toISOString().slice(0, 10);
-        const zipFile = new File(Paths.cache, `darspack-backup-${stamp}.zip`);
-        if (zipFile.exists) zipFile.delete();
-        zipFile.create();
-        await zipFile.write(bytes);
-        await Sharing.shareAsync(zipFile.uri, {
-          mimeType: 'application/zip',
-          dialogTitle: 'پشتیبان کتابخانهٔ درس‌پک',
-        });
-        if (missing > 0) {
+        const name = `darspack-backup-${stamp}.zip`;
+        try {
+          const dest = await writeBytesToDirectory(uri, name, bytes, 'application/zip');
           Alert.alert(
             'پشتیبان ساخته شد',
-            `${persianDigits(String(included))} فایل در پشتیبان است؛ ${persianDigits(String(missing))} فایل روی گوشی پیدا نشد و در پشتیبان نیست.`,
+            missing > 0
+              ? `پشتیبان «${dest.name}» در پوشهٔ انتخاب‌شده ذخیره شد؛ ${persianDigits(String(included))} فایل در آن است و ${persianDigits(String(missing))} فایل روی گوشی پیدا نشد و در پشتیبان نیست.`
+              : `پشتیبان «${dest.name}» در پوشهٔ انتخاب‌شده ذخیره شد.`,
+          );
+        } catch (e) {
+          // The picked folder may have lost access; forget it so the
+          // next export asks for the folder again.
+          setBackupUriState(null);
+          await saveBackupUri(null);
+          const message = e instanceof Error ? e.message : String(e);
+          Alert.alert(
+            'ساخت پشتیبان',
+            `ذخیرهٔ پشتیبان ناموفق بود؛ پوشهٔ انتخاب‌شده در دسترس نیست و دفعهٔ بعد دوباره انتخابش می‌کنی.\n\n${message.slice(0, 200)}`,
           );
         }
       })

@@ -284,7 +284,7 @@ export function SettingsScreen(props: SettingsScreenProps): JSX.Element {
         <Text style={styles.sectionTitle}>پشتیبان</Text>
         <View style={styles.card}>
           <Text style={styles.rowHint}>
-            یک فایل ZIP از همهٔ فایل‌ها و فهرست کتابخانه ساخته می‌شود؛ آن را جایی امن نگه دارید.
+            یک فایل ZIP از همهٔ فایل‌ها و فهرست کتابخانه ساخته و مستقیم روی گوشی، در پوشه‌ای که انتخاب می‌کنی، ذخیره می‌شود.
           </Text>
           <View style={styles.buttonRow}>
             <AnimatedPressable
