@@ -9,6 +9,7 @@
 import { useMemo, useState } from 'react';
 import type { JSX } from 'react';
 import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import type { MeasurableTarget } from './keyboard';
 import { ALLOWED_KINDS } from '../core/types';
 import type { FileKind } from '../core/types';
 import { parseChapterLesson, parseTags } from '../library/classify';
@@ -22,6 +23,8 @@ export interface ClassifyFormProps {
   subjects: readonly string[];
   showName?: boolean;
   showSchoolYear?: boolean;
+  /** Notified with the focused input so the host scroll view can reveal it. */
+  onFieldFocus?: (target: MeasurableTarget) => void;
 }
 
 function ChoiceChip({ label, active, onPress, styles }: { label: string; active: boolean; onPress: () => void; styles: ReturnType<typeof createStyles> }): JSX.Element {
@@ -37,9 +40,13 @@ function ChoiceChip({ label, active, onPress, styles }: { label: string; active:
   );
 }
 
-export function ClassifyForm({ values, onChange, subjects, showName, showSchoolYear }: ClassifyFormProps): JSX.Element {
+export function ClassifyForm({ values, onChange, subjects, showName, showSchoolYear, onFieldFocus }: ClassifyFormProps): JSX.Element {
   const { theme } = useTheme();
   const styles = useMemo(() => createStyles(theme), [theme]);
+  const handleFocus = onFieldFocus
+    ? (event: { currentTarget: unknown }): void =>
+        onFieldFocus(event.currentTarget as MeasurableTarget)
+    : undefined;
   const [subjectText, setSubjectText] = useState(values.subject ?? '');
   const [tagsText, setTagsText] = useState(values.tags.join('، '));
   const [yearText, setYearText] = useState(values.schoolYear ?? '');
@@ -56,6 +63,7 @@ export function ClassifyForm({ values, onChange, subjects, showName, showSchoolY
           <TextInput
             value={values.name}
             onChangeText={(text) => patch({ name: text })}
+            onFocus={handleFocus}
             style={styles.input}
             returnKeyType="done"
           />
@@ -72,6 +80,7 @@ export function ClassifyForm({ values, onChange, subjects, showName, showSchoolY
           }}
           placeholder="نام درس را بنویسید"
           placeholderTextColor={theme.faint}
+          onFocus={handleFocus}
           style={styles.input}
           returnKeyType="done"
         />
@@ -119,6 +128,7 @@ export function ClassifyForm({ values, onChange, subjects, showName, showSchoolY
             placeholder="—"
             placeholderTextColor={theme.faint}
             keyboardType="number-pad"
+            onFocus={handleFocus}
             style={[styles.input, styles.centerInput]}
           />
         </View>
@@ -130,6 +140,7 @@ export function ClassifyForm({ values, onChange, subjects, showName, showSchoolY
             placeholder="—"
             placeholderTextColor={theme.faint}
             keyboardType="number-pad"
+            onFocus={handleFocus}
             style={[styles.input, styles.centerInput]}
           />
         </View>
@@ -145,6 +156,7 @@ export function ClassifyForm({ values, onChange, subjects, showName, showSchoolY
           }}
           placeholder="با ویرگول جدا کنید"
           placeholderTextColor={theme.faint}
+          onFocus={handleFocus}
           style={styles.input}
           returnKeyType="done"
         />
@@ -157,6 +169,7 @@ export function ClassifyForm({ values, onChange, subjects, showName, showSchoolY
           onChangeText={(text) => patch({ note: text })}
           placeholder="یادداشت (اختیاری)"
           placeholderTextColor={theme.faint}
+          onFocus={handleFocus}
           style={[styles.input, styles.noteInput]}
           multiline
         />
@@ -173,6 +186,7 @@ export function ClassifyForm({ values, onChange, subjects, showName, showSchoolY
             }}
             placeholder="مثلاً ۱۴۰۴-۱۴۰۵"
             placeholderTextColor={theme.faint}
+            onFocus={handleFocus}
             style={styles.input}
             returnKeyType="done"
           />

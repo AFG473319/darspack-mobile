@@ -82,8 +82,15 @@ interface SubjectPair {
   name: string;
 }
 
+// One-entry memo: an import batch detects many files against the
+// same subject list, and rebuilding pairs re-normalizes every name
+// and alias per file.
+let subjectPairCache: { key: string; pairs: SubjectPair[] } | null = null;
+
 function subjectPairs(subjects: readonly string[] | undefined): SubjectPair[] {
   const names = subjects && subjects.length > 0 ? [...subjects] : [...DEFAULT_SUBJECTS];
+  const cacheKey = names.join('\u0001');
+  if (subjectPairCache && subjectPairCache.key === cacheKey) return subjectPairCache.pairs;
   const pairs: SubjectPair[] = names.map((name) => ({ key: matchKey(name), name }));
   const known = new Set(names.map((name) => matchKey(name)));
   for (const [alias, canonical] of Object.entries(SUBJECT_ALIASES)) {
@@ -92,6 +99,7 @@ function subjectPairs(subjects: readonly string[] | undefined): SubjectPair[] {
     }
   }
   pairs.sort((a, b) => b.key.length - a.key.length);
+  subjectPairCache = { key: cacheKey, pairs };
   return pairs;
 }
 

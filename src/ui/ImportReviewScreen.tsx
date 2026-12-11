@@ -7,8 +7,8 @@
  * under the «بدون درس» filter until classified. Suggestions from the
  * file name pre-fill each form but are only applied on save.
  */
-import { useMemo, useState } from 'react';
-import type { JSX } from 'react';
+import { useMemo, useRef, useState } from 'react';
+import type { ComponentRef, JSX } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { formatBytes } from '../core/format';
 import { persianDigits } from '../core/normalize';
@@ -21,6 +21,7 @@ import type { ClassifyValues } from '../library/classify';
 import type { LearnedHint } from '../core/suggest';
 import { BackBar } from './BackBar';
 import { ClassifyForm } from './ClassifyForm';
+import { useFocusedInputScroll, useKeyboardHeight } from './keyboard';
 import { useTheme } from './ThemeContext';
 import type { ThemeTokens } from './theme';
 
@@ -77,6 +78,9 @@ export function ImportReviewScreen({ files, subjects, issues, detections, learne
   }, []);
 
   const [drafts, setDrafts] = useState<Map<number, ClassifyValues>>(initialDrafts);
+  const scrollRef = useRef<ComponentRef<typeof ScrollView>>(null);
+  const keyboardHeight = useKeyboardHeight();
+  const focusScroll = useFocusedInputScroll(scrollRef, keyboardHeight);
 
   const updateDraft = (id: number, next: ClassifyValues): void => {
     setDrafts((prev) => {
@@ -90,7 +94,14 @@ export function ImportReviewScreen({ files, subjects, issues, detections, learne
     <View style={styles.root}>
       <BackBar title="دسته‌بندی فایل‌های تازه" onBack={onBack} />
 
-      <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
+      <ScrollView
+        ref={scrollRef}
+        onScroll={focusScroll.onScroll}
+        scrollEventThrottle={16}
+        keyboardShouldPersistTaps="handled"
+        contentContainerStyle={[styles.content, { paddingBottom: theme.spacing.xl + keyboardHeight }]}
+        showsVerticalScrollIndicator={false}
+      >
         <Text style={styles.intro}>
           {persianDigits(String(files.length))} فایل به کتابخانه اضافه شد. برای هر فایل درس و نوعش را
           انتخاب کن و «ذخیره» را بزن؛ اگر الآن نمی‌خواهی، برگرد — فایل‌ها بدون درس می‌مانند و بعداً
@@ -126,21 +137,24 @@ export function ImportReviewScreen({ files, subjects, issues, detections, learne
                 values={draft}
                 onChange={(next) => updateDraft(file.id, next)}
                 subjects={subjects}
+                onFieldFocus={focusScroll.onFieldFocus}
               />
             </View>
           );
         })}
       </ScrollView>
 
-      <View style={styles.footer}>
-        <Pressable
-          accessibilityRole="button"
-          onPress={() => onSaveAll(drafts)}
-          style={({ pressed }) => [styles.saveButton, pressed ? styles.savePressed : null]}
-        >
-          <Text style={styles.saveText}>ذخیره و پایان</Text>
-        </Pressable>
-      </View>
+      {keyboardHeight === 0 ? (
+        <View style={styles.footer}>
+          <Pressable
+            accessibilityRole="button"
+            onPress={() => onSaveAll(drafts)}
+            style={({ pressed }) => [styles.saveButton, pressed ? styles.savePressed : null]}
+          >
+            <Text style={styles.saveText}>ذخیره و پایان</Text>
+          </Pressable>
+        </View>
+      ) : null}
     </View>
   );
 }
