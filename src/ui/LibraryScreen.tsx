@@ -542,7 +542,7 @@ export function LibraryScreen({
 
       {/* File list */}
       <View style={styles.listWrap} ref={listWrapRef} {...listPanResponder.panHandlers}>
-      <FlatList<LibraryFile
+      <FlatList<LibraryFile>
         ref={listRef}
         data={visibleFiles}
         keyExtractor={(item) => String(item.id)}
