@@ -7,6 +7,7 @@ import type { JSX } from 'react';
 import { FlatList, Pressable, StyleSheet, Text, View } from 'react-native';
 import { formatBytes } from '../core/format';
 import type { LibraryFile } from '../core/types';
+import { RotateCcw, Trash2 } from 'lucide-react-native';
 import { BackBar } from './BackBar';
 import { useTheme } from './ThemeContext';
 import type { ThemeTokens } from './theme';
@@ -73,6 +74,7 @@ export function TrashScreen({ files, onBack, onRestore, onErase }: TrashScreenPr
                   onPress={() => onRestore(item.id)}
                   style={({ pressed }) => [styles.restoreButton, pressed ? styles.restorePressed : null]}
                 >
+                  <RotateCcw size={16} color={theme.accent} strokeWidth={2} />
                   <Text style={styles.restoreText}>بازیابی</Text>
                 </Pressable>
                 <Pressable
@@ -91,6 +93,7 @@ export function TrashScreen({ files, onBack, onRestore, onErase }: TrashScreenPr
                     pressed ? styles.erasePressed : null,
                   ]}
                 >
+                  <Trash2 size={16} color={confirming ? theme.danger : theme.muted} strokeWidth={2} />
                   <Text style={[styles.eraseText, confirming ? styles.eraseConfirmText : null]}>
                     {confirming ? 'مطمئنی؟ حذف همیشگی' : 'حذف همیشگی'}
                   </Text>
@@ -164,6 +167,9 @@ function createStyles(theme: ThemeTokens) {
     marginTop: theme.spacing.md,
   },
   restoreButton: {
+    flexDirection: 'row-reverse',
+    alignItems: 'center',
+    gap: theme.spacing.sm,
     borderColor: theme.accent,
     borderWidth: 1,
     borderRadius: theme.radius.sm,
@@ -181,6 +187,9 @@ function createStyles(theme: ThemeTokens) {
     lineHeight: 23,
   },
   eraseButton: {
+    flexDirection: 'row-reverse',
+    alignItems: 'center',
+    gap: theme.spacing.sm,
     borderColor: theme.border,
     borderWidth: 1,
     borderRadius: theme.radius.sm,

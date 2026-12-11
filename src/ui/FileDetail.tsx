@@ -17,6 +17,7 @@ import type { LibraryFile } from '../core/types';
 import type { FileIssue } from '../core/dedupe';
 import { formatBytes } from '../core/format';
 import { persianDigits } from '../core/normalize';
+import { FolderOpen, Pencil, Trash2 } from 'lucide-react-native';
 import { openRecordFile } from '../library/files';
 import { BackBar } from './BackBar';
 import { useTheme } from './ThemeContext';
@@ -179,9 +180,12 @@ export function FileDetail({ file, issue, onBack, onEdit, onTrash, onOpenFile }:
           {opening ? (
             <ActivityIndicator color={theme.onAccent} />
           ) : (
-            <Text style={[styles.primaryText, canOpen ? null : styles.primaryTextDisabled]}>
-              باز کردن فایل
-            </Text>
+            <>
+              <FolderOpen size={19} color={canOpen ? theme.onAccent : theme.muted} strokeWidth={2} />
+              <Text style={[styles.primaryText, canOpen ? null : styles.primaryTextDisabled]}>
+                باز کردن فایل
+              </Text>
+            </>
           )}
         </Pressable>
 
@@ -190,6 +194,7 @@ export function FileDetail({ file, issue, onBack, onEdit, onTrash, onOpenFile }:
           onPress={onEdit}
           style={({ pressed }) => [styles.secondaryButton, pressed ? styles.secondaryPressed : null]}
         >
+          <Pencil size={17} color={theme.text} strokeWidth={2} />
           <Text style={styles.secondaryText}>ویرایش اطلاعات</Text>
         </Pressable>
 
@@ -198,6 +203,7 @@ export function FileDetail({ file, issue, onBack, onEdit, onTrash, onOpenFile }:
           onPress={onTrash}
           style={({ pressed }) => [styles.dangerButton, pressed ? styles.dangerPressed : null]}
         >
+          <Trash2 size={17} color={theme.danger} strokeWidth={2} />
           <Text style={styles.dangerText}>انتقال به سطل زباله</Text>
         </Pressable>
 
@@ -364,6 +370,8 @@ function createStyles(theme: ThemeTokens) {
     textAlign: 'right',
   },
   primaryButton: {
+    flexDirection: 'row-reverse',
+    gap: theme.spacing.sm,
     backgroundColor: theme.accent,
     borderRadius: theme.radius.md,
     alignItems: 'center',
@@ -390,6 +398,8 @@ function createStyles(theme: ThemeTokens) {
     color: theme.muted,
   },
   secondaryButton: {
+    flexDirection: 'row-reverse',
+    gap: theme.spacing.sm,
     borderColor: theme.border,
     borderWidth: 1,
     borderRadius: theme.radius.md,
@@ -410,6 +420,8 @@ function createStyles(theme: ThemeTokens) {
     textAlign: 'right',
   },
   dangerButton: {
+    flexDirection: 'row-reverse',
+    gap: theme.spacing.sm,
     borderColor: theme.danger,
     borderWidth: 1,
     borderRadius: theme.radius.md,

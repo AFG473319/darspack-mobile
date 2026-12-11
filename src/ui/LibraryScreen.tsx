@@ -23,6 +23,7 @@ import { countBySubject, searchFiles, unclassifiedCount } from '../core/search';
 import { persianDigits } from '../core/normalize';
 import type { FileKind, LibraryFile } from '../core/types';
 import type { FileIssue } from '../core/dedupe';
+import { Plus, Settings as SettingsIcon, SlidersHorizontal, Trash2, X } from 'lucide-react-native';
 import { FileRow } from './FileRow';
 import { FilterSheet } from './FilterSheet';
 import type { SubjectFilter } from './FilterSheet';
@@ -37,6 +38,7 @@ export interface LibraryScreenProps {
   onAddFiles: () => void;
   onAddFolder: () => void;
   onOpenTrash: () => void;
+  onOpenSettings: () => void;
   onSelectFile: (file: LibraryFile) => void;
   onRevalidate: () => void;
 }
@@ -64,6 +66,7 @@ export function LibraryScreen({
   onAddFiles,
   onAddFolder,
   onOpenTrash,
+  onOpenSettings,
   onSelectFile,
   onRevalidate,
 }: LibraryScreenProps): JSX.Element {
@@ -127,16 +130,26 @@ export function LibraryScreen({
           onPress={onOpenTrash}
           style={({ pressed }) => [styles.ghostButton, pressed ? styles.ghostPressed : null]}
         >
+          <Trash2 size={16} color={theme.text} strokeWidth={2} />
           <Text style={styles.ghostText}>
             سطل زباله{trashCount > 0 ? ` (${fa(trashCount)})` : ''}
           </Text>
         </Pressable>
         <Pressable
           accessibilityRole="button"
+          accessibilityLabel="تنظیمات"
+          onPress={onOpenSettings}
+          style={({ pressed }) => [styles.iconButton, pressed ? styles.ghostPressed : null]}
+        >
+          <SettingsIcon size={19} color={theme.text} strokeWidth={2} />
+        </Pressable>
+        <Pressable
+          accessibilityRole="button"
           onPress={() => setAddPanelOpen((open) => !open)}
           style={({ pressed }) => [styles.addButton, pressed ? styles.addPressed : null]}
         >
-          <Text style={styles.addText}>＋ فایل</Text>
+          <Plus size={17} color={theme.onAccent} strokeWidth={2.6} />
+          <Text style={styles.addText}>فایل</Text>
         </Pressable>
       </View>
 
@@ -191,7 +204,7 @@ export function LibraryScreen({
             onPress={() => setQuery('')}
             style={styles.clearButton}
           >
-            <Text style={styles.clearText}>×</Text>
+            <X size={20} color={theme.faint} strokeWidth={2.2} />
           </Pressable>
         ) : null}
       </View>
@@ -202,6 +215,7 @@ export function LibraryScreen({
         onPress={() => setFilterOpen(true)}
         style={({ pressed }) => [styles.filterBar, pressed ? styles.filterBarPressed : null]}
       >
+        <SlidersHorizontal size={18} color={theme.accent} strokeWidth={2} />
         <Text style={styles.filterSummary} numberOfLines={1}>
           {summary}
           {hasActiveFilter ? ` · ${fa(visibleFiles.length)} نتیجه` : ''}
@@ -225,8 +239,8 @@ export function LibraryScreen({
       <FlatList<LibraryFile>
         data={visibleFiles}
         keyExtractor={(item) => String(item.id)}
-        renderItem={({ item }) => (
-          <FileRow file={item} issueKind={issues.get(item.id)?.kind ?? null} onPress={onSelectFile} />
+        renderItem={({ item, index }) => (
+          <FileRow file={item} issueKind={issues.get(item.id)?.kind ?? null} index={index} onPress={onSelectFile} />
         )}
         contentContainerStyle={styles.listContent}
         refreshControl={
@@ -345,12 +359,24 @@ function createStyles(theme: ThemeTokens) {
     textAlign: 'right',
   },
   ghostButton: {
+    flexDirection: 'row-reverse',
+    alignItems: 'center',
+    gap: theme.spacing.xs + 2,
     borderColor: theme.border,
     borderWidth: 1,
     borderRadius: theme.radius.sm,
     minHeight: 44,
     justifyContent: 'center',
     paddingHorizontal: theme.spacing.md,
+  },
+  iconButton: {
+    borderColor: theme.border,
+    borderWidth: 1,
+    borderRadius: theme.radius.sm,
+    width: 44,
+    height: 44,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   ghostPressed: {
     backgroundColor: theme.surface2,
@@ -363,6 +389,9 @@ function createStyles(theme: ThemeTokens) {
     textAlign: 'right',
   },
   addButton: {
+    flexDirection: 'row-reverse',
+    alignItems: 'center',
+    gap: theme.spacing.xs,
     backgroundColor: theme.accent,
     borderRadius: theme.radius.sm,
     minHeight: 44,
@@ -464,6 +493,7 @@ function createStyles(theme: ThemeTokens) {
   filterBar: {
     flexDirection: 'row-reverse',
     alignItems: 'center',
+    gap: theme.spacing.sm,
     backgroundColor: theme.surface,
     borderColor: theme.border,
     borderWidth: 1,

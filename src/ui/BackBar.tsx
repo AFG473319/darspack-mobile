@@ -6,6 +6,7 @@
 import { useMemo } from 'react';
 import type { JSX } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { ChevronRight } from 'lucide-react-native';
 import { useTheme } from './ThemeContext';
 import type { ThemeTokens } from './theme';
 
@@ -24,7 +25,8 @@ export function BackBar({ title, onBack }: BackBarProps): JSX.Element {
         onPress={onBack}
         style={({ pressed }) => [styles.backButton, pressed ? styles.backPressed : null]}
       >
-        <Text style={styles.backText}>‹ بازگشت</Text>
+        <ChevronRight size={18} color={theme.accent} strokeWidth={2.4} />
+        <Text style={styles.backText}>بازگشت</Text>
       </Pressable>
       {title ? (
         <Text style={styles.title} numberOfLines={1}>
@@ -48,6 +50,9 @@ function createStyles(theme: ThemeTokens) {
     gap: theme.spacing.sm,
   },
   backButton: {
+    flexDirection: 'row-reverse',
+    alignItems: 'center',
+    gap: theme.spacing.xs,
     minHeight: 44,
     justifyContent: 'center',
     paddingHorizontal: theme.spacing.sm,

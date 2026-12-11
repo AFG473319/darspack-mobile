@@ -2,9 +2,9 @@
  * One library file as an RTL list row: name, subject/kind/position/size
  * meta line, a duplicate/conflict flag, and an unavailable state.
  */
-import { useMemo } from 'react';
+import { useEffect, useMemo, useRef } from 'react';
 import type { JSX } from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { Animated, Pressable, StyleSheet, Text, View } from 'react-native';
 import { formatBytes } from '../core/format';
 import { persianDigits } from '../core/normalize';
 import type { LibraryFile } from '../core/types';
@@ -15,6 +15,7 @@ import type { ThemeTokens } from './theme';
 export interface FileRowProps {
   file: LibraryFile;
   issueKind?: FileIssueKind | null;
+  index?: number;
   onPress: (file: LibraryFile) => void;
 }
 
@@ -33,9 +34,21 @@ export function issueLabel(kind: FileIssueKind): string {
   return kind === 'duplicate' ? 'تکراری' : 'هم‌نام متفاوت';
 }
 
-export function FileRow({ file, issueKind, onPress }: FileRowProps): JSX.Element {
+export function FileRow({ file, issueKind, index = 0, onPress }: FileRowProps): JSX.Element {
   const { theme } = useTheme();
   const styles = useMemo(() => createStyles(theme), [theme]);
+
+  // Entrance: rows fade/rise in with a capped stagger when the list mounts.
+  const entrance = useRef(new Animated.Value(0)).current;
+  useEffect(() => {
+    entrance.setValue(0);
+    Animated.timing(entrance, {
+      toValue: 1,
+      duration: 260,
+      delay: Math.min(index, 10) * 40,
+      useNativeDriver: true,
+    }).start();
+  }, [entrance, index]);
   const metaParts: string[] = [file.subject ?? 'بدون درس'];
   const position = positionText(file);
   if (position) metaParts.push(position);
@@ -44,6 +57,19 @@ export function FileRow({ file, issueKind, onPress }: FileRowProps): JSX.Element
   const badgeColor = file.kind ? theme.kindColors[file.kind] : null;
 
   return (
+    <Animated.View
+      style={{
+        opacity: entrance,
+        transform: [
+          {
+            translateY: entrance.interpolate({
+              inputRange: [0, 1],
+              outputRange: [12, 0],
+            }),
+          },
+        ],
+      }}
+    >
     <Pressable
       accessibilityRole="button"
       onPress={() => onPress(file)}
@@ -79,6 +105,7 @@ export function FileRow({ file, issueKind, onPress }: FileRowProps): JSX.Element
         </View>
       ) : null}
     </Pressable>
+    </Animated.View>
   );
 }
 

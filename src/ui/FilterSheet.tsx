@@ -11,6 +11,7 @@ import { Modal, Pressable, ScrollView, StyleSheet, Text, View } from 'react-nati
 import { persianDigits } from '../core/normalize';
 import { ALLOWED_KINDS } from '../core/types';
 import type { FileKind } from '../core/types';
+import { Check } from 'lucide-react-native';
 import { useTheme } from './ThemeContext';
 import type { ThemeTokens } from './theme';
 
@@ -47,6 +48,7 @@ function OptionRow({
   onPress: () => void;
   styles: ReturnType<typeof createStyles>;
 }): JSX.Element {
+  const { theme } = useTheme();
   return (
     <Pressable
       accessibilityRole="button"
@@ -57,7 +59,7 @@ function OptionRow({
       <Text style={[styles.optionText, active ? styles.optionTextActive : null]}>{label}</Text>
       <View style={styles.optionEnd}>
         {count != null ? <Text style={styles.optionCount}>{fa(count)}</Text> : null}
-        {active ? <Text style={styles.check}>✓</Text> : null}
+        {active ? <Check size={16} color={theme.accent} strokeWidth={2.6} /> : null}
       </View>
     </Pressable>
   );

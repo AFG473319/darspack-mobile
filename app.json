@@ -2,7 +2,7 @@
   "expo": {
     "name": "درسپک",
     "slug": "darspack-mobile",
-    "version": "0.2.0",
+    "version": "0.3.0",
     "scheme": "darspack",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
@@ -34,7 +34,7 @@
     },
     "android": {
       "package": "ir.darspack.mobile",
-      "versionCode": 2,
+      "versionCode": 3,
       "adaptiveIcon": {
         "foregroundImage": "./assets/icon.png",
         "backgroundColor": "#000000"

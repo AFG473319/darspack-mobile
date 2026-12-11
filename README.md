@@ -15,7 +15,10 @@ DarsPack Mobile is the standalone Android app of the [DarsPack](https://github.c
 ## Features · امکانات
 
 - **Add files three ways:** the system file picker (multiple files at once), a whole folder, or «Share to درسپک» from other apps such as messengers and the file manager. Files are copied into the app-managed library and hashed (SHA-256) at import.
-- **Classify after every import:** a review step pre-fills subject, chapter and kind from a filename suggestion, and only applies them when you save. Files you skip stay visible under the «بدون درس» (no subject) filter and can be classified later. Metadata (subject, فصل, درس کتاب, kind, tags, note, school year) stays editable per file.
+- **Classify after every import:** a review step pre-fills subject, chapter and kind from a filename suggestion, and only applies them when you save. The subject is a free-text field with tap-to-fill suggestions, like the desktop combo: type any name, or pick one. Files you skip stay visible under the «بدون درس» (no subject) filter and can be classified later. Metadata (subject, فصل, درس کتاب, kind, tags, note, school year) stays editable per file.
+- **Content detection:** the first pages of PDFs (including /Title metadata), Office documents (docx/pptx/odt/odp) and plain-text files are sampled locally; subject, chapter and kind are suggested with a confidence hint, and high-confidence chapter/lesson/kind are stored immediately. Confirmed classifications also teach filename-token hints, so later files from the same class suggest themselves. The toggle lives in Settings.
+- **Appearance:** dark, light and green palettes matching the desktop themes, with an automatic mode that follows the system light/dark setting and manual overrides in Settings.
+- **Movable library and backups:** the library folder can be moved to a folder of your choice from Settings (files are copied over and verified before the switch), and the whole library can be exported to a ZIP backup and restored later with SHA-256 verification.
 - **Persian-aware search:** «فصل ۳» finds the same files as «فصل 3», and Arabic ي / ك match Persian ی / ک. Half-spaces (ZWNJ) are handled correctly. Kind and subject filters live in one filter sheet with counts.
 - **Duplicates are flagged, never deleted:** exact copies (same content) and same-name different-content pairs are marked in the list and explained on the detail screen, where you can jump between the grouped files and decide yourself.
 - **Trash with restore:** deleted files move to the in-app trash and can be restored; permanent deletion always asks for an explicit confirmation tap.
@@ -47,4 +50,4 @@ npm run ios         # expo start --ios
 
 ## Status · وضعیت
 
-Version 0.2.0: standalone on-device library — import by picker, folder or share intent; classification review with filename suggestions; Persian search and one filter sheet; duplicate/conflict flags; trash and restore.
+Version 0.3.0: standalone on-device library — import by picker, folder or share intent; classification review with filename and content suggestions; Persian search and one filter sheet; dark/light/green palettes with system-following mode; movable library folder; ZIP backup and restore; duplicate/conflict flags; trash and restore.
