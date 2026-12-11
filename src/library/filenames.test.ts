@@ -1,6 +1,14 @@
 import { describe, expect, it } from 'vitest';
 
-import { baseName, extensionOf, sanitizeFileName, stemOf, storedNameFor } from './filenames';
+import {
+  baseName,
+  ensureExtension,
+  extensionOf,
+  mimeTypeOf,
+  sanitizeFileName,
+  stemOf,
+  storedNameFor,
+} from './filenames';
 
 describe('sanitizeFileName', () => {
   it('keeps a normal Persian name intact', () => {
@@ -48,5 +56,24 @@ describe('storedNameFor / stemOf / extensionOf / baseName', () => {
   it('baseName takes the last component', () => {
     expect(baseName('/a/b/c.pdf')).toBe('c.pdf');
     expect(baseName('content://media/external/file/123')).toBe('123');
+  });
+
+  it('mimeTypeOf maps common extensions and misses unknown ones', () => {
+    expect(mimeTypeOf('جزوه.PDF')).toBe('application/pdf');
+    expect(mimeTypeOf('photo.jpg')).toBe('image/jpeg');
+    expect(mimeTypeOf('sheet.xlsx')).toBe(
+      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    );
+    expect(mimeTypeOf('video.mp4')).toBe('video/mp4');
+    expect(mimeTypeOf('notes.txt')).toBe('text/plain');
+    expect(mimeTypeOf('archive.weirdext')).toBe('');
+    expect(mimeTypeOf('noext')).toBe('');
+  });
+
+  it('ensureExtension appends a missing extension only', () => {
+    expect(ensureExtension('جزوه', '.pdf')).toBe('جزوه.pdf');
+    expect(ensureExtension('جزوه', 'pdf')).toBe('جزوه.pdf');
+    expect(ensureExtension('جزوه.pdf', '.docx')).toBe('جزوه.pdf');
+    expect(ensureExtension('جزوه', '')).toBe('جزوه');
   });
 });

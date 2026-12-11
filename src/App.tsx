@@ -39,19 +39,23 @@ import {
   migrateLibrary,
   moveRecordFile,
   pickBackupFile,
+  pickDownloadsDirectory,
   pickFiles,
   pickFolderFiles,
   readFileBytes,
   readStoredBytes,
   recordExists,
   sampleTextFor,
+  saveRecordToDirectory,
   setLibraryRoot,
+  shareRecordFile,
   writeStoredFile,
 } from './library/files';
 import {
   loadAppSettings,
   loadHintVotes,
   saveDetectFromContent,
+  saveDownloadsUri,
   saveHintVotes,
   saveLibraryUri,
 } from './settings/appSettings';
@@ -123,6 +127,7 @@ function AppShell(): JSX.Element {
   const [busy, setBusy] = useState<string | null>(null);
   const [detectEnabled, setDetectEnabled] = useState(true);
   const [libraryUri, setLibraryUriState] = useState<string | null>(null);
+  const [downloadsUri, setDownloadsUriState] = useState<string | null>(null);
   const [libraryBusy, setLibraryBusy] = useState<string | null>(null);
   const [detections, setDetections] = useState<Map<number, DetectionResult>>(new Map());
   const [hintVotes, setHintVotes] = useState<HintVotes>({});
@@ -160,6 +165,7 @@ function AppShell(): JSX.Element {
         if (cancelled) return;
         setLibraryRoot(settings.libraryUri);
         setLibraryUriState(settings.libraryUri);
+        setDownloadsUriState(settings.downloadsUri);
         setDetectEnabled(settings.detectFromContent);
         setHintVotes(votes);
         const files = saved.files.map((file) => ({
@@ -553,6 +559,52 @@ function AppShell(): JSX.Element {
     persist({ ...catalogRef.current, files });
   };
 
+  // ----- file actions from the detail screen -----
+  const handleShareFile = async (file: LibraryFile): Promise<void> => {
+    await shareRecordFile(file);
+  };
+
+  /** One-time explanation before the system folder picker opens. */
+  const confirmPickDownloadsFolder = (): Promise<boolean> =>
+    new Promise((resolve) => {
+      Alert.alert(
+        'ذخیره در دانلودها',
+        'پوشهٔ «دانلودها» (Downloads) گوشی را انتخاب کنید؛ فقط همین یک بار لازم است و فایل‌ها از این به بعد مستقیم آنجا ذخیره می‌شوند.',
+        [
+          { text: 'لغو', style: 'cancel', onPress: () => resolve(false) },
+          { text: 'انتخاب پوشه', onPress: () => resolve(true) },
+        ],
+      );
+    });
+
+  const handleSaveToDownloads = async (file: LibraryFile): Promise<void> => {
+    if (!file.available) {
+      throw new Error('فایل روی گوشی پیدا نشد.');
+    }
+    let uri = downloadsUri;
+    if (!uri) {
+      if (!(await confirmPickDownloadsFolder())) return;
+      const dir = await pickDownloadsDirectory();
+      if (!dir) return;
+      uri = dir.uri;
+      setDownloadsUriState(uri);
+      await saveDownloadsUri(uri);
+    }
+    try {
+      const dest = await saveRecordToDirectory(file, uri);
+      Alert.alert('ذخیره در دانلودها', `فایل «${dest.name}» در پوشهٔ دانلودها ذخیره شد.`);
+    } catch (e) {
+      // The picked folder may have lost access; forget it so the next
+      // tap asks for the folder again instead of failing forever.
+      setDownloadsUriState(null);
+      await saveDownloadsUri(null);
+      const message = e instanceof Error ? e.message : String(e);
+      throw new Error(
+        `ذخیره در دانلودها ناموفق بود؛ پوشهٔ انتخاب‌شده در دسترس نیست و دفعهٔ بعد دوباره انتخابش می‌کنی.\n\n${message.slice(0, 200)}`,
+      );
+    }
+  };
+
   // ----- settings: detection, library directory, backup -----
   const handleDetectChange = (enabled: boolean): void => {
     setDetectEnabled(enabled);
@@ -822,6 +874,8 @@ function AppShell(): JSX.Element {
             onEdit={() => setScreen({ name: 'edit', id: detailFile.id })}
             onTrash={() => handleTrash(detailFile.id)}
             onOpenFile={(id) => setScreen({ name: 'detail', id })}
+            onShare={handleShareFile}
+            onSaveToDownloads={handleSaveToDownloads}
           />
         ) : (
           <LibraryScreen

@@ -6,26 +6,30 @@ import type { HintVotes } from '../core/suggest';
 
 const DETECT_KEY = 'darspack.detectFromContent';
 const LIBRARY_URI_KEY = 'darspack.libraryUri';
+const DOWNLOADS_URI_KEY = 'darspack.downloadsUri';
 const HINT_VOTES_KEY = 'darspack.hintVotes';
 
 export interface AppSettings {
   detectFromContent: boolean;
   libraryUri: string | null;
+  downloadsUri: string | null;
 }
 
 export async function loadAppSettings(): Promise<AppSettings> {
   try {
-    const [detect, libraryUri] = await Promise.all([
+    const [detect, libraryUri, downloadsUri] = await Promise.all([
       AsyncStorage.getItem(DETECT_KEY),
       AsyncStorage.getItem(LIBRARY_URI_KEY),
+      AsyncStorage.getItem(DOWNLOADS_URI_KEY),
     ]);
     // Detection is a local-only suggestion aid; default on, user-toggleable.
     return {
       detectFromContent: detect !== '0',
       libraryUri: libraryUri && libraryUri.length > 0 ? libraryUri : null,
+      downloadsUri: downloadsUri && downloadsUri.length > 0 ? downloadsUri : null,
     };
   } catch {
-    return { detectFromContent: true, libraryUri: null };
+    return { detectFromContent: true, libraryUri: null, downloadsUri: null };
   }
 }
 
@@ -41,6 +45,16 @@ export async function saveLibraryUri(uri: string | null): Promise<void> {
   try {
     if (uri) await AsyncStorage.setItem(LIBRARY_URI_KEY, uri);
     else await AsyncStorage.removeItem(LIBRARY_URI_KEY);
+  } catch {
+    // Best-effort.
+  }
+}
+
+/** Persisted Downloads folder (SAF tree URI), picked on first save. */
+export async function saveDownloadsUri(uri: string | null): Promise<void> {
+  try {
+    if (uri) await AsyncStorage.setItem(DOWNLOADS_URI_KEY, uri);
+    else await AsyncStorage.removeItem(DOWNLOADS_URI_KEY);
   } catch {
     // Best-effort.
   }
