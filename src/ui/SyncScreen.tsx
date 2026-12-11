@@ -1,0 +1,894 @@
+/**
+ * LAN sync (همگام‌سازی با رایانه): connect to the desktop share
+ * server with its address + PIN, preview the two-way merge per file,
+ * then run it with progress and a result summary.
+ *
+ * Nothing moves before the preview is confirmed. Checkboxes default
+ * to checked; the totals (count + size per direction) follow the
+ * selection so a low-storage phone can drop big files. Metadata
+ * fills and conflicts are shown as information — fills always apply
+ * fill-blanks-only, conflicts keep this device's values.
+ */
+import { useMemo, useState } from 'react';
+import type { JSX } from 'react';
+import {
+  ActivityIndicator,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TextInput,
+  View,
+} from 'react-native';
+import { Check } from 'lucide-react-native';
+import { formatBytes } from '../core/format';
+import { persianDigits } from '../core/normalize';
+import {
+  parseSyncAddress,
+  syncErrorFa,
+  validPin,
+  SyncError,
+} from '../library/syncClient';
+import type {
+  MetaFill,
+  SkippedFile,
+  SyncPlan,
+  SyncProgress,
+  SyncResult,
+  SyncScalarField,
+  SyncSelection,
+} from '../library/syncPlan';
+import { fillIsEmpty } from '../library/syncPlan';
+import { BackBar } from './BackBar';
+import { useTheme } from './ThemeContext';
+import type { ThemeTokens } from './theme';
+
+export interface SyncScreenProps {
+  /** Last used desktop address (the PIN is never persisted). */
+  initialAddress: string | null;
+  onBack: () => void;
+  onConnect: (baseUrl: string, pin: string) => Promise<SyncPlan>;
+  onExecute: (
+    selection: SyncSelection,
+    onProgress: (progress: SyncProgress) => void,
+  ) => Promise<SyncResult>;
+  onCancel: () => void;
+  onRememberAddress: (baseUrl: string) => void;
+}
+
+type Phase =
+  | { kind: 'connect' }
+  | { kind: 'preview'; plan: SyncPlan }
+  | { kind: 'running'; progress: SyncProgress }
+  | { kind: 'result'; result: SyncResult };
+
+const FIELD_FA: Record<SyncScalarField, string> = {
+  subject: 'درس',
+  chapter: 'فصل',
+  lesson: 'درس کتاب',
+  kind: 'نوع فایل',
+  schoolYear: 'سال تحصیلی',
+  note: 'یادداشت',
+};
+
+const FIELD_ORDER: readonly SyncScalarField[] = [
+  'subject',
+  'chapter',
+  'lesson',
+  'kind',
+  'schoolYear',
+  'note',
+];
+
+function fa(n: number): string {
+  return persianDigits(String(n));
+}
+
+function fillFieldLabels(fill: MetaFill): string[] {
+  const labels: string[] = [];
+  for (const field of FIELD_ORDER) {
+    if (fill[field] !== undefined) labels.push(FIELD_FA[field]);
+  }
+  if (fill.addTags.length > 0) labels.push('برچسب‌ها');
+  return labels;
+}
+
+function skippedReasonFa(item: SkippedFile): string {
+  if (item.reason === 'no-hash') return 'شناسهٔ محتوای فایل مشخص نیست';
+  if (item.reason === 'missing-file') return 'فایل روی گوشی پیدا نشد';
+  return 'فایل روی رایانه در دسترس نیست';
+}
+
+export function SyncScreen(props: SyncScreenProps): JSX.Element {
+  const { theme } = useTheme();
+  const styles = useMemo(() => createStyles(theme), [theme]);
+  const { initialAddress, onBack, onConnect, onExecute, onCancel, onRememberAddress } = props;
+
+  const [phase, setPhase] = useState<Phase>({ kind: 'connect' });
+  const [address, setAddress] = useState(initialAddress ?? '');
+  const [pin, setPin] = useState('');
+  const [connectedBaseUrl, setConnectedBaseUrl] = useState('');
+  const [connectBusy, setConnectBusy] = useState(false);
+  const [errorText, setErrorText] = useState<string | null>(null);
+  const [checkedDownloads, setCheckedDownloads] = useState<ReadonlySet<string>>(new Set());
+  const [checkedUploads, setCheckedUploads] = useState<ReadonlySet<string>>(new Set());
+
+  const doConnect = async (): Promise<void> => {
+    setErrorText(null);
+    const baseUrl = parseSyncAddress(address);
+    if (!baseUrl) {
+      setErrorText(syncErrorFa('bad-address'));
+      return;
+    }
+    const normalizedPin = validPin(pin);
+    if (!normalizedPin) {
+      setErrorText(syncErrorFa('bad-pin'));
+      return;
+    }
+    setConnectBusy(true);
+    try {
+      const plan = await onConnect(baseUrl, normalizedPin);
+      onRememberAddress(baseUrl);
+      setConnectedBaseUrl(baseUrl);
+      setCheckedDownloads(new Set(plan.downloads.map((d) => d.sha256)));
+      setCheckedUploads(new Set(plan.uploads.map((u) => u.sha256)));
+      setPhase({ kind: 'preview', plan });
+    } catch (e) {
+      setErrorText(e instanceof SyncError ? syncErrorFa(e.code) : syncErrorFa('http'));
+    } finally {
+      setConnectBusy(false);
+    }
+  };
+
+  const toggle = (
+    checked: ReadonlySet<string>,
+    setChecked: (next: ReadonlySet<string>) => void,
+    sha: string,
+  ): void => {
+    const next = new Set(checked);
+    if (next.has(sha)) next.delete(sha);
+    else next.add(sha);
+    setChecked(next);
+  };
+
+  const doExecute = async (plan: SyncPlan): Promise<void> => {
+    const selection: SyncSelection = {
+      baseUrl: connectedBaseUrl,
+      pin: validPin(pin) ?? '',
+      downloads: plan.downloads.filter((d) => checkedDownloads.has(d.sha256)),
+      uploads: plan.uploads.filter((u) => checkedUploads.has(u.sha256)),
+      metadata: plan.metadata,
+    };
+    const total =
+      selection.downloads.length +
+      selection.uploads.length +
+      selection.metadata.filter((m) => !fillIsEmpty(m.toRemote) || !fillIsEmpty(m.toLocal)).length;
+    setPhase({
+      kind: 'running',
+      progress: { label: 'در حال آماده‌سازی…', done: 0, total, currentName: null },
+    });
+    try {
+      const result = await onExecute(selection, (progress) =>
+        setPhase({ kind: 'running', progress }),
+      );
+      setPhase({ kind: 'result', result });
+    } catch {
+      setErrorText(syncErrorFa('http'));
+      setPhase({ kind: 'preview', plan });
+    }
+  };
+
+  const checkboxRow = (
+    checked: boolean,
+    onToggle: () => void,
+    name: string,
+    meta: string,
+  ): JSX.Element => (
+    <Pressable
+      accessibilityRole="checkbox"
+      accessibilityState={{ checked }}
+      onPress={onToggle}
+      style={({ pressed }) => [styles.checkRow, pressed ? styles.checkRowPressed : null]}
+    >
+      <View style={[styles.checkBox, checked ? styles.checkBoxChecked : null]}>
+        {checked ? <Check size={14} color={theme.onAccent} strokeWidth={3} /> : null}
+      </View>
+      <View style={styles.checkRowText}>
+        <Text style={styles.checkName} numberOfLines={2}>
+          {name}
+        </Text>
+        <Text style={styles.checkMeta}>{meta}</Text>
+      </View>
+    </Pressable>
+  );
+
+  if (phase.kind === 'running') {
+    const { progress } = phase;
+    const percent =
+      progress.total > 0 ? Math.min(100, Math.round((progress.done / progress.total) * 100)) : 0;
+    return (
+      <View style={styles.root}>
+        <BackBar title="همگام‌سازی با رایانه" onBack={onBack} />
+        <View style={styles.runningBox}>
+          <ActivityIndicator size="large" color={theme.accent} />
+          <Text style={styles.runningLabel}>{progress.label}</Text>
+          {progress.currentName ? (
+            <Text style={styles.runningCurrent} numberOfLines={2}>
+              {progress.currentName}
+            </Text>
+          ) : null}
+          <Text style={styles.runningCount}>
+            {fa(progress.done)} از {fa(progress.total)}
+          </Text>
+          <View style={styles.progressTrack}>
+            <View style={[styles.progressFill, { width: `${percent}%` }]} />
+          </View>
+          <Pressable
+            accessibilityRole="button"
+            onPress={onCancel}
+            style={({ pressed }) => [styles.cancelButton, pressed ? styles.cancelPressed : null]}
+          >
+            <Text style={styles.cancelText}>لغو همگام‌سازی</Text>
+          </Pressable>
+          <Text style={styles.runningHint}>
+            فایل‌های تمام‌شده ذخیره می‌شوند؛ با لغو هم می‌توانی باقی‌مانده را بعداً همگام کنی.
+          </Text>
+        </View>
+      </View>
+    );
+  }
+
+  if (phase.kind === 'result') {
+    const { result } = phase;
+    return (
+      <View style={styles.root}>
+        <BackBar title="نتیجهٔ همگام‌سازی" onBack={onBack} />
+        <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
+          {result.cancelled ? (
+            <View style={styles.warningCard}>
+              <Text style={styles.warningText}>
+                همگام‌سازی لغو شد؛ فایل‌های تمام‌شده ذخیره شده‌اند و با اجرای دوباره،
+                باقی‌مانده‌ها همگام می‌شوند.
+              </Text>
+            </View>
+          ) : null}
+          <View style={styles.card}>
+            <View style={styles.statRow}>
+              <Text style={styles.rowTitle}>از رایانه دریافت شد</Text>
+              <Text style={styles.statValue}>{fa(result.downloaded)}</Text>
+            </View>
+            <View style={styles.statRow}>
+              <Text style={styles.rowTitle}>به رایانه فرستاده شد</Text>
+              <Text style={styles.statValue}>{fa(result.uploaded)}</Text>
+            </View>
+            <View style={styles.statRow}>
+              <Text style={styles.rowTitle}>اطلاعات روی این گوشی تکمیل شد</Text>
+              <Text style={styles.statValue}>{fa(result.metaLocal)}</Text>
+            </View>
+            <View style={styles.statRowLast}>
+              <Text style={styles.rowTitle}>اطلاعات روی رایانه تکمیل شد</Text>
+              <Text style={styles.statValue}>{fa(result.metaRemote)}</Text>
+            </View>
+          </View>
+
+          {result.failed.length > 0 ? (
+            <>
+              <Text style={styles.sectionTitle}>ناموفق‌ها</Text>
+              <View style={styles.card}>
+                {result.failed.map((failure, index) => (
+                  <View
+                    key={`${failure.name}-${index}`}
+                    style={index === result.failed.length - 1 ? styles.failRowLast : styles.failRow}
+                  >
+                    <Text style={styles.failName} numberOfLines={2}>
+                      {failure.name}
+                    </Text>
+                    <Text style={styles.failReason}>{failure.reason}</Text>
+                  </View>
+                ))}
+              </View>
+            </>
+          ) : null}
+        </ScrollView>
+        <View style={styles.footer}>
+          <Pressable
+            accessibilityRole="button"
+            onPress={() => {
+              setPhase({ kind: 'connect' });
+              void doConnect();
+            }}
+            style={({ pressed }) => [styles.primaryButton, pressed ? styles.primaryPressed : null]}
+          >
+            <Text style={styles.primaryText}>همگام‌سازی دوباره</Text>
+          </Pressable>
+          <Pressable
+            accessibilityRole="button"
+            onPress={onBack}
+            style={({ pressed }) => [styles.secondaryButton, pressed ? styles.secondaryPressed : null]}
+          >
+            <Text style={styles.secondaryText}>بازگشت</Text>
+          </Pressable>
+        </View>
+      </View>
+    );
+  }
+
+  if (phase.kind === 'preview') {
+    const { plan } = phase;
+    const selectedDownloads = plan.downloads.filter((d) => checkedDownloads.has(d.sha256));
+    const selectedUploads = plan.uploads.filter((u) => checkedUploads.has(u.sha256));
+    const downloadBytes = selectedDownloads.reduce((sum, d) => sum + d.size, 0);
+    const uploadBytes = selectedUploads.reduce((sum, u) => sum + u.size, 0);
+    const metaWork = plan.metaToLocalCount + plan.metaToRemoteCount;
+    const nothingToDo = selectedDownloads.length + selectedUploads.length === 0 && metaWork === 0;
+    const buttonLabel =
+      selectedDownloads.length + selectedUploads.length > 0
+        ? `همگام‌سازی (${fa(selectedDownloads.length + selectedUploads.length)} فایل)`
+        : 'تکمیل اطلاعات';
+
+    return (
+      <View style={styles.root}>
+        <BackBar title="پیش‌نمایش همگام‌سازی" onBack={onBack} />
+        <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
+          <Text style={styles.intro}>
+            هیچ فایلی تا وقتی «همگام‌سازی» را نزنی جابه‌جا نمی‌شود. حذف‌ها همگام نمی‌شوند؛
+            فایلی که در سطل زبالهٔ یکی از دو طرف است دوباره فرستاده نمی‌شود.
+          </Text>
+
+          {nothingToDo ? (
+            <View style={styles.infoCard}>
+              <Text style={styles.infoText}>
+                فایل تازه‌ای برای همگام‌سازی نیست؛ کتابخانهٔ دو طرف همگام است.
+              </Text>
+            </View>
+          ) : null}
+
+          {plan.downloads.length > 0 ? (
+            <>
+              <Text style={styles.sectionTitle}>
+                دریافت از رایانه ({fa(selectedDownloads.length)} از {fa(plan.downloads.length)} ·
+                مجموع {formatBytes(downloadBytes)})
+              </Text>
+              <View style={styles.card}>
+                {plan.downloads.map((item) => {
+                  const subjectText = item.remote.subject ? `درس: ${item.remote.subject}` : null;
+                  return checkboxRow(
+                    checkedDownloads.has(item.sha256),
+                    () => toggle(checkedDownloads, setCheckedDownloads, item.sha256),
+                    item.name,
+                    subjectText ? `${formatBytes(item.size)} · ${subjectText}` : formatBytes(item.size),
+                  );
+                })}
+              </View>
+            </>
+          ) : null}
+
+          {plan.uploads.length > 0 ? (
+            <>
+              <Text style={styles.sectionTitle}>
+                ارسال به رایانه ({fa(selectedUploads.length)} از {fa(plan.uploads.length)} ·
+                مجموع {formatBytes(uploadBytes)})
+              </Text>
+              <View style={styles.card}>
+                {plan.uploads.map((item) =>
+                  checkboxRow(
+                    checkedUploads.has(item.sha256),
+                    () => toggle(checkedUploads, setCheckedUploads, item.sha256),
+                    item.name,
+                    formatBytes(item.size),
+                  ),
+                )}
+              </View>
+            </>
+          ) : null}
+
+          {plan.metadata.some(
+            (m) => !fillIsEmpty(m.toLocal) || !fillIsEmpty(m.toRemote) || m.conflicts.length > 0,
+          ) ? (
+            <>
+              <Text style={styles.sectionTitle}>تکمیل اطلاعات فایل‌های مشترک</Text>
+              <View style={styles.card}>
+                {plan.metadata.map((entry) => {
+                  const toLocalLabels = fillFieldLabels(entry.toLocal);
+                  const toRemoteLabels = fillFieldLabels(entry.toRemote);
+                  return (
+                    <View key={entry.sha256} style={styles.metaEntry}>
+                      <Text style={styles.metaName} numberOfLines={2}>
+                        {entry.name}
+                      </Text>
+                      {toLocalLabels.length > 0 ? (
+                        <Text style={styles.metaLine}>
+                          از رایانه روی این گوشی پر می‌شود: {toLocalLabels.join('، ')}
+                        </Text>
+                      ) : null}
+                      {toRemoteLabels.length > 0 ? (
+                        <Text style={styles.metaLine}>
+                          از این گوشی روی رایانه پر می‌شود: {toRemoteLabels.join('، ')}
+                        </Text>
+                      ) : null}
+                      {entry.conflicts.map((conflict) => (
+                        <Text key={conflict.field} style={styles.conflictLine}>
+                          تضاد در {FIELD_FA[conflict.field]}: «{persianDigits(conflict.localValue)}»
+                          این گوشی می‌ماند، نه «{persianDigits(conflict.remoteValue)}» رایانه.
+                        </Text>
+                      ))}
+                    </View>
+                  );
+                })}
+              </View>
+            </>
+          ) : null}
+
+          {plan.sameContentDifferentName.length > 0 ? (
+            <>
+              <Text style={styles.sectionTitle}>محتوای یکسان، نام متفاوت</Text>
+              <View style={styles.card}>
+                {plan.sameContentDifferentName.map((item) => (
+                  <Text key={item.sha256} style={styles.metaLine}>
+                    {item.localName} — روی رایانه: {item.remoteName} (نام‌ها دست نمی‌خورند)
+                  </Text>
+                ))}
+              </View>
+            </>
+          ) : null}
+
+          {plan.skipped.length > 0 ? (
+            <>
+              <Text style={styles.sectionTitle}>ردشده‌ها ({fa(plan.skipped.length)})</Text>
+              <View style={styles.card}>
+                {plan.skipped.map((item, index) => (
+                  <Text
+                    key={`${item.sha256 ?? 'nohash'}-${item.name}-${index}`}
+                    style={styles.metaLine}
+                  >
+                    {item.name} — {skippedReasonFa(item)}
+                  </Text>
+                ))}
+              </View>
+            </>
+          ) : null}
+        </ScrollView>
+        <View style={styles.footer}>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityState={{ disabled: nothingToDo }}
+            disabled={nothingToDo}
+            onPress={() => void doExecute(plan)}
+            style={({ pressed }) => [
+              styles.primaryButton,
+              nothingToDo ? styles.primaryDisabled : null,
+              pressed && !nothingToDo ? styles.primaryPressed : null,
+            ]}
+          >
+            <Text style={styles.primaryText}>{buttonLabel}</Text>
+          </Pressable>
+          <Text style={styles.footerTotals}>
+            دریافت: {fa(selectedDownloads.length)} فایل ({formatBytes(downloadBytes)}) · ارسال:{' '}
+            {fa(selectedUploads.length)} فایل ({formatBytes(uploadBytes)})
+          </Text>
+        </View>
+      </View>
+    );
+  }
+
+  return (
+    <View style={styles.root}>
+      <BackBar title="همگام‌سازی با رایانه" onBack={onBack} />
+      <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
+        <Text style={styles.intro}>
+          کتابخانهٔ این گوشی و کتابخانهٔ رایانه دوطرفه همگام می‌شوند: فایل‌های تازهٔ هر دو طرف
+          ردوبدل می‌شود و اطلاعات خالی کامل می‌شود. نشانی و رمز را از پنجرهٔ «اشتراک‌گذاری» در
+          برنامهٔ روی رایانه بردارید؛ رمز ذخیره نمی‌شود.
+        </Text>
+
+        <View style={styles.card}>
+          <Text style={styles.label}>نشانی رایانه</Text>
+          <TextInput
+            value={address}
+            onChangeText={setAddress}
+            placeholder="192.168.1.20:8765"
+            placeholderTextColor={theme.faint}
+            style={[styles.input, styles.ltrInput]}
+            autoCapitalize="none"
+            autoCorrect={false}
+            returnKeyType="done"
+          />
+          <Text style={styles.label}>رمز (PIN)</Text>
+          <TextInput
+            value={pin}
+            onChangeText={setPin}
+            placeholder="رمز ۶ رقمی"
+            placeholderTextColor={theme.faint}
+            style={[styles.input, styles.ltrInput]}
+            keyboardType="number-pad"
+            secureTextEntry
+            returnKeyType="done"
+            onSubmitEditing={() => void doConnect()}
+          />
+          <Text style={styles.hint}>
+            هر دو دستگاه باید روی یک وای‌فای باشند و اشتراک‌گذاری در برنامهٔ روی رایانه روشن باشد.
+          </Text>
+          {errorText ? <Text style={styles.errorText}>{errorText}</Text> : null}
+        </View>
+      </ScrollView>
+      <View style={styles.footer}>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityState={{ disabled: connectBusy }}
+          disabled={connectBusy}
+          onPress={() => void doConnect()}
+          style={({ pressed }) => [
+            styles.primaryButton,
+            connectBusy ? styles.primaryDisabled : null,
+            pressed && !connectBusy ? styles.primaryPressed : null,
+          ]}
+        >
+          {connectBusy ? (
+            <View style={styles.busyRow}>
+              <ActivityIndicator color={theme.onAccent} />
+              <Text style={styles.primaryText}>در حال اتصال…</Text>
+            </View>
+          ) : (
+            <Text style={styles.primaryText}>اتصال و بررسی</Text>
+          )}
+        </Pressable>
+      </View>
+    </View>
+  );
+}
+
+function createStyles(theme: ThemeTokens) {
+  return StyleSheet.create({
+    root: {
+      flex: 1,
+      backgroundColor: theme.background,
+    },
+    content: {
+      paddingHorizontal: theme.spacing.lg,
+      paddingTop: theme.spacing.md,
+      paddingBottom: theme.spacing.xl,
+    },
+    intro: {
+      color: theme.muted,
+      fontFamily: theme.font.regular,
+      fontSize: 13.5,
+      lineHeight: 24,
+      textAlign: 'right',
+      marginBottom: theme.spacing.md,
+    },
+    sectionTitle: {
+      color: theme.muted,
+      fontFamily: theme.font.semiBold,
+      fontSize: 13,
+      lineHeight: 22,
+      textAlign: 'right',
+      marginTop: theme.spacing.lg,
+      marginBottom: theme.spacing.sm,
+    },
+    card: {
+      backgroundColor: theme.surface,
+      borderColor: theme.border,
+      borderWidth: 1,
+      borderRadius: theme.radius.lg,
+      padding: theme.spacing.md,
+    },
+    label: {
+      color: theme.text,
+      fontFamily: theme.font.semiBold,
+      fontSize: 13.5,
+      lineHeight: 23,
+      textAlign: 'right',
+      marginBottom: theme.spacing.xs + 2,
+      marginTop: theme.spacing.sm,
+    },
+    input: {
+      backgroundColor: theme.surface2,
+      borderColor: theme.border,
+      borderWidth: 1,
+      borderRadius: theme.radius.md,
+      color: theme.text,
+      fontFamily: theme.font.regular,
+      fontSize: 15,
+      lineHeight: 25,
+      minHeight: 50,
+      textAlign: 'right',
+      paddingHorizontal: theme.spacing.md,
+      paddingVertical: theme.spacing.sm + 2,
+    },
+    ltrInput: {
+      textAlign: 'left',
+    },
+    hint: {
+      color: theme.faint,
+      fontFamily: theme.font.regular,
+      fontSize: 12,
+      lineHeight: 20,
+      textAlign: 'right',
+      marginTop: theme.spacing.sm,
+    },
+    errorText: {
+      color: theme.danger,
+      fontFamily: theme.font.medium,
+      fontSize: 13,
+      lineHeight: 22,
+      textAlign: 'right',
+      marginTop: theme.spacing.sm,
+    },
+    checkRow: {
+      flexDirection: 'row-reverse',
+      alignItems: 'flex-start',
+      gap: theme.spacing.sm,
+      paddingVertical: theme.spacing.sm,
+      minHeight: 48,
+    },
+    checkRowPressed: {
+      opacity: 0.7,
+    },
+    checkBox: {
+      width: 24,
+      height: 24,
+      borderRadius: theme.radius.sm,
+      borderWidth: 1.5,
+      borderColor: theme.border,
+      backgroundColor: theme.surface2,
+      alignItems: 'center',
+      justifyContent: 'center',
+      marginTop: 2,
+    },
+    checkBoxChecked: {
+      backgroundColor: theme.accent,
+      borderColor: theme.accent,
+    },
+    checkRowText: {
+      flex: 1,
+      minWidth: 0,
+    },
+    checkName: {
+      color: theme.text,
+      fontFamily: theme.font.semiBold,
+      fontSize: 14,
+      lineHeight: 24,
+      textAlign: 'right',
+    },
+    checkMeta: {
+      color: theme.faint,
+      fontFamily: theme.font.regular,
+      fontSize: 12,
+      lineHeight: 20,
+      textAlign: 'right',
+      marginTop: 1,
+    },
+    metaEntry: {
+      paddingVertical: theme.spacing.sm,
+    },
+    metaName: {
+      color: theme.text,
+      fontFamily: theme.font.semiBold,
+      fontSize: 14,
+      lineHeight: 24,
+      textAlign: 'right',
+    },
+    metaLine: {
+      color: theme.muted,
+      fontFamily: theme.font.regular,
+      fontSize: 12.5,
+      lineHeight: 21,
+      textAlign: 'right',
+      marginTop: 2,
+    },
+    conflictLine: {
+      color: theme.warning,
+      fontFamily: theme.font.regular,
+      fontSize: 12.5,
+      lineHeight: 21,
+      textAlign: 'right',
+      marginTop: 2,
+    },
+    infoCard: {
+      backgroundColor: theme.surface,
+      borderColor: theme.border,
+      borderWidth: 1,
+      borderRadius: theme.radius.lg,
+      padding: theme.spacing.md,
+    },
+    infoText: {
+      color: theme.muted,
+      fontFamily: theme.font.regular,
+      fontSize: 13.5,
+      lineHeight: 23,
+      textAlign: 'right',
+    },
+    warningCard: {
+      backgroundColor: theme.warningBg,
+      borderColor: theme.warning,
+      borderWidth: 1,
+      borderRadius: theme.radius.lg,
+      padding: theme.spacing.md,
+      marginBottom: theme.spacing.md,
+    },
+    warningText: {
+      color: theme.text,
+      fontFamily: theme.font.regular,
+      fontSize: 13.5,
+      lineHeight: 23,
+      textAlign: 'right',
+    },
+    statRow: {
+      flexDirection: 'row-reverse',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      minHeight: 52,
+      borderBottomColor: theme.borderSoft,
+      borderBottomWidth: 1,
+    },
+    statRowLast: {
+      flexDirection: 'row-reverse',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      minHeight: 52,
+    },
+    rowTitle: {
+      color: theme.text,
+      fontFamily: theme.font.semiBold,
+      fontSize: 14,
+      lineHeight: 24,
+      textAlign: 'right',
+    },
+    statValue: {
+      color: theme.accent,
+      fontFamily: theme.font.semiBold,
+      fontSize: 15,
+      lineHeight: 25,
+    },
+    failRow: {
+      paddingVertical: theme.spacing.sm,
+      borderBottomColor: theme.borderSoft,
+      borderBottomWidth: 1,
+    },
+    failRowLast: {
+      paddingVertical: theme.spacing.sm,
+    },
+    failName: {
+      color: theme.text,
+      fontFamily: theme.font.semiBold,
+      fontSize: 13.5,
+      lineHeight: 23,
+      textAlign: 'right',
+    },
+    failReason: {
+      color: theme.danger,
+      fontFamily: theme.font.regular,
+      fontSize: 12.5,
+      lineHeight: 21,
+      textAlign: 'right',
+      marginTop: 1,
+    },
+    footer: {
+      paddingHorizontal: theme.spacing.lg,
+      paddingTop: theme.spacing.sm,
+      paddingBottom: theme.spacing.md,
+      borderTopColor: theme.borderSoft,
+      borderTopWidth: 1,
+      backgroundColor: theme.surface,
+      gap: theme.spacing.sm,
+    },
+    primaryButton: {
+      backgroundColor: theme.accent,
+      borderRadius: theme.radius.md,
+      alignItems: 'center',
+      justifyContent: 'center',
+      minHeight: 54,
+      paddingHorizontal: theme.spacing.lg,
+    },
+    primaryPressed: {
+      opacity: 0.85,
+    },
+    primaryDisabled: {
+      opacity: 0.45,
+    },
+    primaryText: {
+      color: theme.onAccent,
+      fontFamily: theme.font.bold,
+      fontSize: 15,
+      lineHeight: 26,
+      textAlign: 'right',
+    },
+    secondaryButton: {
+      borderColor: theme.border,
+      borderWidth: 1,
+      borderRadius: theme.radius.md,
+      backgroundColor: theme.surface2,
+      alignItems: 'center',
+      justifyContent: 'center',
+      minHeight: 48,
+      paddingHorizontal: theme.spacing.lg,
+    },
+    secondaryPressed: {
+      backgroundColor: theme.chipActive,
+    },
+    secondaryText: {
+      color: theme.text,
+      fontFamily: theme.font.medium,
+      fontSize: 14,
+      lineHeight: 24,
+    },
+    footerTotals: {
+      color: theme.muted,
+      fontFamily: theme.font.regular,
+      fontSize: 12.5,
+      lineHeight: 21,
+      textAlign: 'center',
+    },
+    busyRow: {
+      flexDirection: 'row-reverse',
+      alignItems: 'center',
+      gap: theme.spacing.sm,
+    },
+    runningBox: {
+      flex: 1,
+      alignItems: 'center',
+      justifyContent: 'center',
+      paddingHorizontal: theme.spacing.xl,
+      gap: theme.spacing.md,
+    },
+    runningLabel: {
+      color: theme.text,
+      fontFamily: theme.font.semiBold,
+      fontSize: 15,
+      lineHeight: 25,
+      textAlign: 'center',
+    },
+    runningCurrent: {
+      color: theme.muted,
+      fontFamily: theme.font.regular,
+      fontSize: 13,
+      lineHeight: 22,
+      textAlign: 'center',
+    },
+    runningCount: {
+      color: theme.accent,
+      fontFamily: theme.font.semiBold,
+      fontSize: 14,
+      lineHeight: 24,
+      textAlign: 'center',
+    },
+    progressTrack: {
+      width: '100%',
+      height: 8,
+      borderRadius: theme.radius.pill,
+      backgroundColor: theme.surface2,
+      borderColor: theme.border,
+      borderWidth: 1,
+      overflow: 'hidden',
+    },
+    progressFill: {
+      height: '100%',
+      backgroundColor: theme.accent,
+    },
+    cancelButton: {
+      borderColor: theme.danger,
+      borderWidth: 1,
+      borderRadius: theme.radius.md,
+      minHeight: 48,
+      justifyContent: 'center',
+      paddingHorizontal: theme.spacing.lg,
+      marginTop: theme.spacing.sm,
+    },
+    cancelPressed: {
+      backgroundColor: theme.dangerBg,
+    },
+    cancelText: {
+      color: theme.danger,
+      fontFamily: theme.font.semiBold,
+      fontSize: 14,
+      lineHeight: 24,
+    },
+    runningHint: {
+      color: theme.faint,
+      fontFamily: theme.font.regular,
+      fontSize: 12.5,
+      lineHeight: 21,
+      textAlign: 'center',
+    },
+  });
+}

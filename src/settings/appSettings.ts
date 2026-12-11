@@ -8,34 +8,48 @@ const DETECT_KEY = 'darspack.detectFromContent';
 const LIBRARY_URI_KEY = 'darspack.libraryUri';
 const DOWNLOADS_URI_KEY = 'darspack.downloadsUri';
 const HINT_VOTES_KEY = 'darspack.hintVotes';
+const SYNC_ADDRESS_KEY = 'darspack.syncAddress';
 
 export interface AppSettings {
   detectFromContent: boolean;
   libraryUri: string | null;
   downloadsUri: string | null;
+  /** Last desktop address used for sync (never the PIN). */
+  syncAddress: string | null;
 }
 
 export async function loadAppSettings(): Promise<AppSettings> {
   try {
-    const [detect, libraryUri, downloadsUri] = await Promise.all([
+    const [detect, libraryUri, downloadsUri, syncAddress] = await Promise.all([
       AsyncStorage.getItem(DETECT_KEY),
       AsyncStorage.getItem(LIBRARY_URI_KEY),
       AsyncStorage.getItem(DOWNLOADS_URI_KEY),
+      AsyncStorage.getItem(SYNC_ADDRESS_KEY),
     ]);
     // Detection is a local-only suggestion aid; default on, user-toggleable.
     return {
       detectFromContent: detect !== '0',
       libraryUri: libraryUri && libraryUri.length > 0 ? libraryUri : null,
       downloadsUri: downloadsUri && downloadsUri.length > 0 ? downloadsUri : null,
+      syncAddress: syncAddress && syncAddress.length > 0 ? syncAddress : null,
     };
   } catch {
-    return { detectFromContent: true, libraryUri: null, downloadsUri: null };
+    return { detectFromContent: true, libraryUri: null, downloadsUri: null, syncAddress: null };
   }
 }
 
 export async function saveDetectFromContent(enabled: boolean): Promise<void> {
   try {
     await AsyncStorage.setItem(DETECT_KEY, enabled ? '1' : '0');
+  } catch {
+    // Best-effort.
+  }
+}
+
+export async function saveSyncAddress(address: string | null): Promise<void> {
+  try {
+    if (address) await AsyncStorage.setItem(SYNC_ADDRESS_KEY, address);
+    else await AsyncStorage.removeItem(SYNC_ADDRESS_KEY);
   } catch {
     // Best-effort.
   }

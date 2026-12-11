@@ -1,0 +1,509 @@
+/**
+ * LAN sync planning (همگام‌سازی) — pure diff of the local catalog
+ * against a desktop sync manifest.
+ *
+ * Identity is the content hash (SHA-256, lowercase): one transfer unit
+ * per hash, however many catalog rows share it. Planning only decides
+ * what would move; nothing here touches disk or network.
+ *
+ * Merge rules:
+ * - Downloads: hashes active on the desktop, not active here, and not
+ *   in this device's trash. Uploads mirror that. A trashed hash on
+ *   either side suppresses re-offering the file to that side, but
+ *   deletions themselves never propagate — the other copy is untouched.
+ * - Metadata for hashes active on both sides merges fill-blanks-only:
+ *   a blank field takes the other side's value, two different
+ *   non-blank values are a conflict (each side keeps its own), and
+ *   tags merge by union. File names never merge.
+ * - Files that cannot take part (no hash, no stored copy here,
+ *   unavailable on the desktop) are reported as skipped, never guessed
+ *   and never blocking the rest.
+ */
+import { matchKey } from '../core/normalize';
+import { resolveKind, type FileKind, type LibraryFile } from '../core/types';
+
+/** Classification fields that travel with a synced file. */
+export interface SyncMetaValues {
+  subject: string | null;
+  chapter: number | null;
+  lesson: number | null;
+  kind: FileKind | null;
+  schoolYear: string | null;
+  note: string;
+  tags: string[];
+}
+
+/** One desktop library entry from the sync manifest (one per hash). */
+export interface RemoteFile extends SyncMetaValues {
+  sha256: string;
+  /** Desktop row id used by the file-download endpoint. */
+  id: number;
+  name: string;
+  size: number;
+  /** Whether the desktop copy is present for download. */
+  available: boolean;
+  importedAt: string | null;
+}
+
+/** A content hash the desktop side has deleted (suppression only). */
+export interface RemoteTrashed {
+  sha256: string;
+  name: string;
+  size: number;
+  deletedAt: string;
+}
+
+export interface RemoteManifest {
+  files: RemoteFile[];
+  trashed: RemoteTrashed[];
+}
+
+export type SyncScalarField =
+  | 'subject'
+  | 'chapter'
+  | 'lesson'
+  | 'kind'
+  | 'schoolYear'
+  | 'note';
+
+const SCALAR_FIELDS: readonly SyncScalarField[] = [
+  'subject',
+  'chapter',
+  'lesson',
+  'kind',
+  'schoolYear',
+  'note',
+];
+
+/** Blank-side fills for one direction; absent field = no fill. */
+export interface MetaFill {
+  subject?: string;
+  chapter?: number;
+  lesson?: number;
+  kind?: FileKind;
+  schoolYear?: string;
+  note?: string;
+  /** Tags the receiving side lacks (union merge). */
+  addTags: string[];
+}
+
+export interface MetaConflict {
+  field: SyncScalarField;
+  /** Display text of this device's value. */
+  localValue: string;
+  /** Display text of the desktop value. */
+  remoteValue: string;
+}
+
+/** Metadata merge plan for one hash active on both sides. */
+export interface MetaMergeEntry {
+  sha256: string;
+  /** Local representative name (rows sharing a hash keep their own names). */
+  name: string;
+  /** Fill blanks on this device from the desktop values. */
+  toLocal: MetaFill;
+  /** Fill blanks on the desktop (sent back as a sync-meta record). */
+  toRemote: MetaFill;
+  /** This device's full record for the hash, for the sync-meta call. */
+  remotePayload: SyncMetaRecord;
+  conflicts: MetaConflict[];
+}
+
+/** Full local metadata record sent to the desktop sync-meta endpoint. */
+export interface SyncMetaRecord extends SyncMetaValues {
+  sha256: string;
+}
+
+export interface DownloadCandidate {
+  sha256: string;
+  remoteId: number;
+  name: string;
+  size: number;
+  remote: RemoteFile;
+}
+
+export interface UploadCandidate {
+  sha256: string;
+  localId: number;
+  name: string;
+  size: number;
+}
+
+export type SkippedReason = 'no-hash' | 'missing-file' | 'unavailable';
+
+export interface SkippedFile {
+  sha256: string | null;
+  name: string;
+  side: 'local' | 'remote';
+  reason: SkippedReason;
+}
+
+export interface NameDifference {
+  sha256: string;
+  localName: string;
+  remoteName: string;
+}
+
+export interface SyncPlan {
+  downloads: DownloadCandidate[];
+  uploads: UploadCandidate[];
+  metadata: MetaMergeEntry[];
+  /** Every conflict across the metadata entries, flattened. */
+  conflicts: Array<MetaConflict & { sha256: string; name: string }>;
+  skipped: SkippedFile[];
+  /** Same content under different names (reported only; names never merge). */
+  sameContentDifferentName: NameDifference[];
+  downloadBytes: number;
+  uploadBytes: number;
+  /** Hashes with at least one fill towards this device. */
+  metaToLocalCount: number;
+  /** Hashes with at least one fill towards the desktop. */
+  metaToRemoteCount: number;
+}
+
+/** Confirmed execution input built from the preview selection. */
+export interface SyncSelection {
+  baseUrl: string;
+  pin: string;
+  downloads: DownloadCandidate[];
+  uploads: UploadCandidate[];
+  metadata: MetaMergeEntry[];
+}
+
+export interface SyncFailure {
+  name: string;
+  reason: string;
+}
+
+export interface SyncResult {
+  downloaded: number;
+  uploaded: number;
+  /** Hashes whose local record gained at least one filled field/tag. */
+  metaLocal: number;
+  /** Hashes where the desktop applied at least one filled field/tag. */
+  metaRemote: number;
+  failed: SyncFailure[];
+  cancelled: boolean;
+}
+
+export interface SyncProgress {
+  label: string;
+  done: number;
+  total: number;
+  currentName: string | null;
+}
+
+/** Normalized content hash ('' when the record has none). */
+export function normalizeHash(hash: string | null | undefined): string {
+  return typeof hash === 'string' ? hash.trim().toLowerCase() : '';
+}
+
+/** The classification values of a local record. */
+export function metaValuesOfFile(file: LibraryFile): SyncMetaValues {
+  return {
+    subject: file.subject ?? null,
+    chapter: file.chapter ?? null,
+    lesson: file.lesson ?? null,
+    kind: file.kind ?? null,
+    schoolYear: file.schoolYear ?? null,
+    note: file.note ?? '',
+    tags: file.tags ?? [],
+  };
+}
+
+function isBlankField(field: SyncScalarField, value: unknown): boolean {
+  if (field === 'note') return typeof value !== 'string' || !value.trim();
+  if (field === 'subject' || field === 'schoolYear') {
+    return typeof value !== 'string' || !value.trim();
+  }
+  return value === null || value === undefined;
+}
+
+function sameValue(field: SyncScalarField, a: unknown, b: unknown): boolean {
+  if (field === 'subject') return matchKey(String(a)) === matchKey(String(b));
+  if (field === 'kind') return resolveKind(a) === resolveKind(b);
+  if (field === 'chapter' || field === 'lesson') return a === b;
+  return String(a).trim() === String(b).trim();
+}
+
+function displayValue(field: SyncScalarField, value: unknown): string {
+  if (value === null || value === undefined) return '';
+  if (field === 'kind') return resolveKind(value) ?? String(value);
+  return String(value);
+}
+
+function tagKeys(tags: readonly string[]): Set<string> {
+  const keys = new Set<string>();
+  for (const tag of tags) {
+    if (typeof tag === 'string' && tag.trim()) keys.add(matchKey(tag));
+  }
+  return keys;
+}
+
+function addedTags(
+  ownTags: readonly string[],
+  otherTags: readonly string[],
+): string[] {
+  const own = tagKeys(ownTags);
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const tag of otherTags) {
+    if (typeof tag !== 'string' || !tag.trim()) continue;
+    const key = matchKey(tag);
+    if (!key || own.has(key) || seen.has(key)) continue;
+    seen.add(key);
+    out.push(tag);
+  }
+  return out;
+}
+
+/** Whether a fill would change anything on the receiving side. */
+export function fillIsEmpty(fill: MetaFill): boolean {
+  return (
+    fill.addTags.length === 0 &&
+    fill.subject === undefined &&
+    fill.chapter === undefined &&
+    fill.lesson === undefined &&
+    fill.kind === undefined &&
+    fill.schoolYear === undefined &&
+    fill.note === undefined
+  );
+}
+
+interface PairMerge {
+  toLocal: MetaFill;
+  toRemote: MetaFill;
+  conflicts: MetaConflict[];
+}
+
+function mergePair(local: SyncMetaValues, remote: SyncMetaValues): PairMerge {
+  const toLocal: MetaFill = { addTags: [] };
+  const toRemote: MetaFill = { addTags: [] };
+  const conflicts: MetaConflict[] = [];
+  for (const field of SCALAR_FIELDS) {
+    const localValue = local[field];
+    const remoteValue = remote[field];
+    const localBlank = isBlankField(field, localValue);
+    const remoteBlank = isBlankField(field, remoteValue);
+    if (localBlank && !remoteBlank) {
+      (toLocal as unknown as Record<string, unknown>)[field] = remoteValue;
+    } else if (remoteBlank && !localBlank) {
+      (toRemote as unknown as Record<string, unknown>)[field] = localValue;
+    } else if (!localBlank && !remoteBlank && !sameValue(field, localValue, remoteValue)) {
+      conflicts.push({
+        field,
+        localValue: displayValue(field, localValue),
+        remoteValue: displayValue(field, remoteValue),
+      });
+    }
+  }
+  toLocal.addTags = addedTags(local.tags, remote.tags);
+  toRemote.addTags = addedTags(remote.tags, local.tags);
+  return { toLocal, toRemote, conflicts };
+}
+
+/**
+ * Apply a planned fill to one local record. Fill-blanks-only: a
+ * non-blank local value is never overwritten, tags merge by union.
+ * Returns the same record when nothing changes.
+ */
+export function applyMetaFillLocal(file: LibraryFile, fill: MetaFill): LibraryFile {
+  const next: LibraryFile = { ...file };
+  let changed = false;
+  const fillValues = fill as unknown as Record<string, unknown>;
+  const writable = next as unknown as Record<string, unknown>;
+  for (const field of SCALAR_FIELDS) {
+    const value = fillValues[field];
+    if (value === undefined) continue;
+    if (!isBlankField(field, next[field])) continue;
+    writable[field] = value;
+    changed = true;
+  }
+  if (fill.addTags.length > 0) {
+    const merged = [...(next.tags ?? [])];
+    const keys = tagKeys(merged);
+    for (const tag of fill.addTags) {
+      const key = matchKey(tag);
+      if (key && !keys.has(key)) {
+        keys.add(key);
+        merged.push(tag);
+        changed = true;
+      }
+    }
+    if (changed && merged.length > 0) next.tags = merged;
+  }
+  return changed ? next : file;
+}
+
+function filledScore(values: SyncMetaValues): number {
+  let score = 0;
+  for (const field of SCALAR_FIELDS) {
+    if (!isBlankField(field, values[field])) score += 1;
+  }
+  return score + (values.tags.some((t) => t.trim()) ? 1 : 0);
+}
+
+/**
+ * Representative row for a hash shared by several local rows: the most
+ * completely classified available copy, then the lowest id — the same
+ * deterministic pick the desktop manifest makes.
+ */
+function representative(group: LibraryFile[], usableOnly: boolean): LibraryFile {
+  const pool = usableOnly ? group.filter((f) => f.available !== false) : group;
+  const candidates = pool.length > 0 ? pool : group;
+  let best = candidates[0] as LibraryFile;
+  let bestScore = -1;
+  for (const file of candidates) {
+    const score = filledScore(metaValuesOfFile(file));
+    if (score > bestScore || (score === bestScore && file.id < best.id)) {
+      best = file;
+      bestScore = score;
+    }
+  }
+  return best;
+}
+
+function compareNames(a: string, b: string): number {
+  const ka = matchKey(a);
+  const kb = matchKey(b);
+  return ka < kb ? -1 : ka > kb ? 1 : 0;
+}
+
+/**
+ * Diff the local catalog against a desktop manifest into a sync plan.
+ * Local rows arrive with hashes already backfilled by the caller;
+ * anything still hashless (or without a usable copy) lands in
+ * `skipped` instead of the transfer lists.
+ */
+export function planSync(
+  localFiles: readonly LibraryFile[],
+  remote: RemoteManifest,
+): SyncPlan {
+  const localTrashedHashes = new Set<string>();
+  const localByHash = new Map<string, LibraryFile[]>();
+  const skipped: SkippedFile[] = [];
+
+  for (const file of localFiles) {
+    const hash = normalizeHash(file.hash);
+    if (file.deletedAt) {
+      if (hash) localTrashedHashes.add(hash);
+      continue;
+    }
+    if (!hash) {
+      skipped.push({ sha256: null, name: file.name, side: 'local', reason: 'no-hash' });
+      continue;
+    }
+    const group = localByHash.get(hash);
+    if (group) group.push(file);
+    else localByHash.set(hash, [file]);
+  }
+
+  const remoteByHash = new Map<string, RemoteFile>();
+  for (const entry of remote.files) {
+    const hash = normalizeHash(entry.sha256);
+    if (hash && !remoteByHash.has(hash)) remoteByHash.set(hash, entry);
+  }
+  const remoteTrashedHashes = new Set<string>();
+  for (const entry of remote.trashed) {
+    const hash = normalizeHash(entry.sha256);
+    if (hash && !remoteByHash.has(hash)) remoteTrashedHashes.add(hash);
+  }
+
+  const downloads: DownloadCandidate[] = [];
+  const uploads: UploadCandidate[] = [];
+  const metadata: MetaMergeEntry[] = [];
+  const conflicts: SyncPlan['conflicts'] = [];
+  const sameContentDifferentName: NameDifference[] = [];
+
+  for (const [hash, remoteFile] of remoteByHash) {
+    const localGroup = localByHash.get(hash);
+    if (localGroup && localGroup.length > 0) {
+      const localRep = representative(localGroup, false);
+      const localMeta = metaValuesOfFile(localRep);
+      const remoteMeta: SyncMetaValues = {
+        subject: remoteFile.subject,
+        chapter: remoteFile.chapter,
+        lesson: remoteFile.lesson,
+        kind: remoteFile.kind,
+        schoolYear: remoteFile.schoolYear,
+        note: remoteFile.note,
+        tags: remoteFile.tags,
+      };
+      const pair = mergePair(localMeta, remoteMeta);
+      if (
+        !fillIsEmpty(pair.toLocal) ||
+        !fillIsEmpty(pair.toRemote) ||
+        pair.conflicts.length > 0
+      ) {
+        metadata.push({
+          sha256: hash,
+          name: localRep.name,
+          toLocal: pair.toLocal,
+          toRemote: pair.toRemote,
+          remotePayload: { sha256: hash, ...localMeta },
+          conflicts: pair.conflicts,
+        });
+        for (const conflict of pair.conflicts) {
+          conflicts.push({ ...conflict, sha256: hash, name: localRep.name });
+        }
+      }
+      const localImportName = localRep.originalName ?? localRep.name;
+      if (matchKey(localImportName) !== matchKey(remoteFile.name)) {
+        sameContentDifferentName.push({
+          sha256: hash,
+          localName: localRep.name,
+          remoteName: remoteFile.name,
+        });
+      }
+      continue;
+    }
+    if (localTrashedHashes.has(hash)) continue; // trashed here: not offered back
+    if (!remoteFile.available || remoteFile.id < 1) {
+      skipped.push({
+        sha256: hash,
+        name: remoteFile.name,
+        side: 'remote',
+        reason: 'unavailable',
+      });
+      continue;
+    }
+    downloads.push({
+      sha256: hash,
+      remoteId: remoteFile.id,
+      name: remoteFile.name,
+      size: remoteFile.size,
+      remote: remoteFile,
+    });
+  }
+
+  for (const [hash, group] of localByHash) {
+    if (remoteByHash.has(hash)) continue; // handled as metadata above
+    if (remoteTrashedHashes.has(hash)) continue; // trashed there: not sent back
+    const usable = group.some((f) => f.available !== false);
+    const rep = representative(group, true);
+    if (!usable) {
+      skipped.push({ sha256: hash, name: rep.name, side: 'local', reason: 'missing-file' });
+      continue;
+    }
+    uploads.push({ sha256: hash, localId: rep.id, name: rep.name, size: rep.size });
+  }
+
+  downloads.sort((a, b) => compareNames(a.name, b.name));
+  uploads.sort((a, b) => compareNames(a.name, b.name));
+  metadata.sort((a, b) => compareNames(a.name, b.name));
+  skipped.sort((a, b) => compareNames(a.name, b.name));
+  sameContentDifferentName.sort((a, b) => compareNames(a.localName, b.localName));
+
+  return {
+    downloads,
+    uploads,
+    metadata,
+    conflicts,
+    skipped,
+    sameContentDifferentName,
+    downloadBytes: downloads.reduce((sum, c) => sum + Math.max(0, c.size), 0),
+    uploadBytes: uploads.reduce((sum, c) => sum + Math.max(0, c.size), 0),
+    metaToLocalCount: metadata.filter((m) => !fillIsEmpty(m.toLocal)).length,
+    metaToRemoteCount: metadata.filter((m) => !fillIsEmpty(m.toRemote)).length,
+  };
+}
