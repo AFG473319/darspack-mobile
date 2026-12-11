@@ -4,7 +4,7 @@
  * statistics. Rows follow the modern settings-list pattern: grouped
  * sections, 56px rows, switches and segmented controls.
  */
-import { useEffect, useMemo, useRef } from 'react';
+import { useMemo, useRef } from 'react';
 import type { JSX, ReactNode } from 'react';
 import {
   ActivityIndicator,
@@ -44,10 +44,10 @@ export interface SettingsScreenProps {
 }
 
 /**
- * Segment button with animated selection: background/border cross-fade
- * between inactive and accent, plus a press-down scale dip. The
- * animation lives on a plain Animated.View wrapper around a regular
- * Pressable (no animated-Pressable component) for native stability.
+ * Segment button with a press-down scale animation. Selection colours
+ * swap instantly with the palette (the whole app re-skins at once);
+ * only the stable press-scale value is animated, on a plain
+ * Animated.View wrapper around a regular Pressable.
  */
 function AnimatedSegment({
   active,
@@ -60,30 +60,11 @@ function AnimatedSegment({
   styles: ReturnType<typeof createStyles>;
   children: ReactNode;
 }): JSX.Element {
-  const { theme } = useTheme();
-  const progress = useRef(new Animated.Value(active ? 1 : 0)).current;
   const pressScale = useRef(new Animated.Value(1)).current;
-
-  useEffect(() => {
-    Animated.timing(progress, {
-      toValue: active ? 1 : 0,
-      duration: 190,
-      useNativeDriver: false,
-    }).start();
-  }, [active, progress]);
-
-  const backgroundColor = progress.interpolate({
-    inputRange: [0, 1],
-    outputRange: [theme.surface2, theme.accent],
-  });
-  const borderColor = progress.interpolate({
-    inputRange: [0, 1],
-    outputRange: [theme.border, theme.accent],
-  });
 
   return (
     <Animated.View
-      style={[styles.segment, { backgroundColor, borderColor, transform: [{ scale: pressScale }] }]}
+      style={[styles.segment, active ? styles.segmentActive : null, { transform: [{ scale: pressScale }] }]}
     >
       <Pressable
         accessibilityRole="button"

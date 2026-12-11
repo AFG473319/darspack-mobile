@@ -120,25 +120,19 @@ function AddOptionCard({
     }).start();
   }, [anim, delay]);
 
+  const translateY = useMemo(
+    () => anim.interpolate({ inputRange: [0, 1], outputRange: [14, 0] }),
+    [anim],
+  );
+  const scale = useMemo(
+    () => anim.interpolate({ inputRange: [0, 1], outputRange: [0.96, 1] }),
+    [anim],
+  );
   return (
     <Animated.View
       style={{
-        flex: 1,
         opacity: anim,
-        transform: [
-          {
-            translateY: anim.interpolate({
-              inputRange: [0, 1],
-              outputRange: [14, 0],
-            }),
-          },
-          {
-            scale: anim.interpolate({
-              inputRange: [0, 1],
-              outputRange: [0.96, 1],
-            }),
-          },
-        ],
+        transform: [{ translateY }, { scale }],
       }}
     >
       <Pressable
@@ -206,6 +200,17 @@ export function LibraryScreen({
     });
     return () => subscription.remove();
   }, [selectionMode]);
+
+  // Prune stale ids (files trashed/edited away) so the bar never counts ghosts.
+  useEffect(() => {
+    if (!selectionMode) return;
+    const existing = new Set(files.map((f) => f.id));
+    const next = new Set([...selectedIds].filter((id) => existing.has(id)));
+    if (next.size !== selectedIds.size) {
+      setSelectedIds(next);
+      if (next.size === 0) setSelectionMode(false);
+    }
+  }, [files, selectionMode, selectedIds]);
 
   const enterSelection = (file: LibraryFile): void => {
     setSelectionMode(true);
@@ -323,7 +328,10 @@ export function LibraryScreen({
           <Pressable
             accessibilityRole="button"
             disabled={selectedIds.size === 0}
-            onPress={() => onBulkTrash([...selectedIds])}
+            onPress={() => {
+              onBulkTrash([...selectedIds]);
+              exitSelection();
+            }}
             style={({ pressed }) => [
               styles.selectionActionDanger,
               selectedIds.size === 0 ? styles.selectionActionDisabled : null,

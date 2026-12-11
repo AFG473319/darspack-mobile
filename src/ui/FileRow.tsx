@@ -43,6 +43,10 @@ export function FileRow({ file, issueKind, index = 0, selected = false, onPress,
 
   // Entrance: rows fade/rise in with a capped stagger when the list mounts.
   const entrance = useRef(new Animated.Value(0)).current;
+  const entranceTranslateY = useMemo(
+    () => entrance.interpolate({ inputRange: [0, 1], outputRange: [12, 0] }),
+    [entrance],
+  );
   useEffect(() => {
     entrance.setValue(0);
     Animated.timing(entrance, {
@@ -63,14 +67,7 @@ export function FileRow({ file, issueKind, index = 0, selected = false, onPress,
     <Animated.View
       style={{
         opacity: entrance,
-        transform: [
-          {
-            translateY: entrance.interpolate({
-              inputRange: [0, 1],
-              outputRange: [12, 0],
-            }),
-          },
-        ],
+        transform: [{ translateY: entranceTranslateY }],
       }}
     >
     <Pressable

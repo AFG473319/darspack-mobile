@@ -119,6 +119,10 @@ function AnimatedConfirm({
 /** Staggered fade/rise entrance for a trash row. */
 function EntranceRow({ index, children }: { index: number; children: React.ReactNode }): JSX.Element {
   const anim = useRef(new Animated.Value(0)).current;
+  const translateY = useMemo(
+    () => anim.interpolate({ inputRange: [0, 1], outputRange: [12, 0] }),
+    [anim],
+  );
   useEffect(() => {
     anim.setValue(0);
     Animated.timing(anim, {
@@ -132,14 +136,7 @@ function EntranceRow({ index, children }: { index: number; children: React.React
     <Animated.View
       style={{
         opacity: anim,
-        transform: [
-          {
-            translateY: anim.interpolate({
-              inputRange: [0, 1],
-              outputRange: [12, 0],
-            }),
-          },
-        ],
+        transform: [{ translateY }],
       }}
     >
       {children}

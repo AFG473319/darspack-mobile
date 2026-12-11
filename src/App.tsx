@@ -136,6 +136,10 @@ function AppShell(): JSX.Element {
 
   // Screen transition: fade + slight rise on every screen change.
   const screenAnim = useRef(new Animated.Value(1)).current;
+  const screenTranslateY = useMemo(
+    () => screenAnim.interpolate({ inputRange: [0, 1], outputRange: [10, 0] }),
+    [screenAnim],
+  );
   const screenKey = `${screen.name}:${screen.name === 'detail' || screen.name === 'edit' ? screen.id : ''}:${screen.name === 'import' ? screen.ids.join(',') : ''}`;
   useEffect(() => {
     screenAnim.setValue(0);
@@ -741,14 +745,7 @@ function AppShell(): JSX.Element {
           style={{
             flex: 1,
             opacity: screenAnim,
-            transform: [
-              {
-                translateY: screenAnim.interpolate({
-                  inputRange: [0, 1],
-                  outputRange: [10, 0],
-                }),
-              },
-            ],
+            transform: [{ translateY: screenTranslateY }],
           }}
         >
         {!loaded ? (
