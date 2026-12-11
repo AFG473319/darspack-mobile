@@ -17,6 +17,7 @@ import { StatusBar } from 'expo-status-bar';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import * as Sharing from 'expo-sharing';
 import { flagFileIssues } from './core/dedupe';
+import { persianDigits } from './core/normalize';
 import type { LibraryFile } from './core/types';
 import { loadCatalog, saveCatalog } from './library/catalogStorage';
 import type { Catalog } from './library/catalog';
@@ -148,6 +149,7 @@ export default function App(): JSX.Element {
     setBusy('در حال افزودن فایل‌ها…');
     const added: LibraryFile[] = [];
     let failed = 0;
+    let firstError: string | null = null;
     let nextId = catalogRef.current.nextId;
     try {
       for (const source of sources) {
@@ -170,8 +172,11 @@ export default function App(): JSX.Element {
             available: true,
             importedAt: new Date().toISOString(),
           });
-        } catch {
+        } catch (e) {
           failed += 1;
+          if (!firstError) {
+            firstError = e instanceof Error ? e.message : String(e);
+          }
         }
       }
     } finally {
@@ -187,11 +192,13 @@ export default function App(): JSX.Element {
       setScreen({ name: 'import', ids: added.map((file) => file.id) });
     }
     if (failed > 0) {
-      Alert.alert(
-        'افزودن فایل',
+      const summary =
         failed === 1
           ? 'یک فایل خوانده نشد و افزوده نشد.'
-          : `${failed.toString()} فایل خوانده نشد و افزوده نشد.`,
+          : `${persianDigits(String(failed))} فایل خوانده نشد و افزوده نشد.`;
+      Alert.alert(
+        'افزودن فایل',
+        firstError ? `${summary}\n\n${firstError.slice(0, 200)}` : summary,
       );
     }
   };
@@ -235,8 +242,16 @@ export default function App(): JSX.Element {
       sources.push(source);
     });
     if (sources.length === 0) return;
-    Sharing.clearSharedPayloads();
-    void addSources(sources);
+    // Clear only after the import copy has read the shared content:
+    // clearing first can invalidate access to the shared URIs.
+    void addSources(sources).finally(() => {
+      try {
+        Sharing.clearSharedPayloads();
+      } catch {
+        // Nothing to clear anymore — the consumed set above still
+        // prevents a duplicate import.
+      }
+    });
   };
 
   useEffect(() => {

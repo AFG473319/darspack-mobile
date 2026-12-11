@@ -8,7 +8,7 @@
  * Imports copy the picked/shared file into the library; the original is
  * never touched. Opening a file hands it to the platform viewer.
  */
-import { Directory, File, Paths } from 'expo-file-system';
+import { Directory, File, FileMode, Paths } from 'expo-file-system';
 import type { LibraryFile } from '../core/types';
 import { baseName } from './filenames';
 
@@ -24,12 +24,12 @@ export function trashDir(): Directory {
 }
 
 export function ensureDirs(): void {
+  // `intermediates` matters: without it, creating darspack/library fails
+  // while the darspack parent does not exist yet — and no destination
+  // folder means every import copy fails. `idempotent` makes repeat
+  // calls safe instead of relying on swallowed errors.
   for (const dir of [libraryDir(), trashDir()]) {
-    try {
-      if (!dir.exists) dir.create();
-    } catch {
-      // Already there (or a race with another call) — creation is idempotent.
-    }
+    dir.create({ intermediates: true, idempotent: true });
   }
 }
 
@@ -52,12 +52,50 @@ export function recordExists(file: LibraryFile): boolean {
   }
 }
 
+/**
+ * Stream-copy fallback for sources the native copy cannot handle
+ * (some SAF content:// providers): read the source through a read-only
+ * handle and write the destination in chunks, so large files are never
+ * held in memory whole.
+ */
+async function streamCopy(source: File, dest: File): Promise<void> {
+  if (dest.exists) dest.delete();
+  dest.create();
+  const sourceHandle = source.open(FileMode.ReadOnly);
+  const destHandle = dest.open(FileMode.WriteOnly);
+  try {
+    for (;;) {
+      const chunk = await sourceHandle.readBytes(64 * 1024);
+      if (chunk.length === 0) break;
+      await destHandle.writeBytes(chunk);
+    }
+  } finally {
+    try {
+      sourceHandle.close();
+    } catch {
+      // Closing is best-effort; the copy result is already decided.
+    }
+    try {
+      destHandle.close();
+    } catch {
+      // Closing is best-effort; the copy result is already decided.
+    }
+  }
+}
+
 /** Copy a picked/shared source file into the library under `storedName`. */
 export async function copyIntoLibrary(sourceUri: string, storedName: string): Promise<File> {
   ensureDirs();
   const source = new File(sourceUri);
   const dest = new File(libraryDir(), storedName);
-  await source.copy(dest);
+  try {
+    await source.copy(dest);
+  } catch {
+    await streamCopy(source, dest);
+  }
+  if (!dest.exists) {
+    throw new Error('کپی فایل در کتابخانه ذخیره نشد.');
+  }
   return dest;
 }
 
