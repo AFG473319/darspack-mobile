@@ -11,8 +11,10 @@ export type FileKind = 'جزوه' | 'نمونه\u200Cسوال' | 'کاربرگ' 
 
 export interface LibraryFile {
   id: number;
-  /** Display name (the original file name, user-editable). */
+  /** Display name (user-editable; seeded from the original file name). */
   name: string;
+  /** File name as imported, never altered (matching/dedup key source). */
+  originalName?: string;
   /** File name inside the library/trash folder (unique, generated at import). */
   storedName?: string;
   subject: string | null;

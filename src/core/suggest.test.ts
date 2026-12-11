@@ -160,6 +160,15 @@ describe('suggestFromFilename', () => {
     expect(suggestFromFilename('جزوه ردایی', undefined, weak).subject).toBeNull();
   });
 
+  it('science subjects beyond the junior-high list are recognized', () => {
+    expect(suggestFromFilename('فصل اول شیمی نهم').subject).toBe('شیمی');
+    expect(suggestFromFilename('فصل اول شیمی نهم').chapter).toBe(1);
+    expect(suggestFromFilename('جزوه فیزیک دهم').subject).toBe('فیزیک');
+    expect(suggestFromFilename('جزوه زیست دهم').subject).toBe('زیست‌شناسی');
+    expect(suggestFromFilename('جزوه سبک زندگی').subject).toBe('تفکر و سبک زندگی');
+    expect(DEFAULT_SUBJECTS).not.toContain('کارگاه');
+  });
+
   it('WORD_NUMBERS covers one through twelve', () => {
     expect(WORD_NUMBERS['یک']).toBe(1);
     expect(WORD_NUMBERS['دوازده']).toBe(12);

@@ -91,19 +91,37 @@ export function recordExists(file: LibraryFile): boolean {
   }
 }
 
+/** Cooperative cancellation token for long copy operations. */
+export interface CancelToken {
+  cancelled: boolean;
+}
+
+/** Error message used to signal a user-cancelled copy (never shown). */
+export const IMPORT_CANCELLED = 'darspack.importcancelled';
+
+function isImportCancelled(e: unknown): boolean {
+  return e instanceof Error && e.message === IMPORT_CANCELLED;
+}
+
 /**
  * Stream-copy fallback for sources the native copy cannot handle
  * (some SAF content:// providers): read the source through a read-only
  * handle and write the destination in chunks, so large files are never
- * held in memory whole.
+ * held in memory whole. Checks the cancel token between chunks and
+ * removes the partial destination when cancelled.
  */
-async function streamCopy(source: File, dest: File): Promise<void> {
+async function streamCopy(source: File, dest: File, token?: CancelToken): Promise<void> {
   if (dest.exists) dest.delete();
   dest.create();
   const sourceHandle = source.open(FileMode.ReadOnly);
   const destHandle = dest.open(FileMode.WriteOnly);
+  let aborted = false;
   try {
     for (;;) {
+      if (token?.cancelled) {
+        aborted = true;
+        break;
+      }
       const chunk = await sourceHandle.readBytes(64 * 1024);
       if (chunk.length === 0) break;
       await destHandle.writeBytes(chunk);
@@ -120,13 +138,22 @@ async function streamCopy(source: File, dest: File): Promise<void> {
       // Closing is best-effort; the copy result is already decided.
     }
   }
+  if (aborted) {
+    eraseQuiet(dest);
+    throw new Error(IMPORT_CANCELLED);
+  }
 }
 
-async function copyFileRobust(source: File, dest: File): Promise<void> {
+async function copyFileRobust(source: File, dest: File, token?: CancelToken): Promise<void> {
   try {
     await source.copy(dest);
-  } catch {
-    await streamCopy(source, dest);
+    if (token?.cancelled) {
+      eraseQuiet(dest);
+      throw new Error(IMPORT_CANCELLED);
+    }
+  } catch (e) {
+    if (isImportCancelled(e)) throw e;
+    await streamCopy(source, dest, token);
   }
   if (!dest.exists) {
     throw new Error('کپی فایل در کتابخانه ذخیره نشد.');
@@ -134,11 +161,15 @@ async function copyFileRobust(source: File, dest: File): Promise<void> {
 }
 
 /** Copy a picked/shared source file into the library under `storedName`. */
-export async function copyIntoLibrary(sourceUri: string, storedName: string): Promise<File> {
+export async function copyIntoLibrary(
+  sourceUri: string,
+  storedName: string,
+  token?: CancelToken,
+): Promise<File> {
   ensureDirs();
   const source = new File(sourceUri);
   const dest = new File(libraryDir(), storedName);
-  await copyFileRobust(source, dest);
+  await copyFileRobust(source, dest, token);
   return dest;
 }
 

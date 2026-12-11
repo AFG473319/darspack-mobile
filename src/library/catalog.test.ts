@@ -9,6 +9,7 @@ describe('parseCatalog', () => {
         {
           id: 1,
           name: 'جزوه ریاضی.pdf',
+          originalName: 'جزوه ریاضی.pdf',
           storedName: '1-جزوه ریاضی.pdf',
           subject: 'ریاضی',
           chapter: 2,

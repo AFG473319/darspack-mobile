@@ -76,6 +76,14 @@ describe('flagFileIssues', () => {
     expect(issues.has(3)).toBe(false);
   });
 
+  it('R2 keys on the immutable original name, not the display name', () => {
+    const files = [
+      file({ id: 1, name: 'نامی دیگر.pdf', originalName: 'جزوه.pdf', hash: 'aa01' }),
+      file({ id: 2, name: 'جزوه.pdf', originalName: 'جزوه.pdf', hash: 'bb02' }),
+    ];
+    expect(flagFileIssues(files).get(1)?.kind).toBe('conflict');
+  });
+
   it('an empty library flags nothing', () => {
     expect(flagFileIssues([]).size).toBe(0);
   });

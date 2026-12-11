@@ -58,10 +58,12 @@ export function flagFileIssues(files: readonly LibraryFile[]): Map<number, FileI
     }
   }
 
-  // R2 — same normalized name, more than one distinct content hash.
+  // R2 — same normalized original name, more than one distinct hash.
+  // (The immutable imported name keys this, like desktop name_norm, so
+  // renaming the display name never changes the grouping.)
   const byName = new Map<string, LibraryFile[]>();
   for (const file of files) {
-    const key = matchKey(file.name);
+    const key = matchKey(file.originalName ?? file.name);
     if (!key) continue;
     const group = byName.get(key);
     if (group) group.push(file);

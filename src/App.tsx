@@ -26,15 +26,15 @@ import type { HintVotes } from './core/suggest';
 import type { LibraryFile } from './core/types';
 import { loadCatalog, saveCatalog } from './library/catalogStorage';
 import type { Catalog } from './library/catalog';
-import { subjectChoices, hintTokensFor } from './library/classify';
-import type { ClassifyValues } from './library/classify';
+import { canonicalSubject, subjectChoices, hintTokensFor } from './library/classify';
+import type { BulkApplyValues, ClassifyValues } from './library/classify';
 import { buildBackupZip, parseBackupZip } from './library/backup';
 import { baseName, stemOf, storedNameFor } from './library/filenames';
 import type { PickedSource } from './library/files';
 import {
+  IMPORT_CANCELLED,
   copyIntoLibrary,
   eraseRecordFile,
-  getLibraryRootUri,
   hashOf,
   migrateLibrary,
   moveRecordFile,
@@ -55,6 +55,7 @@ import {
   saveHintVotes,
   saveLibraryUri,
 } from './settings/appSettings';
+import { BulkEditScreen } from './ui/BulkEditScreen';
 import { EditScreen } from './ui/EditScreen';
 import { SettingsScreen } from './ui/SettingsScreen';
 import { FileDetail } from './ui/FileDetail';
@@ -62,6 +63,7 @@ import { ImportReviewScreen } from './ui/ImportReviewScreen';
 import { LibraryScreen } from './ui/LibraryScreen';
 import { TrashScreen } from './ui/TrashScreen';
 import { ThemeProvider, useTheme } from './ui/ThemeContext';
+import { isLightPalette } from './ui/theme';
 import type { ThemeTokens } from './ui/theme';
 
 type Screen =
@@ -70,7 +72,8 @@ type Screen =
   | { name: 'edit'; id: number }
   | { name: 'import'; ids: number[] }
   | { name: 'trash' }
-  | { name: 'settings' };
+  | { name: 'settings' }
+  | { name: 'bulkEdit'; ids: number[] };
 
 /** Detected chapter/lesson/kind at or above this score are stored at
  * import; filename-only hits stay suggestions. Subject never stores. */
@@ -110,7 +113,7 @@ function payloadToSource(payload: ShareSourcePayload, index: number): PickedSour
 }
 
 function AppShell(): JSX.Element {
-  const { theme, paletteName, mode, setMode } = useTheme();
+  const { theme, paletteName, family, setFamily, scheme, setScheme, followSystem, setFollowSystem } = useTheme();
   const styles = useMemo(() => createStyles(theme), [theme]);
 
   const [loaded, setLoaded] = useState(false);
@@ -124,6 +127,9 @@ function AppShell(): JSX.Element {
   const [detections, setDetections] = useState<Map<number, DetectionResult>>(new Map());
   const [hintVotes, setHintVotes] = useState<HintVotes>({});
   const importingRef = useRef(false);
+  const importTokenRef = useRef<{ cancelled: boolean } | null>(null);
+  const operationTokenRef = useRef<{ cancelled: boolean } | null>(null);
+  const [busyCancellable, setBusyCancellable] = useState(false);
   const consumedSharesRef = useRef<Set<string>>(new Set());
 
   const learned = useMemo(() => loadHintsFromVotes(hintVotes), [hintVotes]);
@@ -188,6 +194,9 @@ function AppShell(): JSX.Element {
   const addSources = async (sources: PickedSource[]): Promise<void> => {
     if (sources.length === 0 || importingRef.current) return;
     importingRef.current = true;
+    const token = { cancelled: false };
+    importTokenRef.current = token;
+    let cancelled = false;
     setBusy('در حال افزودن فایل‌ها…');
     const added: LibraryFile[] = [];
     const foundDetections = new Map<number, DetectionResult>();
@@ -196,11 +205,15 @@ function AppShell(): JSX.Element {
     let nextId = catalogRef.current.nextId;
     try {
       for (const source of sources) {
+        if (token.cancelled) {
+          cancelled = true;
+          break;
+        }
         const id = nextId;
         nextId += 1;
         const storedName = storedNameFor(id, source.name);
         try {
-          const dest = await copyIntoLibrary(source.uri, storedName);
+          const dest = await copyIntoLibrary(source.uri, storedName, token);
           const hash = await hashOf(dest);
 
           // Content detection (suggestion only for subject; chapter /
@@ -232,6 +245,7 @@ function AppShell(): JSX.Element {
           added.push({
             id,
             name: baseName(source.name) || source.name,
+            originalName: baseName(source.name) || source.name,
             storedName,
             subject: null,
             chapter: confident('chapter') ? detected?.chapter ?? null : null,
@@ -243,6 +257,10 @@ function AppShell(): JSX.Element {
             importedAt: new Date().toISOString(),
           });
         } catch (e) {
+          if (e instanceof Error && e.message === IMPORT_CANCELLED) {
+            cancelled = true;
+            break;
+          }
           failed += 1;
           if (!firstError) {
             firstError = e instanceof Error ? e.message : String(e);
@@ -251,6 +269,7 @@ function AppShell(): JSX.Element {
       }
     } finally {
       importingRef.current = false;
+      if (importTokenRef.current === token) importTokenRef.current = null;
       setBusy(null);
     }
 
@@ -264,7 +283,7 @@ function AppShell(): JSX.Element {
       }
       setScreen({ name: 'import', ids: added.map((file) => file.id) });
     }
-    if (failed > 0) {
+    if (failed > 0 && !cancelled) {
       const summary =
         failed === 1
           ? 'یک فایل خوانده نشد و افزوده نشد.'
@@ -355,7 +374,11 @@ function AppShell(): JSX.Element {
   const applyDraft = (file: LibraryFile, draft: ClassifyValues): LibraryFile => ({
     ...file,
     name: draft.name.trim() ? draft.name.trim() : file.name,
-    subject: draft.subject,
+    // Subjects are normalized-unique (desktop subjects table): reuse the
+    // known spelling for the same match key instead of duplicating it.
+    subject: draft.subject
+      ? canonicalSubject(draft.subject, subjectChoices(catalogRef.current.files))
+      : null,
     chapter: draft.chapter,
     lesson: draft.lesson,
     kind: draft.kind,
@@ -435,6 +458,72 @@ function AppShell(): JSX.Element {
     persist({ ...catalogRef.current, files });
   };
 
+  const handleCancelImport = (): void => {
+    if (importTokenRef.current) importTokenRef.current.cancelled = true;
+  };
+
+  const handleCancelOperation = (): void => {
+    if (operationTokenRef.current) operationTokenRef.current.cancelled = true;
+  };
+
+  const handleBulkTrash = (ids: number[]): void => {
+    const now = new Date().toISOString();
+    const idSet = new Set(ids);
+    for (const file of catalogRef.current.files) {
+      if (idSet.has(file.id)) void moveRecordFile(file, true).catch(() => undefined);
+    }
+    const files = catalogRef.current.files.map((entry) =>
+      idSet.has(entry.id) ? { ...entry, deletedAt: now } : entry,
+    );
+    persist({ ...catalogRef.current, files });
+  };
+
+  const handleBulkApply = (ids: number[], values: BulkApplyValues): void => {
+    const idSet = new Set(ids);
+    const candidates = subjectChoices(catalogRef.current.files);
+    const saved: LibraryFile[] = [];
+    const files = catalogRef.current.files.map((file) => {
+      if (!idSet.has(file.id)) return file;
+      const next: LibraryFile = { ...file };
+      if (values.subject !== undefined) {
+        next.subject = values.subject ? canonicalSubject(values.subject, candidates) : null;
+      }
+      if (values.chapter !== undefined) next.chapter = values.chapter;
+      if (values.lesson !== undefined) next.lesson = values.lesson;
+      if (values.kind !== undefined) next.kind = values.kind;
+      if (values.schoolYear !== undefined) next.schoolYear = values.schoolYear;
+      saved.push(next);
+      return next;
+    });
+    persist({ ...catalogRef.current, files });
+    learnFromSaves(saved);
+    setScreen({ name: 'home' });
+  };
+
+  const handleRestoreMany = (ids: number[]): void => {
+    const idSet = new Set(ids);
+    for (const file of catalogRef.current.files) {
+      if (idSet.has(file.id)) void moveRecordFile(file, false).catch(() => undefined);
+    }
+    const files = catalogRef.current.files.map((entry) =>
+      idSet.has(entry.id) ? { ...entry, deletedAt: null } : entry,
+    );
+    persist({ ...catalogRef.current, files });
+  };
+
+  const handleEraseMany = (ids: number[]): void => {
+    const idSet = new Set(ids);
+    for (const file of catalogRef.current.files) {
+      if (idSet.has(file.id)) eraseRecordFile(file);
+    }
+    const files = catalogRef.current.files.filter((entry) => !idSet.has(entry.id));
+    persist({ ...catalogRef.current, files });
+  };
+
+  const handleEraseAllTrash = (): void => {
+    handleEraseMany(catalogRef.current.files.filter((f) => f.deletedAt).map((f) => f.id));
+  };
+
   const handleRevalidate = (): void => {
     const files = catalogRef.current.files.map((file) => ({
       ...file,
@@ -504,7 +593,7 @@ function AppShell(): JSX.Element {
         await zipFile.write(bytes);
         await Sharing.shareAsync(zipFile.uri, {
           mimeType: 'application/zip',
-          dialogTitle: 'پشتیبان کتابخانهٔ درسپک',
+          dialogTitle: 'پشتیبان کتابخانهٔ درس‌پک',
         });
         if (missing > 0) {
           Alert.alert(
@@ -525,6 +614,10 @@ function AppShell(): JSX.Element {
       .then(async (picked) => {
         if (!picked) return;
         setLibraryBusy('در حال بازیابی پشتیبان…');
+        const token = { cancelled: false };
+        operationTokenRef.current = token;
+        setBusyCancellable(true);
+        let restoreCancelled = false;
         try {
           const bytes = await readFileBytes(new File(picked.uri), 512 * 1024 * 1024);
           const parsed = parseBackupZip(bytes);
@@ -532,6 +625,10 @@ function AppShell(): JSX.Element {
           const restored: LibraryFile[] = [];
           let failed = parsed.missing;
           for (const record of parsed.catalog.files) {
+            if (token.cancelled) {
+              restoreCancelled = true;
+              break;
+            }
             const oldStoredName = record.storedName ?? `${record.id}-file`;
             const data = parsed.files.get(oldStoredName);
             if (!data) continue; // already counted in missing
@@ -562,14 +659,18 @@ function AppShell(): JSX.Element {
           }
           Alert.alert(
             'بازیابی پشتیبان',
-            failed > 0
-              ? `${persianDigits(String(restored.length))} فایل بازیابی شد؛ ${persianDigits(String(failed))} فایل ناقص یا خراب بود و جا ماند.`
-              : `${persianDigits(String(restored.length))} فایل با موفقیت بازیابی شد.`,
+            restoreCancelled
+              ? `بازیابی لغو شد؛ ${persianDigits(String(restored.length))} فایل تا اینجا بازیابی شده است.`
+              : failed > 0
+                ? `${persianDigits(String(restored.length))} فایل بازیابی شد؛ ${persianDigits(String(failed))} فایل ناقص یا خراب بود و جا ماند.`
+                : `${persianDigits(String(restored.length))} فایل با موفقیت بازیابی شد.`,
           );
         } catch (e) {
           const message = e instanceof Error ? e.message : String(e);
           Alert.alert('بازیابی پشتیبان', `بازیابی ناموفق بود.\n\n${message.slice(0, 200)}`);
         } finally {
+          if (operationTokenRef.current === token) operationTokenRef.current = null;
+          setBusyCancellable(false);
           setLibraryBusy(null);
         }
       })
@@ -589,6 +690,7 @@ function AppShell(): JSX.Element {
         case 'import':
         case 'trash':
         case 'settings':
+        case 'bulkEdit':
           return { name: 'home' };
         case 'home':
           return current;
@@ -617,7 +719,7 @@ function AppShell(): JSX.Element {
 
   return (
       <SafeAreaView style={styles.root}>
-        <StatusBar style={paletteName === 'light' ? 'dark' : 'light'} />
+        <StatusBar style={isLightPalette(paletteName) ? 'dark' : 'light'} />
         <Animated.View
           style={{
             flex: 1,
@@ -642,16 +744,24 @@ function AppShell(): JSX.Element {
             files={trashedFiles}
             onBack={goBack}
             onRestore={handleRestore}
+            onRestoreMany={handleRestoreMany}
             onErase={handleErase}
+            onEraseMany={handleEraseMany}
+            onEraseAll={handleEraseAllTrash}
           />
         ) : screen.name === 'settings' ? (
           <SettingsScreen
-            themeMode={mode}
-            onThemeModeChange={setMode}
+            family={family}
+            onFamilyChange={setFamily}
+            darkMode={scheme === 'dark'}
+            onDarkModeChange={(dark) => setScheme(dark ? 'dark' : 'light')}
+            followSystem={followSystem}
+            onFollowSystemChange={setFollowSystem}
             detectFromContent={detectEnabled}
             onDetectFromContentChange={handleDetectChange}
             libraryUri={libraryUri}
             libraryBusy={libraryBusy}
+            onCancelBusy={busyCancellable ? handleCancelOperation : undefined}
             onChangeLibraryDirectory={handleChangeLibraryDirectory}
             onResetLibraryDirectory={handleResetLibraryDirectory}
             onExportBackup={handleExportBackup}
@@ -661,6 +771,13 @@ function AppShell(): JSX.Element {
               subjects: new Set(activeFiles.map((f) => f.subject).filter(Boolean)).size,
               trashed: trashedFiles.length,
             }}
+            onBack={goBack}
+          />
+        ) : screen.name === 'bulkEdit' ? (
+          <BulkEditScreen
+            count={screen.ids.length}
+            subjects={subjects}
+            onSave={(values) => handleBulkApply(screen.ids, values)}
             onBack={goBack}
           />
         ) : screen.name === 'import' ? (
@@ -701,6 +818,9 @@ function AppShell(): JSX.Element {
             onOpenSettings={() => setScreen({ name: 'settings' })}
             onSelectFile={(file) => setScreen({ name: 'detail', id: file.id })}
             onRevalidate={handleRevalidate}
+            onBulkEdit={(ids) => setScreen({ name: 'bulkEdit', ids })}
+            onBulkTrash={handleBulkTrash}
+            onCancelImport={handleCancelImport}
           />
         )}
         </Animated.View>

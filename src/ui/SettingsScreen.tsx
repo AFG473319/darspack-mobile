@@ -4,10 +4,11 @@
  * statistics. Rows follow the modern settings-list pattern: grouped
  * sections, 56px rows, switches and segmented controls.
  */
-import { useMemo } from 'react';
-import type { JSX } from 'react';
+import { useEffect, useMemo, useRef } from 'react';
+import type { JSX, ReactNode } from 'react';
 import {
   ActivityIndicator,
+  Animated,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -15,20 +16,25 @@ import {
   Text,
   View,
 } from 'react-native';
-import { Archive, FileUp, FolderOpen, Leaf, Monitor, Moon, Sun } from 'lucide-react-native';
+import { Archive, FileUp, FolderOpen, Monitor, Moon } from 'lucide-react-native';
 import { persianDigits } from '../core/normalize';
 import { BackBar } from './BackBar';
 import { useTheme } from './ThemeContext';
-import type { ThemeMode } from './ThemeContext';
-import type { ThemeTokens } from './theme';
+import { THEME_FAMILIES } from './theme';
+import type { ThemeFamily, ThemeTokens } from './theme';
 
 export interface SettingsScreenProps {
-  themeMode: ThemeMode;
-  onThemeModeChange: (mode: ThemeMode) => void;
+  family: ThemeFamily;
+  onFamilyChange: (family: ThemeFamily) => void;
+  darkMode: boolean;
+  onDarkModeChange: (dark: boolean) => void;
+  followSystem: boolean;
+  onFollowSystemChange: (follow: boolean) => void;
   detectFromContent: boolean;
   onDetectFromContentChange: (enabled: boolean) => void;
   libraryUri: string | null;
   libraryBusy: string | null;
+  onCancelBusy?: () => void;
   onChangeLibraryDirectory: () => void;
   onResetLibraryDirectory: () => void;
   onExportBackup: () => void;
@@ -37,12 +43,61 @@ export interface SettingsScreenProps {
   onBack: () => void;
 }
 
-const THEME_OPTIONS: Array<{ value: ThemeMode; label: string; Icon: typeof Sun }> = [
-  { value: 'system', label: 'خودکار', Icon: Monitor },
-  { value: 'dark', label: 'تیره', Icon: Moon },
-  { value: 'light', label: 'روشن', Icon: Sun },
-  { value: 'green', label: 'سبز', Icon: Leaf },
-];
+const AnimatedPressable = Animated.createAnimatedComponent(Pressable);
+
+/**
+ * Segment button with animated selection: background/border cross-fade
+ * between inactive and accent, plus a press-down scale dip.
+ */
+function AnimatedSegment({
+  active,
+  onPress,
+  styles,
+  children,
+}: {
+  active: boolean;
+  onPress: () => void;
+  styles: ReturnType<typeof createStyles>;
+  children: ReactNode;
+}): JSX.Element {
+  const { theme } = useTheme();
+  const progress = useRef(new Animated.Value(active ? 1 : 0)).current;
+  const pressScale = useRef(new Animated.Value(1)).current;
+
+  useEffect(() => {
+    Animated.timing(progress, {
+      toValue: active ? 1 : 0,
+      duration: 190,
+      useNativeDriver: false,
+    }).start();
+  }, [active, progress]);
+
+  const backgroundColor = progress.interpolate({
+    inputRange: [0, 1],
+    outputRange: [theme.surface2, theme.accent],
+  });
+  const borderColor = progress.interpolate({
+    inputRange: [0, 1],
+    outputRange: [theme.border, theme.accent],
+  });
+
+  return (
+    <AnimatedPressable
+      accessibilityRole="button"
+      accessibilityState={{ selected: active }}
+      onPress={onPress}
+      onPressIn={() =>
+        Animated.timing(pressScale, { toValue: 0.96, duration: 90, useNativeDriver: true }).start()
+      }
+      onPressOut={() =>
+        Animated.timing(pressScale, { toValue: 1, duration: 120, useNativeDriver: true }).start()
+      }
+      style={[styles.segment, { backgroundColor, borderColor, transform: [{ scale: pressScale }] }]}
+    >
+      {children}
+    </AnimatedPressable>
+  );
+}
 
 function fa(n: number): string {
   return persianDigits(String(n));
@@ -52,14 +107,19 @@ export function SettingsScreen(props: SettingsScreenProps): JSX.Element {
   const { theme } = useTheme();
   const styles = useMemo(() => createStyles(theme), [theme]);
   const {
-    themeMode,
-    onThemeModeChange,
+    family,
+    onFamilyChange,
+    darkMode,
+    onDarkModeChange,
+    followSystem,
+    onFollowSystemChange,
     detectFromContent,
     onDetectFromContentChange,
     libraryUri,
     libraryBusy,
     onChangeLibraryDirectory,
     onResetLibraryDirectory,
+    onCancelBusy,
     onExportBackup,
     onRestoreBackup,
     stats,
@@ -71,29 +131,69 @@ export function SettingsScreen(props: SettingsScreenProps): JSX.Element {
       <BackBar title="تنظیمات" onBack={onBack} />
 
       <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
-        {/* Appearance */}
-        <Text style={styles.sectionTitle}>ظاهر برنامه</Text>
+        {/* Appearance: colour family + dark/light mode + follow system,
+            exactly the desktop settings model. */}
+        <Text style={styles.sectionTitle}>تم رنگی</Text>
         <View style={styles.card}>
           <View style={styles.segmentRow}>
-            {THEME_OPTIONS.map(({ value, label, Icon }) => {
-              const active = themeMode === value;
-              return (
-                <Pressable
-                  key={value}
-                  accessibilityRole="button"
-                  accessibilityState={{ selected: active }}
-                  onPress={() => onThemeModeChange(value)}
-                  style={[styles.segment, active ? styles.segmentActive : null]}
-                >
-                  <Icon size={19} color={active ? theme.onAccent : theme.muted} strokeWidth={2} />
-                  <Text style={[styles.segmentText, active ? styles.segmentTextActive : null]}>
-                    {label}
-                  </Text>
-                </Pressable>
-              );
-            })}
+            {(Object.entries(THEME_FAMILIES) as Array<[ThemeFamily, (typeof THEME_FAMILIES)[ThemeFamily]]>).map(
+              ([key, entry]) => {
+                const active = family === key;
+                return (
+                  <AnimatedSegment
+                    key={key}
+                    active={active}
+                    onPress={() => onFamilyChange(key)}
+                    styles={styles}
+                  >
+                    <View
+                      style={[
+                        styles.swatch,
+                        {
+                          backgroundColor: entry.swatch,
+                          borderColor: active ? theme.onAccent : theme.border,
+                        },
+                      ]}
+                    />
+                    <Text style={[styles.segmentText, active ? styles.segmentTextActive : null]}>
+                      {entry.label}
+                    </Text>
+                  </AnimatedSegment>
+                );
+              },
+            )}
           </View>
-          <Text style={styles.rowHint}>«خودکار» همان حالت روشن/تیرهٔ سیستم گوشی را دنبال می‌کند.</Text>
+        </View>
+
+        <Text style={styles.sectionTitle}>حالت نمایش</Text>
+        <View style={styles.card}>
+          <View style={[styles.switchRow, followSystem ? styles.switchRowDimmed : null]}>
+            <Moon size={19} color={theme.muted} strokeWidth={2} />
+            <View style={styles.rowTextWrap}>
+              <Text style={styles.rowTitle}>حالت تیره</Text>
+            </View>
+            <Switch
+              value={darkMode}
+              disabled={followSystem}
+              onValueChange={onDarkModeChange}
+              trackColor={{ false: theme.border, true: theme.accent }}
+              thumbColor={theme.surface}
+            />
+          </View>
+          <View style={styles.divider} />
+          <View style={styles.switchRow}>
+            <Monitor size={19} color={theme.muted} strokeWidth={2} />
+            <View style={styles.rowTextWrap}>
+              <Text style={styles.rowTitle}>پیروی از سیستم</Text>
+              <Text style={styles.rowHint}>روشن/تیره از تنظیمات گوشی خوانده می‌شود.</Text>
+            </View>
+            <Switch
+              value={followSystem}
+              onValueChange={onFollowSystemChange}
+              trackColor={{ false: theme.border, true: theme.accent }}
+              thumbColor={theme.surface}
+            />
+          </View>
         </View>
 
         {/* Detection */}
@@ -130,6 +230,15 @@ export function SettingsScreen(props: SettingsScreenProps): JSX.Element {
             <View style={styles.busyRow}>
               <ActivityIndicator color={theme.accent} />
               <Text style={styles.busyText}>{libraryBusy}</Text>
+              {onCancelBusy ? (
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={onCancelBusy}
+                  style={({ pressed }) => [styles.busyCancel, pressed ? styles.busyCancelPressed : null]}
+                >
+                  <Text style={styles.busyCancelText}>لغو</Text>
+                </Pressable>
+              ) : null}
             </View>
           ) : (
             <View style={styles.buttonRow}>
@@ -197,7 +306,7 @@ export function SettingsScreen(props: SettingsScreenProps): JSX.Element {
           </View>
         </View>
 
-        <Text style={styles.about}>درسپک موبایل — کتابخانهٔ درسی روی گوشی، آفلاین و فارسی.</Text>
+        <Text style={styles.about}>درس‌پک موبایل — کتابخانهٔ درسی روی گوشی، آفلاین و فارسی.</Text>
       </ScrollView>
     </View>
   );
@@ -267,6 +376,20 @@ function createStyles(theme: ThemeTokens) {
       gap: theme.spacing.md,
       minHeight: 56,
     },
+    switchRowDimmed: {
+      opacity: 0.45,
+    },
+    divider: {
+      height: 1,
+      backgroundColor: theme.borderSoft,
+      marginVertical: theme.spacing.sm,
+    },
+    swatch: {
+      width: 20,
+      height: 20,
+      borderRadius: 999,
+      borderWidth: 2,
+    },
     rowTextWrap: {
       flex: 1,
     },
@@ -298,6 +421,24 @@ function createStyles(theme: ThemeTokens) {
       fontSize: 13,
       lineHeight: 22,
       textAlign: 'right',
+    },
+    busyCancel: {
+      borderColor: theme.danger,
+      borderWidth: 1,
+      borderRadius: theme.radius.sm,
+      minHeight: 40,
+      justifyContent: 'center',
+      paddingHorizontal: theme.spacing.md,
+      marginStart: theme.spacing.md,
+    },
+    busyCancelPressed: {
+      backgroundColor: theme.dangerBg,
+    },
+    busyCancelText: {
+      color: theme.danger,
+      fontFamily: theme.font.medium,
+      fontSize: 13,
+      lineHeight: 22,
     },
     buttonRow: {
       flexDirection: 'row-reverse',

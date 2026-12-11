@@ -45,6 +45,8 @@ function coerceFile(raw: unknown): LibraryFile | null {
   };
   const storedName = toStringOrNull(raw.storedName);
   if (storedName) file.storedName = storedName;
+  const originalName = toStringOrNull(raw.originalName);
+  if (originalName) file.originalName = originalName;
   const hash = toStringOrNull(raw.hash);
   if (hash) file.hash = hash;
   const schoolYear = raw.schoolYear;

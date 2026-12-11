@@ -55,7 +55,8 @@ export function suggestionDraft(
     subject: suggestion.subject,
     chapter: suggestion.chapter,
     lesson: suggestion.lesson,
-    kind: suggestion.kind,
+    // The desktop classify combo always holds a kind (سایر default).
+    kind: suggestion.kind ?? 'سایر',
     tags: [],
     note: '',
     schoolYear: null,
@@ -94,13 +95,26 @@ export function hintTokensFor(name: string): string[] {
 /** Learned-hint votes type re-exported for the store layer. */
 export type { HintVotes };
 
+/**
+ * Bulk-edit values (ویرایش گروهی), mirroring the desktop bulk dialog:
+ * `undefined` means «بدون تغییر» (leave unchanged); an explicit null
+ * clears the field. Kind has no clear option in bulk (desktop parity).
+ */
+export interface BulkApplyValues {
+  subject: string | null | undefined;
+  chapter: number | null | undefined;
+  lesson: number | null | undefined;
+  kind: FileKind | undefined;
+  schoolYear: string | null | undefined;
+}
+
 /** Draft initialized from a stored record (edit screen). */
 export function draftFromFile(file: LibraryFile): ClassifyValues {
   return {
     subject: file.subject,
     chapter: file.chapter,
     lesson: file.lesson,
-    kind: file.kind,
+    kind: file.kind ?? 'سایر',
     tags: [...(file.tags ?? [])],
     note: file.note ?? '',
     schoolYear: file.schoolYear ?? null,
@@ -108,13 +122,35 @@ export function draftFromFile(file: LibraryFile): ClassifyValues {
   };
 }
 
-/** Parse a chapter/lesson text input (Persian digits allowed) to a number or null. */
+/**
+ * Parse a chapter/lesson text input (Persian digits allowed) to a
+ * number or null. Bounds match the desktop spinbox (0..40, 0 = unset).
+ */
 export function parseChapterLesson(text: string): number | null {
   const latin = latinDigits(text);
   const digits = latin.replace(/[^\d]/g, '').slice(0, 2);
   if (!digits) return null;
   const value = Number.parseInt(digits, 10);
-  return Number.isFinite(value) && value >= 1 ? value : null;
+  return Number.isFinite(value) && value >= 1 && value <= 40 ? value : null;
+}
+
+/**
+ * Canonical display form for a typed subject: if a known subject has
+ * the same match key (Arabic ي vs Persian ی, spacing, case), reuse its
+ * spelling — the equivalent of the desktop subjects table's
+ * normalized-unique constraint. Unknown subjects keep the typed text.
+ */
+export function canonicalSubject(
+  subject: string,
+  knownSubjects: readonly string[],
+): string {
+  const trimmed = subject.trim();
+  const key = matchKey(trimmed);
+  if (!key) return trimmed;
+  for (const known of knownSubjects) {
+    if (matchKey(known) === key) return known;
+  }
+  return trimmed;
 }
 
 /** Split a tags text input on commas (Latin or Persian) into a clean list. */

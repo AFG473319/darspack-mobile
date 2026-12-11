@@ -79,7 +79,7 @@ export function parseBackupZip(bytes: Uint8Array): ParsedBackup {
 
   const manifestBytes = entries['manifest.json'];
   if (!manifestBytes) {
-    throw new Error('این فایل پشتیبان درسپک نیست (manifest پیدا نشد).');
+    throw new Error('این فایل پشتیبان درس‌پک نیست (manifest پیدا نشد).');
   }
   let manifest: BackupManifest;
   try {
@@ -88,7 +88,7 @@ export function parseBackupZip(bytes: Uint8Array): ParsedBackup {
     throw new Error('manifest پشتیبان خوانا نیست.');
   }
   if (manifest.format !== BACKUP_FORMAT) {
-    throw new Error('این فایل پشتیبان درسپک نیست.');
+    throw new Error('این فایل پشتیبان درس‌پک نیست.');
   }
 
   const catalogBytes = entries['catalog.json'];

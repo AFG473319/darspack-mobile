@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import type { LibraryFile } from '../core/types';
 import {
+  canonicalSubject,
   draftFromFile,
   parseChapterLesson,
   parseTags,
@@ -31,10 +32,10 @@ describe('suggestionDraft', () => {
     expect(draft.name).toBe('نمونه سوال ریاضی فصل 3.pdf');
   });
 
-  it('leaves unrelated names unclassified in the draft', () => {
+  it('leaves unrelated names unclassified in the draft (kind defaults to سایر)', () => {
     const draft = suggestionDraft('IMG_20260101.jpg', DEFAULT_SUBJECTS);
     expect(draft.subject).toBeNull();
-    expect(draft.kind).toBeNull();
+    expect(draft.kind).toBe('سایر');
     expect(draft.chapter).toBeNull();
   });
 });
@@ -85,6 +86,16 @@ describe('parseChapterLesson / parseTags', () => {
     expect(parseChapterLesson('')).toBeNull();
     expect(parseChapterLesson('۰')).toBeNull();
     expect(parseChapterLesson('٤')).toBe(4);
+    // desktop spinbox bound is 40
+    expect(parseChapterLesson('40')).toBe(40);
+    expect(parseChapterLesson('41')).toBeNull();
+  });
+
+  it('canonicalSubject reuses the known spelling for the same match key', () => {
+    const arabicYa = 'ر\u064Aاض\u064A'; // رياضي with Arabic ي
+    expect(canonicalSubject(arabicYa, ['ریاضی'])).toBe('ریاضی');
+    expect(canonicalSubject('  شیمی  ', ['ریاضی'])).toBe('شیمی');
+    expect(canonicalSubject('ریاضی', ['ریاضی'])).toBe('ریاضی');
   });
 
   it('splits tags on Latin and Persian commas, dedupes by match key', () => {

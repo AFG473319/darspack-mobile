@@ -1,6 +1,6 @@
 <div align="center">
 
-# درسپک موبایل · DarsPack Mobile
+# درس‌پک موبایل · DarsPack Mobile
 
 **Your school files, on your phone. Offline, Persian-first, no account needed.**
 
@@ -10,11 +10,11 @@
 
 DarsPack Mobile is the standalone Android app of the [DarsPack](https://github.com/AFG473319/DarsPack) library, made for Iranian middle-school students. The library lives entirely on the phone: files are copied into the app's own storage, classified by subject, chapter and kind, and searchable offline in Persian. No account, no network connection and no other device are needed.
 
-درسپک موبایل نسخهٔ مستقل اندروید کتابخانهٔ درسپک است. کتابخانه کاملاً روی گوشی می‌نشیند: فایل‌ها در فضای خود برنامه کپی می‌شوند، بر اساس درس و فصل و نوع دسته‌بندی می‌شوند و به فارسی و آفلاین قابل جست‌وجو هستند. نه حساب کاربری لازم است، نه اینترنت و نه دستگاه دیگری.
+درس‌پک موبایل نسخهٔ مستقل اندروید کتابخانهٔ درس‌پک است. کتابخانه کاملاً روی گوشی می‌نشیند: فایل‌ها در فضای خود برنامه کپی می‌شوند، بر اساس درس و فصل و نوع دسته‌بندی می‌شوند و به فارسی و آفلاین قابل جست‌وجو هستند. نه حساب کاربری لازم است، نه اینترنت و نه دستگاه دیگری.
 
 ## Features · امکانات
 
-- **Add files three ways:** the system file picker (multiple files at once), a whole folder, or «Share to درسپک» from other apps such as messengers and the file manager. Files are copied into the app-managed library and hashed (SHA-256) at import.
+- **Add files three ways:** the system file picker (multiple files at once), a whole folder, or «Share to درس‌پک» from other apps such as messengers and the file manager. Files are copied into the app-managed library and hashed (SHA-256) at import.
 - **Classify after every import:** a review step pre-fills subject, chapter and kind from a filename suggestion, and only applies them when you save. The subject is a free-text field with tap-to-fill suggestions, like the desktop combo: type any name, or pick one. Files you skip stay visible under the «بدون درس» (no subject) filter and can be classified later. Metadata (subject, فصل, درس کتاب, kind, tags, note, school year) stays editable per file.
 - **Content detection:** the first pages of PDFs (including /Title metadata), Office documents (docx/pptx/odt/odp) and plain-text files are sampled locally; subject, chapter and kind are suggested with a confidence hint, and high-confidence chapter/lesson/kind are stored immediately. Confirmed classifications also teach filename-token hints, so later files from the same class suggest themselves. The toggle lives in Settings.
 - **Appearance:** dark, light and green palettes matching the desktop themes, with an automatic mode that follows the system light/dark setting and manual overrides in Settings.

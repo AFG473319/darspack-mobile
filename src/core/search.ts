@@ -107,6 +107,7 @@ function prepare(file: LibraryFile, index: number, firstToken: SearchToken | und
   const nameKey = matchKey(file.name);
   const surfaces = [
     nameKey,
+    matchKey(file.originalName ?? ''),
     matchKey(file.subject ?? ''),
     matchKey(file.kind ?? ''),
     matchKey(file.note ?? ''),

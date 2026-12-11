@@ -6,10 +6,11 @@
  * the file picker and the folder picker; shared files arrive on their
  * own and land in the import review.
  */
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { JSX } from 'react';
 import {
   ActivityIndicator,
+  Animated,
   BackHandler,
   FlatList,
   Pressable,
@@ -23,7 +24,7 @@ import { countBySubject, searchFiles, unclassifiedCount } from '../core/search';
 import { persianDigits } from '../core/normalize';
 import type { FileKind, LibraryFile } from '../core/types';
 import type { FileIssue } from '../core/dedupe';
-import { Plus, Settings as SettingsIcon, SlidersHorizontal, Trash2, X } from 'lucide-react-native';
+import { ListChecks, Pencil, Plus, Settings as SettingsIcon, SlidersHorizontal, Trash2, X } from 'lucide-react-native';
 import { FileRow } from './FileRow';
 import { FilterSheet } from './FilterSheet';
 import type { SubjectFilter } from './FilterSheet';
@@ -41,6 +42,9 @@ export interface LibraryScreenProps {
   onOpenSettings: () => void;
   onSelectFile: (file: LibraryFile) => void;
   onRevalidate: () => void;
+  onBulkEdit: (ids: number[]) => void;
+  onBulkTrash: (ids: number[]) => void;
+  onCancelImport?: () => void;
 }
 
 function fa(n: number): string {
@@ -58,6 +62,64 @@ function filterSummary(
   return parts.length > 0 ? parts.join(' · ') : 'همهٔ فایل‌ها';
 }
 
+/** Add-method card with a staggered entrance animation when the panel opens. */
+function AddOptionCard({
+  delay,
+  title,
+  hint,
+  onPress,
+  styles,
+}: {
+  delay: number;
+  title: string;
+  hint: string;
+  onPress: () => void;
+  styles: ReturnType<typeof createStyles>;
+}): JSX.Element {
+  const anim = useRef(new Animated.Value(0)).current;
+  useEffect(() => {
+    anim.setValue(0);
+    Animated.timing(anim, {
+      toValue: 1,
+      duration: 240,
+      delay,
+      useNativeDriver: true,
+    }).start();
+  }, [anim, delay]);
+
+  return (
+    <Animated.View
+      style={{
+        flex: 1,
+        opacity: anim,
+        transform: [
+          {
+            translateY: anim.interpolate({
+              inputRange: [0, 1],
+              outputRange: [14, 0],
+            }),
+          },
+          {
+            scale: anim.interpolate({
+              inputRange: [0, 1],
+              outputRange: [0.96, 1],
+            }),
+          },
+        ],
+      }}
+    >
+      <Pressable
+        accessibilityRole="button"
+        onPress={onPress}
+        style={({ pressed }) => [styles.addOption, pressed ? styles.addOptionPressed : null]}
+      >
+        <Text style={styles.addOptionTitle}>{title}</Text>
+        <Text style={styles.addOptionHint}>{hint}</Text>
+      </Pressable>
+    </Animated.View>
+  );
+}
+
 export function LibraryScreen({
   files,
   issues,
@@ -69,6 +131,9 @@ export function LibraryScreen({
   onOpenSettings,
   onSelectFile,
   onRevalidate,
+  onBulkEdit,
+  onBulkTrash,
+  onCancelImport,
 }: LibraryScreenProps): JSX.Element {
   const { theme } = useTheme();
   const styles = useMemo(() => createStyles(theme), [theme]);
@@ -77,6 +142,8 @@ export function LibraryScreen({
   const [subjectFilter, setSubjectFilter] = useState<SubjectFilter>(null);
   const [filterOpen, setFilterOpen] = useState(false);
   const [addPanelOpen, setAddPanelOpen] = useState(false);
+  const [selectionMode, setSelectionMode] = useState(false);
+  const [selectedIds, setSelectedIds] = useState<ReadonlySet<number>>(new Set());
 
   // Back with the filter sheet open only closes the sheet — it must
   // never fall through to the app-level handler and exit the app.
@@ -88,6 +155,41 @@ export function LibraryScreen({
     });
     return () => subscription.remove();
   }, [filterOpen]);
+
+  // Multi-selection: long-press a row to enter, taps toggle. Hardware
+  // back exits selection mode (never the app from here).
+  useEffect(() => {
+    if (!selectionMode) return;
+    const subscription = BackHandler.addEventListener('hardwareBackPress', () => {
+      setSelectionMode(false);
+      setSelectedIds(new Set());
+      return true;
+    });
+    return () => subscription.remove();
+  }, [selectionMode]);
+
+  const enterSelection = (file: LibraryFile): void => {
+    setSelectionMode(true);
+    setSelectedIds(new Set([file.id]));
+  };
+
+  const toggleSelection = (file: LibraryFile): void => {
+    const next = new Set(selectedIds);
+    if (next.has(file.id)) next.delete(file.id);
+    else next.add(file.id);
+    setSelectedIds(next);
+    if (next.size === 0) setSelectionMode(false);
+  };
+
+  const exitSelection = (): void => {
+    setSelectionMode(false);
+    setSelectedIds(new Set());
+  };
+
+  const handleRowPress = (file: LibraryFile): void => {
+    if (selectionMode) toggleSelection(file);
+    else onSelectFile(file);
+  };
 
   const kindCounts = useMemo(() => {
     const counts = new Map<FileKind, number>();
@@ -122,7 +224,7 @@ export function LibraryScreen({
       {/* Header */}
       <View style={styles.header}>
         <View style={styles.headerText}>
-          <Text style={styles.title}>درسپک</Text>
+          <Text style={styles.title}>درس‌پک</Text>
           <Text style={styles.subtitle}>{fa(files.length)} فایل در کتابخانه</Text>
         </View>
         <Pressable
@@ -145,6 +247,21 @@ export function LibraryScreen({
         </Pressable>
         <Pressable
           accessibilityRole="button"
+          accessibilityLabel="انتخاب چند فایل"
+          onPress={() => {
+            if (selectionMode) exitSelection();
+            else setSelectionMode(true);
+          }}
+          style={({ pressed }) => [
+            styles.iconButton,
+            selectionMode ? styles.iconButtonActive : null,
+            pressed ? styles.ghostPressed : null,
+          ]}
+        >
+          <ListChecks size={19} color={selectionMode ? theme.onAccent : theme.text} strokeWidth={2} />
+        </Pressable>
+        <Pressable
+          accessibilityRole="button"
           onPress={() => setAddPanelOpen((open) => !open)}
           style={({ pressed }) => [styles.addButton, pressed ? styles.addPressed : null]}
         >
@@ -153,30 +270,69 @@ export function LibraryScreen({
         </Pressable>
       </View>
 
-      {addPanelOpen ? (
-        <View style={styles.addPanel}>
+      {selectionMode ? (
+        <View style={styles.selectionBar}>
+          <Text style={styles.selectionCount}>
+            {fa(selectedIds.size)} انتخاب شده
+          </Text>
           <Pressable
             accessibilityRole="button"
+            disabled={selectedIds.size === 0}
+            onPress={() => onBulkEdit([...selectedIds])}
+            style={({ pressed }) => [
+              styles.selectionAction,
+              selectedIds.size === 0 ? styles.selectionActionDisabled : null,
+              pressed ? styles.ghostPressed : null,
+            ]}
+          >
+            <Pencil size={16} color={theme.text} strokeWidth={2} />
+            <Text style={styles.selectionActionText}>ویرایش گروهی</Text>
+          </Pressable>
+          <Pressable
+            accessibilityRole="button"
+            disabled={selectedIds.size === 0}
+            onPress={() => onBulkTrash([...selectedIds])}
+            style={({ pressed }) => [
+              styles.selectionActionDanger,
+              selectedIds.size === 0 ? styles.selectionActionDisabled : null,
+              pressed ? styles.dangerPressedSoft : null,
+            ]}
+          >
+            <Trash2 size={16} color={theme.danger} strokeWidth={2} />
+            <Text style={styles.selectionActionDangerText}>سطل زباله</Text>
+          </Pressable>
+          <Pressable
+            accessibilityRole="button"
+            onPress={exitSelection}
+            style={({ pressed }) => [styles.selectionAction, pressed ? styles.ghostPressed : null]}
+          >
+            <Text style={styles.selectionActionText}>لغو انتخاب</Text>
+          </Pressable>
+        </View>
+      ) : null}
+
+      {addPanelOpen ? (
+        <View style={styles.addPanel}>
+          <AddOptionCard
+            delay={0}
+            styles={styles}
+            title="انتخاب فایل‌ها"
+            hint="یک یا چند فایل از گوشی انتخاب کنید"
             onPress={() => {
               setAddPanelOpen(false);
               onAddFiles();
             }}
-            style={({ pressed }) => [styles.addOption, pressed ? styles.addOptionPressed : null]}
-          >
-            <Text style={styles.addOptionTitle}>انتخاب فایل‌ها</Text>
-            <Text style={styles.addOptionHint}>یک یا چند فایل از گوشی انتخاب کنید</Text>
-          </Pressable>
-          <Pressable
-            accessibilityRole="button"
+          />
+          <AddOptionCard
+            delay={70}
+            styles={styles}
+            title="انتخاب پوشه"
+            hint="همهٔ فایل‌های داخل یک پوشه افزوده می‌شوند"
             onPress={() => {
               setAddPanelOpen(false);
               onAddFolder();
             }}
-            style={({ pressed }) => [styles.addOption, pressed ? styles.addOptionPressed : null]}
-          >
-            <Text style={styles.addOptionTitle}>انتخاب پوشه</Text>
-            <Text style={styles.addOptionHint}>همهٔ فایل‌های داخل یک پوشه افزوده می‌شوند</Text>
-          </Pressable>
+          />
         </View>
       ) : null}
 
@@ -184,6 +340,15 @@ export function LibraryScreen({
         <View style={styles.busyRow}>
           <ActivityIndicator color={theme.accent} />
           <Text style={styles.busyText}>{busy}</Text>
+          {onCancelImport ? (
+            <Pressable
+              accessibilityRole="button"
+              onPress={onCancelImport}
+              style={({ pressed }) => [styles.busyCancel, pressed ? styles.dangerPressedSoft : null]}
+            >
+              <Text style={styles.busyCancelText}>لغو افزودن</Text>
+            </Pressable>
+          ) : null}
         </View>
       ) : null}
 
@@ -240,7 +405,14 @@ export function LibraryScreen({
         data={visibleFiles}
         keyExtractor={(item) => String(item.id)}
         renderItem={({ item, index }) => (
-          <FileRow file={item} issueKind={issues.get(item.id)?.kind ?? null} index={index} onPress={onSelectFile} />
+          <FileRow
+            file={item}
+            issueKind={issues.get(item.id)?.kind ?? null}
+            index={index}
+            selected={selectionMode && selectedIds.has(item.id)}
+            onPress={handleRowPress}
+            onLongPress={enterSelection}
+          />
         )}
         contentContainerStyle={styles.listContent}
         refreshControl={
@@ -275,7 +447,7 @@ export function LibraryScreen({
                 </Pressable>
               </View>
               <Text style={styles.emptyHint}>
-                از برنامه‌های دیگر هم می‌توانی با «اشتراک‌گذاری» فایل بفرستی به درسپک.
+                از برنامه‌های دیگر هم می‌توانی با «اشتراک‌گذاری» فایل بفرستی به درس‌پک.
               </Text>
             </View>
           ) : (
@@ -368,6 +540,85 @@ function createStyles(theme: ThemeTokens) {
     minHeight: 44,
     justifyContent: 'center',
     paddingHorizontal: theme.spacing.md,
+  },
+  iconButtonActive: {
+    backgroundColor: theme.accent,
+    borderColor: theme.accent,
+  },
+  selectionBar: {
+    flexDirection: 'row-reverse',
+    alignItems: 'center',
+    flexWrap: 'wrap',
+    gap: theme.spacing.sm,
+    backgroundColor: theme.surface2,
+    borderBottomColor: theme.border,
+    borderBottomWidth: 1,
+    paddingHorizontal: theme.spacing.lg,
+    paddingVertical: theme.spacing.sm,
+  },
+  selectionCount: {
+    color: theme.text,
+    fontFamily: theme.font.semiBold,
+    fontSize: 13.5,
+    lineHeight: 23,
+    textAlign: 'right',
+    marginEnd: theme.spacing.sm,
+  },
+  selectionAction: {
+    flexDirection: 'row-reverse',
+    alignItems: 'center',
+    gap: theme.spacing.xs + 2,
+    borderColor: theme.border,
+    borderWidth: 1,
+    borderRadius: theme.radius.sm,
+    backgroundColor: theme.surface,
+    minHeight: 44,
+    justifyContent: 'center',
+    paddingHorizontal: theme.spacing.md,
+  },
+  selectionActionDanger: {
+    flexDirection: 'row-reverse',
+    alignItems: 'center',
+    gap: theme.spacing.xs + 2,
+    borderColor: theme.danger,
+    borderWidth: 1,
+    borderRadius: theme.radius.sm,
+    minHeight: 44,
+    justifyContent: 'center',
+    paddingHorizontal: theme.spacing.md,
+  },
+  selectionActionDisabled: {
+    opacity: 0.45,
+  },
+  selectionActionText: {
+    color: theme.text,
+    fontFamily: theme.font.medium,
+    fontSize: 13,
+    lineHeight: 22,
+  },
+  selectionActionDangerText: {
+    color: theme.danger,
+    fontFamily: theme.font.medium,
+    fontSize: 13,
+    lineHeight: 22,
+  },
+  dangerPressedSoft: {
+    backgroundColor: theme.dangerBg,
+  },
+  busyCancel: {
+    borderColor: theme.danger,
+    borderWidth: 1,
+    borderRadius: theme.radius.sm,
+    minHeight: 40,
+    justifyContent: 'center',
+    paddingHorizontal: theme.spacing.md,
+    marginStart: theme.spacing.md,
+  },
+  busyCancelText: {
+    color: theme.danger,
+    fontFamily: theme.font.medium,
+    fontSize: 13,
+    lineHeight: 22,
   },
   iconButton: {
     borderColor: theme.border,

@@ -9,7 +9,17 @@
  */
 import type { FileKind } from '../core/types';
 
-export type PaletteName = 'dark' | 'light' | 'green';
+export type PaletteName =
+  | 'dark'
+  | 'light'
+  | 'green'
+  | 'green_light'
+  | 'pink'
+  | 'pink_light'
+  | 'yellow'
+  | 'yellow_light';
+
+export type ThemeFamily = 'classic' | 'green' | 'pink' | 'yellow';
 
 const spacing = {
   xs: 4,
@@ -159,7 +169,164 @@ export const PALETTES: Record<PaletteName, ThemeTokens> = {
     font,
     kindColors: KIND_COLORS_ON_DARK,
   },
+  green_light: {
+    background: '#eef2ec',
+    surface: '#f7faf6',
+    surface2: '#eaf0e9',
+    border: '#cfd9cd',
+    borderSoft: '#dde6da',
+    text: '#1f2a21',
+    muted: '#5a6a5e',
+    faint: '#96a19a',
+    accent: '#4fae6f',
+    accentDim: '#dff0e5',
+    onAccent: '#0e1a11',
+    primary: '#1f5f43',
+    danger: '#c0433c',
+    dangerBg: '#fae7e5',
+    warning: '#2a6b45',
+    warningBg: 'rgba(79, 174, 111, 0.10)',
+    success: '#2e7d3e',
+    chip: '#eaf0e9',
+    chipBorder: '#cfd9cd',
+    chipActive: '#cfe8d8',
+    chipActiveBorder: '#4fae6f',
+    spacing,
+    radius,
+    font,
+    kindColors: KIND_COLORS_ON_LIGHT,
+  },
+  pink: {
+    background: '#1a1216',
+    surface: '#211820',
+    surface2: '#2a1e27',
+    border: '#3d2b36',
+    borderSoft: '#31222b',
+    text: '#f0e6ea',
+    muted: '#b39aa6',
+    faint: '#806b77',
+    accent: '#e88aa8',
+    accentDim: '#3a2130',
+    onAccent: '#1c0d13',
+    primary: '#6e2d4a',
+    danger: '#d9736e',
+    dangerBg: '#3a2020',
+    warning: '#f4b8cb',
+    warningBg: 'rgba(232, 138, 168, 0.09)',
+    success: '#8fd08f',
+    chip: '#2a1e27',
+    chipBorder: '#3d2b36',
+    chipActive: '#4a2a3c',
+    chipActiveBorder: '#e88aa8',
+    spacing,
+    radius,
+    font,
+    kindColors: KIND_COLORS_ON_DARK,
+  },
+  pink_light: {
+    background: '#f7eef1',
+    surface: '#fdf8fa',
+    surface2: '#f7ecef',
+    border: '#e0ccd4',
+    borderSoft: '#eedde3',
+    text: '#2e2229',
+    muted: '#6d5a64',
+    faint: '#a4939b',
+    accent: '#cf5f82',
+    accentDim: '#f7dfe7',
+    onAccent: '#1c0d13',
+    primary: '#8a3b5c',
+    danger: '#c0433c',
+    dangerBg: '#fae7e5',
+    warning: '#9c3256',
+    warningBg: 'rgba(207, 95, 130, 0.09)',
+    success: '#2e7d3e',
+    chip: '#f7ecef',
+    chipBorder: '#e0ccd4',
+    chipActive: '#f0cfdb',
+    chipActiveBorder: '#cf5f82',
+    spacing,
+    radius,
+    font,
+    kindColors: KIND_COLORS_ON_LIGHT,
+  },
+  yellow: {
+    background: '#191510',
+    surface: '#201b14',
+    surface2: '#292219',
+    border: '#3d3323',
+    borderSoft: '#30281c',
+    text: '#efe9dc',
+    muted: '#b3a68f',
+    faint: '#827869',
+    accent: '#e8b93c',
+    accentDim: '#3a2f18',
+    onAccent: '#1c1508',
+    primary: '#6b4c1e',
+    danger: '#d9736e',
+    dangerBg: '#3a2020',
+    warning: '#f0c56a',
+    warningBg: 'rgba(232, 185, 60, 0.09)',
+    success: '#8fd08f',
+    chip: '#292219',
+    chipBorder: '#3d3323',
+    chipActive: '#4a3a1e',
+    chipActiveBorder: '#e8b93c',
+    spacing,
+    radius,
+    font,
+    kindColors: KIND_COLORS_ON_DARK,
+  },
+  yellow_light: {
+    background: '#f5f0e2',
+    surface: '#fcfaf3',
+    surface2: '#f5f0e2',
+    border: '#ded3bb',
+    borderSoft: '#ebe3d2',
+    text: '#2b261c',
+    muted: '#6c6450',
+    faint: '#9c937e',
+    accent: '#d9a52c',
+    accentDim: '#f7eccf',
+    onAccent: '#1c1508',
+    primary: '#6b4c1e',
+    danger: '#c0433c',
+    dangerBg: '#fae7e5',
+    warning: '#8a6410',
+    warningBg: 'rgba(217, 165, 44, 0.09)',
+    success: '#2e7d3e',
+    chip: '#f5f0e2',
+    chipBorder: '#ded3bb',
+    chipActive: '#f1e3bd',
+    chipActiveBorder: '#d9a52c',
+    spacing,
+    radius,
+    font,
+    kindColors: KIND_COLORS_ON_LIGHT,
+  },
 };
+
+/** Colour families (تم‌ رنگی), mirroring the desktop registry order. */
+export const THEME_FAMILIES: Record<
+  ThemeFamily,
+  { label: string; dark: PaletteName; light: PaletteName; swatch: string }
+> = {
+  classic: { label: 'کلاسیک', dark: 'dark', light: 'light', swatch: '#e0a83c' },
+  green: { label: 'سبز', dark: 'green', light: 'green_light', swatch: '#46b366' },
+  pink: { label: 'صورتی', dark: 'pink', light: 'pink_light', swatch: '#e88aa8' },
+  yellow: { label: 'زرد', dark: 'yellow', light: 'yellow_light', swatch: '#e8b93c' },
+};
+
+/** Registry palette name for one family + mode. */
+export function paletteNameFor(family: ThemeFamily, dark: boolean): PaletteName {
+  const entry = THEME_FAMILIES[family] ?? THEME_FAMILIES.classic;
+  return dark ? entry.dark : entry.light;
+}
+
+/** Whether a palette's surfaces are light (status-bar icon choice). */
+export function isLightPalette(name: PaletteName): boolean {
+  return name === 'light' || name.endsWith('_light');
+}
 
 /** Dark tokens — reference values for previews/tests; UI uses useTheme(). */
 export const theme: ThemeTokens = PALETTES.dark;

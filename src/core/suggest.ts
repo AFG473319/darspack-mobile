@@ -18,9 +18,10 @@ import type { FileKind } from './types';
 // the bare «علوم» entry is gone so the two can never fight over the same
 // filename — «علوم» still works as an alias (SUBJECT_ALIASES below).
 export const DEFAULT_SUBJECTS: string[] = [
-  'ریاضی', 'علوم تجربی', 'فارسی', 'عربی', 'دینی', 'انگلیسی',
+  'ریاضی', 'علوم تجربی', 'زیست‌شناسی', 'شیمی', 'فیزیک', 'زمین‌شناسی',
+  'فارسی', 'عربی', 'دینی', 'انگلیسی',
   'مطالعات اجتماعی', 'هنر', 'کار و فناوری', 'تربیت بدنی',
-  'آمادگی دفاعی', 'سلامت و بهداشت', 'تفکر و سبک زندگی', 'کارگاه',
+  'آمادگی دفاعی', 'سلامت و بهداشت', 'تفکر و سبک زندگی',
 ];
 
 /**
@@ -33,6 +34,8 @@ export const SUBJECT_ALIASES: Record<string, string> = {
   'علوم': 'علوم تجربی',
   'اجتماعی': 'مطالعات اجتماعی',
   'زبان انگلیسی': 'انگلیسی',
+  'سبک زندگی': 'تفکر و سبک زندگی',
+  'زیست': 'زیست‌شناسی',
 };
 
 // Keyword → file kind (نوع فایل). Keys are matched after normalization,

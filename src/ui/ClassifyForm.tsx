@@ -104,7 +104,6 @@ export function ClassifyForm({ values, onChange, subjects, showName, showSchoolY
       <View style={styles.field}>
         <Text style={styles.label}>نوع فایل</Text>
         <View style={styles.chipWrap}>
-          <ChoiceChip label="بدون نوع" active={values.kind === null} onPress={() => patch({ kind: null })} styles={styles} />
           {ALLOWED_KINDS.map((kind: FileKind) => (
             <ChoiceChip key={kind} label={kind} active={values.kind === kind} onPress={() => patch({ kind })} styles={styles} />
           ))}

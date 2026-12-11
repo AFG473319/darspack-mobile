@@ -5,6 +5,7 @@
 import { useEffect, useMemo, useRef } from 'react';
 import type { JSX } from 'react';
 import { Animated, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Check } from 'lucide-react-native';
 import { formatBytes } from '../core/format';
 import { persianDigits } from '../core/normalize';
 import type { LibraryFile } from '../core/types';
@@ -16,7 +17,9 @@ export interface FileRowProps {
   file: LibraryFile;
   issueKind?: FileIssueKind | null;
   index?: number;
+  selected?: boolean;
   onPress: (file: LibraryFile) => void;
+  onLongPress?: (file: LibraryFile) => void;
 }
 
 function positionText(file: LibraryFile): string {
@@ -34,7 +37,7 @@ export function issueLabel(kind: FileIssueKind): string {
   return kind === 'duplicate' ? 'تکراری' : 'هم‌نام متفاوت';
 }
 
-export function FileRow({ file, issueKind, index = 0, onPress }: FileRowProps): JSX.Element {
+export function FileRow({ file, issueKind, index = 0, selected = false, onPress, onLongPress }: FileRowProps): JSX.Element {
   const { theme } = useTheme();
   const styles = useMemo(() => createStyles(theme), [theme]);
 
@@ -72,10 +75,13 @@ export function FileRow({ file, issueKind, index = 0, onPress }: FileRowProps): 
     >
     <Pressable
       accessibilityRole="button"
+      accessibilityState={{ selected }}
       onPress={() => onPress(file)}
+      onLongPress={() => onLongPress?.(file)}
       style={({ pressed }) => [
         styles.row,
         pressed ? styles.rowPressed : null,
+        selected ? styles.rowSelected : null,
         file.available ? null : styles.rowUnavailable,
       ]}
     >
@@ -94,6 +100,11 @@ export function FileRow({ file, issueKind, index = 0, onPress }: FileRowProps): 
           )}
         </View>
       </View>
+      {selected ? (
+        <View style={styles.checkBadge}>
+          <Check size={13} color={theme.onAccent} strokeWidth={3} />
+        </View>
+      ) : null}
       {file.kind && badgeColor ? (
         <View
           style={[
@@ -127,6 +138,19 @@ function createStyles(theme: ThemeTokens) {
   },
   rowUnavailable: {
     opacity: 0.75,
+  },
+  rowSelected: {
+    backgroundColor: theme.accentDim,
+    borderColor: theme.accent,
+  },
+  checkBadge: {
+    width: 24,
+    height: 24,
+    borderRadius: 999,
+    backgroundColor: theme.accent,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginStart: theme.spacing.sm,
   },
   main: {
     flex: 1,
