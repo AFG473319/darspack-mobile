@@ -1,8 +1,9 @@
 /**
  * Settings (تنظیمات): appearance (colour family, dark/light, follow
  * system), content detection toggle, library directory, backup/restore,
- * and library statistics. Sections are grouped rows on one filled
- * surface per section, separated by hairlines — no card-in-card borders.
+ * LAN sync with the desktop app, and library statistics. Sections are
+ * grouped rows on one filled surface per section, separated by
+ * hairlines — no card-in-card borders.
  */
 import { useEffect, useMemo, useRef } from 'react';
 import type { JSX, ReactNode } from 'react';
@@ -17,7 +18,7 @@ import {
   Text,
   View,
 } from 'react-native';
-import { Archive, FileUp, FolderOpen, Monitor, Moon } from 'lucide-react-native';
+import { Archive, FileUp, FolderOpen, Monitor, Moon, RefreshCw } from 'lucide-react-native';
 import { persianDigits } from '../core/normalize';
 import { BackBar } from './BackBar';
 import { AnimatedPressable, FadeRise, usePop } from './motion';
@@ -41,6 +42,7 @@ export interface SettingsScreenProps {
   onResetLibraryDirectory: () => void;
   onExportBackup: () => void;
   onRestoreBackup: () => void;
+  onOpenSync: () => void;
   stats: { files: number; subjects: number; trashed: number };
   onBack: () => void;
 }
@@ -130,6 +132,7 @@ export function SettingsScreen(props: SettingsScreenProps): JSX.Element {
     onCancelBusy,
     onExportBackup,
     onRestoreBackup,
+    onOpenSync,
     stats,
     onBack,
   } = props;
@@ -290,6 +293,26 @@ export function SettingsScreen(props: SettingsScreenProps): JSX.Element {
         </FadeRise>
 
         <FadeRise delay={300}>
+        <Text style={styles.sectionTitle}>همگام‌سازی</Text>
+        <View style={styles.card}>
+          <Text style={styles.rowHint}>
+            کتابخانهٔ گوشی و رایانه روی وای‌فای یکی می‌شوند: فایل‌های تازهٔ هر دو طرف ردوبدل
+            می‌شود و اطلاعات خالی کامل می‌شود. حذف‌ها همگام نمی‌شوند.
+          </Text>
+          <View style={styles.buttonRow}>
+            <AnimatedPressable
+              onPress={onOpenSync}
+              style={styles.actionButton}
+              innerStyle={styles.actionButtonInner}
+            >
+              <RefreshCw size={18} color={theme.text} strokeWidth={2} />
+              <Text style={styles.actionText}>همگام‌سازی با رایانه</Text>
+            </AnimatedPressable>
+          </View>
+        </View>
+        </FadeRise>
+
+        <FadeRise delay={360}>
         <Text style={styles.sectionTitle}>کتابخانه</Text>
         <View style={styles.card}>
           <View style={styles.statRow}>
@@ -307,7 +330,7 @@ export function SettingsScreen(props: SettingsScreenProps): JSX.Element {
         </View>
         </FadeRise>
 
-        <FadeRise delay={340}>
+        <FadeRise delay={400}>
           <Text style={styles.about}>درس‌پک موبایل — کتابخانهٔ درسی روی گوشی، آفلاین و فارسی.</Text>
         </FadeRise>
       </ScrollView>

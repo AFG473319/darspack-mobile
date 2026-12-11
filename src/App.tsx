@@ -1,6 +1,6 @@
 /**
  * Root component: fonts, the on-device catalog, and the screen state
- * machine (library ⇄ detail / edit / import review / trash).
+ * machine (library ⇄ detail / edit / import review / trash / settings / sync).
  *
  * Hardware back: sub-screens always return to their parent; only the
  * library (home) lets the system exit the app. The filter sheet closes
@@ -46,18 +46,37 @@ import {
   recordExists,
   sampleTextFor,
   setLibraryRoot,
+  storedFileFor,
   writeStoredFile,
 } from './library/files';
+import {
+  applyMetaFillLocal,
+  fillIsEmpty,
+  metaValuesOfFile,
+  planSync,
+} from './library/syncPlan';
+import type { SyncPlan, SyncProgress, SyncResult, SyncSelection } from './library/syncPlan';
+import {
+  MAX_SYNC_UPLOAD_BYTES,
+  SyncError,
+  downloadRemoteFile,
+  fetchManifest,
+  postSyncMeta,
+  syncErrorFa,
+  uploadLocalFile,
+} from './library/syncClient';
 import {
   loadAppSettings,
   loadHintVotes,
   saveDetectFromContent,
   saveHintVotes,
   saveLibraryUri,
+  saveSyncAddress,
 } from './settings/appSettings';
 import { BulkEditScreen } from './ui/BulkEditScreen';
 import { EditScreen } from './ui/EditScreen';
 import { SettingsScreen } from './ui/SettingsScreen';
+import { SyncScreen } from './ui/SyncScreen';
 import { FileDetail } from './ui/FileDetail';
 import { ImportReviewScreen } from './ui/ImportReviewScreen';
 import { LibraryScreen } from './ui/LibraryScreen';
@@ -73,6 +92,7 @@ type Screen =
   | { name: 'import'; ids: number[] }
   | { name: 'trash' }
   | { name: 'settings' }
+  | { name: 'sync' }
   | { name: 'bulkEdit'; ids: number[] };
 
 /** Detected chapter/lesson/kind at or above this score are stored at
@@ -123,12 +143,15 @@ function AppShell(): JSX.Element {
   const [busy, setBusy] = useState<string | null>(null);
   const [detectEnabled, setDetectEnabled] = useState(true);
   const [libraryUri, setLibraryUriState] = useState<string | null>(null);
+  const [syncAddress, setSyncAddress] = useState<string | null>(null);
   const [libraryBusy, setLibraryBusy] = useState<string | null>(null);
   const [detections, setDetections] = useState<Map<number, DetectionResult>>(new Map());
   const [hintVotes, setHintVotes] = useState<HintVotes>({});
   const importingRef = useRef(false);
   const importTokenRef = useRef<{ cancelled: boolean } | null>(null);
   const operationTokenRef = useRef<{ cancelled: boolean } | null>(null);
+  const syncTokenRef = useRef<{ cancelled: boolean } | null>(null);
+  const syncAbortRef = useRef<AbortController | null>(null);
   const [busyCancellable, setBusyCancellable] = useState(false);
   const consumedSharesRef = useRef<Set<string>>(new Set());
 
@@ -161,6 +184,7 @@ function AppShell(): JSX.Element {
         setLibraryRoot(settings.libraryUri);
         setLibraryUriState(settings.libraryUri);
         setDetectEnabled(settings.detectFromContent);
+        setSyncAddress(settings.syncAddress);
         setHintVotes(votes);
         const files = saved.files.map((file) => ({
           ...file,
@@ -700,8 +724,259 @@ function AppShell(): JSX.Element {
       });
   };
 
+  // ----- LAN sync with the desktop app -----
+  const syncFailureReason = (e: unknown, fallback: string): string =>
+    e instanceof SyncError ? syncErrorFa(e.code) : fallback;
+
+  /** Fill in missing content hashes from the stored copies (persisted). */
+  const backfillLocalHashes = async (): Promise<void> => {
+    let changed = false;
+    const files: LibraryFile[] = [];
+    for (const file of catalogRef.current.files) {
+      if (file.hash?.trim() || !recordExists(file)) {
+        files.push(file);
+        continue;
+      }
+      const digest = await hashOf(storedFileFor(file));
+      if (digest) {
+        files.push({ ...file, hash: digest.toLowerCase() });
+        changed = true;
+      } else {
+        files.push(file);
+      }
+    }
+    if (changed) persist({ files, nextId: catalogRef.current.nextId });
+  };
+
+  const handleSyncConnect = async (baseUrl: string, pin: string): Promise<SyncPlan> => {
+    await backfillLocalHashes();
+    const remote = await fetchManifest(baseUrl, pin);
+    return planSync(catalogRef.current.files, remote);
+  };
+
+  const handleCancelSync = (): void => {
+    if (syncTokenRef.current) syncTokenRef.current.cancelled = true;
+    syncAbortRef.current?.abort();
+  };
+
+  const handleExecuteSync = async (
+    selection: SyncSelection,
+    onProgress: (progress: SyncProgress) => void,
+  ): Promise<SyncResult> => {
+    const token = { cancelled: false };
+    const controller = new AbortController();
+    syncTokenRef.current = token;
+    syncAbortRef.current = controller;
+    const signal = controller.signal;
+    const result: SyncResult = {
+      downloaded: 0,
+      uploaded: 0,
+      metaLocal: 0,
+      metaRemote: 0,
+      failed: [],
+      cancelled: false,
+    };
+    const remoteMetaEntries = selection.metadata.filter((m) => !fillIsEmpty(m.toRemote));
+    const localMetaEntries = selection.metadata.filter((m) => !fillIsEmpty(m.toLocal));
+    const total =
+      selection.downloads.length +
+      selection.uploads.length +
+      remoteMetaEntries.length +
+      localMetaEntries.length;
+    let done = 0;
+    let nextId = catalogRef.current.nextId;
+    const report = (label: string, currentName: string | null): void =>
+      onProgress({ label, done, total, currentName });
+    const wasCancelled = (e: unknown): boolean =>
+      token.cancelled || (e instanceof Error && e.name === 'AbortError');
+
+    try {
+      // Downloads: verify the content hash before the record exists.
+      for (const candidate of selection.downloads) {
+        if (token.cancelled) {
+          result.cancelled = true;
+          break;
+        }
+        report('در حال دریافت از رایانه…', candidate.name);
+        const id = nextId;
+        nextId += 1;
+        try {
+          const bytes = await downloadRemoteFile(selection.baseUrl, selection.pin, candidate.remoteId, {
+            signal,
+          });
+          if (token.cancelled) {
+            result.cancelled = true;
+            break;
+          }
+          const storedName = storedNameFor(id, candidate.remote.name);
+          const dest = await writeStoredFile(storedName, false, bytes);
+          if (token.cancelled) {
+            try {
+              dest.delete();
+            } catch {
+              // Best-effort cleanup of the partial copy.
+            }
+            result.cancelled = true;
+            break;
+          }
+          const digest = await hashOf(dest);
+          if (!digest || digest.toLowerCase() !== candidate.sha256) {
+            try {
+              dest.delete();
+            } catch {
+              // Best-effort cleanup of the corrupt copy.
+            }
+            result.failed.push({
+              name: candidate.name,
+              reason: 'شناسهٔ محتوای فایل دریافتی با شناسهٔ روی رایانه نمی‌خواند.',
+            });
+            done += 1;
+            continue;
+          }
+          const remote = candidate.remote;
+          const record: LibraryFile = {
+            id,
+            name: baseName(remote.name) || remote.name,
+            originalName: baseName(remote.name) || remote.name,
+            storedName,
+            subject: remote.subject,
+            chapter: remote.chapter,
+            lesson: remote.lesson,
+            kind: remote.kind,
+            schoolYear: remote.schoolYear,
+            note: remote.note || undefined,
+            tags: remote.tags.length > 0 ? [...remote.tags] : undefined,
+            size: dest.size,
+            hash: candidate.sha256,
+            available: true,
+            importedAt: remote.importedAt ?? new Date().toISOString(),
+          };
+          persist({ files: [...catalogRef.current.files, record], nextId });
+          result.downloaded += 1;
+        } catch (e) {
+          if (wasCancelled(e)) {
+            result.cancelled = true;
+            break;
+          }
+          result.failed.push({ name: candidate.name, reason: syncFailureReason(e, 'دریافت فایل ناموفق بود.') });
+        }
+        done += 1;
+      }
+
+      // Ids spent on failed downloads stay spent: persist the counter
+      // so a later import can never reuse a stored name.
+      if (nextId !== catalogRef.current.nextId) {
+        persist({ files: catalogRef.current.files, nextId });
+      }
+
+      // Uploads: one file in memory at a time, raw bytes + metadata.
+      if (!result.cancelled) {
+        for (const candidate of selection.uploads) {
+          if (token.cancelled) {
+            result.cancelled = true;
+            break;
+          }
+          report('در حال ارسال به رایانه…', candidate.name);
+          try {
+            const file = catalogRef.current.files.find((f) => f.id === candidate.localId);
+            if (!file) {
+              result.failed.push({ name: candidate.name, reason: 'فایل در کتابخانه پیدا نشد.' });
+            } else if (file.size > MAX_SYNC_UPLOAD_BYTES) {
+              result.failed.push({ name: candidate.name, reason: syncErrorFa('too-large') });
+            } else {
+              const bytes = await readStoredBytes(file);
+              if (!bytes) {
+                result.failed.push({ name: candidate.name, reason: 'فایل روی گوشی پیدا نشد.' });
+              } else {
+                await uploadLocalFile(
+                  selection.baseUrl,
+                  selection.pin,
+                  {
+                    // A new desktop row needs a name; the imported
+                    // original travels, the local display rename does not.
+                    name: file.originalName ?? file.name,
+                    sha256: candidate.sha256,
+                    meta: metaValuesOfFile(file),
+                  },
+                  bytes,
+                  { signal },
+                );
+                result.uploaded += 1;
+              }
+            }
+          } catch (e) {
+            if (wasCancelled(e)) {
+              result.cancelled = true;
+              break;
+            }
+            result.failed.push({ name: candidate.name, reason: syncFailureReason(e, 'ارسال فایل ناموفق بود.') });
+          }
+          done += 1;
+        }
+      }
+
+      // Metadata towards the desktop: full local record per hash; the
+      // server re-derives the blanks.
+      if (!result.cancelled) {
+        for (const entry of remoteMetaEntries) {
+          if (token.cancelled) {
+            result.cancelled = true;
+            break;
+          }
+          report('در حال تکمیل اطلاعات روی رایانه…', entry.name);
+          try {
+            const applied = await postSyncMeta(selection.baseUrl, selection.pin, entry.remotePayload, {
+              signal,
+            });
+            if (applied.applied.length > 0) result.metaRemote += 1;
+          } catch (e) {
+            if (wasCancelled(e)) {
+              result.cancelled = true;
+              break;
+            }
+            result.failed.push({ name: entry.name, reason: syncFailureReason(e, 'تکمیل اطلاعات ناموفق بود.') });
+          }
+          done += 1;
+        }
+      }
+
+      // Metadata towards this device: fill blanks locally, per file.
+      if (!result.cancelled) {
+        for (const entry of localMetaEntries) {
+          if (token.cancelled) {
+            result.cancelled = true;
+            break;
+          }
+          report('در حال تکمیل اطلاعات روی این گوشی…', entry.name);
+          let changed = false;
+          const files = catalogRef.current.files.map((file) => {
+            if (file.deletedAt || file.hash?.trim().toLowerCase() !== entry.sha256) return file;
+            const filled = applyMetaFillLocal(file, entry.toLocal);
+            if (filled !== file) changed = true;
+            return filled;
+          });
+          if (changed) {
+            persist({ files, nextId: catalogRef.current.nextId });
+            result.metaLocal += 1;
+          }
+          done += 1;
+        }
+      }
+    } finally {
+      if (syncTokenRef.current === token) syncTokenRef.current = null;
+      if (syncAbortRef.current === controller) syncAbortRef.current = null;
+    }
+    return result;
+  };
+
   // ----- navigation / hardware back -----
   const goBack = (): void => {
+    // Back during a running sync cancels it and stays on the screen,
+    // so the partial result still lands in the summary.
+    if (screen.name === 'sync' && syncTokenRef.current) {
+      handleCancelSync();
+      return;
+    }
     setScreen((current) => {
       switch (current.name) {
         case 'detail':
@@ -713,6 +988,8 @@ function AppShell(): JSX.Element {
         case 'settings':
         case 'bulkEdit':
           return { name: 'home' };
+        case 'sync':
+          return { name: 'settings' };
         case 'home':
           return current;
       }
@@ -781,12 +1058,25 @@ function AppShell(): JSX.Element {
             onResetLibraryDirectory={handleResetLibraryDirectory}
             onExportBackup={handleExportBackup}
             onRestoreBackup={handleRestoreBackup}
+            onOpenSync={() => setScreen({ name: 'sync' })}
             stats={{
               files: activeFiles.length,
               subjects: new Set(activeFiles.map((f) => f.subject).filter(Boolean)).size,
               trashed: trashedFiles.length,
             }}
             onBack={goBack}
+          />
+        ) : screen.name === 'sync' ? (
+          <SyncScreen
+            initialAddress={syncAddress}
+            onBack={goBack}
+            onConnect={handleSyncConnect}
+            onExecute={handleExecuteSync}
+            onCancel={handleCancelSync}
+            onRememberAddress={(address) => {
+              setSyncAddress(address);
+              saveSyncAddress(address);
+            }}
           />
         ) : screen.name === 'bulkEdit' ? (
           <BulkEditScreen
