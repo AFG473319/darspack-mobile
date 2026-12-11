@@ -13,7 +13,7 @@ import {
   Text,
   View,
 } from 'react-native';
-import { Check, RotateCcw, Trash2 } from 'lucide-react-native';
+import { Check, CheckCheck, RotateCcw, Trash2 } from 'lucide-react-native';
 import { formatBytes } from '../core/format';
 import { persianDigits } from '../core/normalize';
 import type { LibraryFile } from '../core/types';
@@ -278,6 +278,13 @@ export function TrashScreen({ files, onBack, onRestore, onRestoreMany, onErase, 
           count={selectedIds.size}
           onClose={exitSelection}
           actions={[
+            {
+              key: 'selectAll',
+              label: 'انتخاب همه',
+              Icon: CheckCheck,
+              disabled: selectedIds.size === files.length,
+              onPress: () => setSelectedIds(new Set(files.map((f) => f.id))),
+            },
             {
               key: 'restore',
               label: 'بازیابی',

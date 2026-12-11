@@ -25,6 +25,8 @@ export interface FileRowProps {
   selected?: boolean;
   onPress: (file: LibraryFile) => void;
   onLongPress?: (file: LibraryFile) => void;
+  /** Reports the rendered row height (drag-range selection mapping). */
+  onRowLayout?: (height: number) => void;
 }
 
 function positionText(file: LibraryFile): string {
@@ -42,7 +44,7 @@ export function issueLabel(kind: FileIssueKind): string {
   return kind === 'duplicate' ? 'تکراری' : 'هم‌نام متفاوت';
 }
 
-export function FileRow({ file, issueKind, index = 0, selected = false, onPress, onLongPress }: FileRowProps): JSX.Element {
+export function FileRow({ file, issueKind, index = 0, selected = false, onPress, onLongPress, onRowLayout }: FileRowProps): JSX.Element {
   const { theme } = useTheme();
   const styles = useMemo(() => createStyles(theme), [theme]);
   const enter = useEnter(Math.min(index, 8) * 35);
@@ -55,7 +57,10 @@ export function FileRow({ file, issueKind, index = 0, selected = false, onPress,
   const badgeColor = file.kind ? theme.kindColors[file.kind] : null;
 
   return (
-    <Animated.View style={[enter, { transform: [...enter.transform, { scale: pressScale }] }]}>
+    <Animated.View
+      style={[enter, { transform: [...enter.transform, { scale: pressScale }] }]}
+      onLayout={(event) => onRowLayout?.(event.nativeEvent.layout.height)}
+    >
       <Pressable
         accessibilityRole="button"
         accessibilityState={{ selected }}

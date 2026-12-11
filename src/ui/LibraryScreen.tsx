@@ -7,12 +7,15 @@
  * and land in the import review. Files are listed as ruled rows, not
  * cards: a hairline between files, a coloured spine for the kind.
  */
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { JSX } from 'react';
 import {
   ActivityIndicator,
+  Animated,
   BackHandler,
+  Easing,
   FlatList,
+  PanResponder,
   Pressable,
   RefreshControl,
   StyleSheet,
@@ -24,7 +27,7 @@ import { countBySubject, searchFiles, unclassifiedCount } from '../core/search';
 import { persianDigits } from '../core/normalize';
 import type { FileKind, LibraryFile } from '../core/types';
 import type { FileIssue } from '../core/dedupe';
-import { ChevronLeft, FileUp, FolderOpen, Pencil, Plus, Search, Settings as SettingsIcon, SlidersHorizontal, Trash2, X } from 'lucide-react-native';
+import { CheckCheck, ChevronLeft, FileUp, FolderOpen, Pencil, Plus, Search, Settings as SettingsIcon, SlidersHorizontal, Trash2, X } from 'lucide-react-native';
 import { FileRow } from './FileRow';
 import { AnimatedPressable, FadeRise } from './motion';
 import { SelectionDock } from './SelectionDock';
@@ -134,6 +137,69 @@ export function LibraryScreen({
   const [selectionMode, setSelectionMode] = useState((initialSelectedIds?.length ?? 0) > 0);
   const [selectedIds, setSelectedIds] = useState<ReadonlySet<number>>(() => new Set(initialSelectedIds ?? []));
 
+  // Add panel mount/anim: closing plays a short fade+rises out before
+  // unmounting instead of vanishing in one frame.
+  const [addPanelMounted, setAddPanelMounted] = useState(initialAddPanelOpen ?? false);
+  const addPanelAnim = useRef(new Animated.Value(initialAddPanelOpen ? 1 : 0)).current;
+  useEffect(() => {
+    if (addPanelOpen) {
+      setAddPanelMounted(true);
+      addPanelAnim.setValue(0);
+      Animated.timing(addPanelAnim, {
+        toValue: 1,
+        duration: 210,
+        easing: Easing.out(Easing.cubic),
+        useNativeDriver: true,
+      }).start();
+    } else {
+      Animated.timing(addPanelAnim, {
+        toValue: 0,
+        duration: 150,
+        easing: Easing.in(Easing.cubic),
+        useNativeDriver: true,
+      }).start(({ finished }) => {
+        if (finished) setAddPanelMounted(false);
+      });
+    }
+  }, [addPanelOpen, addPanelAnim]);
+
+  // Hold-and-slide range selection: a long-press arms a scrub session;
+  // sliding the still-held finger extends the selection from the
+  // anchor row and auto-scrolls near the list edges. Refs (not state)
+  // drive the responder handlers so they never see stale values.
+  const listRef = useRef<FlatList<LibraryFile> | null>(null);
+  const listWrapRef = useRef<View>(null);
+  const rowHeightsRef = useRef(new Map<number, number>());
+  const scrollOffsetRef = useRef(0);
+  const selectionModeRef = useRef(selectionMode);
+  const selectedIdsRef = useRef(selectedIds);
+  selectionModeRef.current = selectionMode;
+  selectedIdsRef.current = selectedIds;
+  const scrubArmedRef = useRef(false);
+  const scrubAnchorRef = useRef(0);
+  const scrubFilesRef = useRef<LibraryFile[]>([]);
+  const scrubAddedRef = useRef<ReadonlySet<number>>(new Set());
+  const scrubPageYRef = useRef<number | null>(null);
+  const listWindowRef = useRef({ y: 0, height: 0 });
+  const autoScrollTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const autoScrollDirRef = useRef(0);
+
+  const stopAutoScroll = (): void => {
+    if (autoScrollTimerRef.current) {
+      clearInterval(autoScrollTimerRef.current);
+      autoScrollTimerRef.current = null;
+    }
+    autoScrollDirRef.current = 0;
+  };
+
+  const endScrub = (): void => {
+    scrubArmedRef.current = false;
+    scrubPageYRef.current = null;
+    stopAutoScroll();
+  };
+
+  useEffect(() => stopAutoScroll, []);
+
   // Back with the filter sheet open only closes the sheet — it must
   // never fall through to the app-level handler and exit the app.
   useEffect(() => {
@@ -148,13 +214,17 @@ export function LibraryScreen({
   // Multi-selection: long-press a row to enter, taps toggle. Hardware
   // back exits selection mode (never the app from here).
   useEffect(() => {
-    if (!selectionMode) return;
+    if (!selectionMode) {
+      endScrub();
+      return;
+    }
     const subscription = BackHandler.addEventListener('hardwareBackPress', () => {
       setSelectionMode(false);
       setSelectedIds(new Set());
       return true;
     });
     return () => subscription.remove();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectionMode]);
 
   // Prune stale ids (files trashed/edited away) so the bar never counts ghosts.
@@ -182,6 +252,7 @@ export function LibraryScreen({
   };
 
   const exitSelection = (): void => {
+    endScrub();
     setSelectionMode(false);
     setSelectedIds(new Set());
   };
@@ -209,6 +280,101 @@ export function LibraryScreen({
     else if (subjectFilter) filters.subjectName = subjectFilter;
     return searchFiles(files, query, filters);
   }, [files, query, kindFilter, subjectFilter]);
+
+  const selectAllVisible = (): void => {
+    setSelectedIds(new Set(visibleFiles.map((f) => f.id)));
+  };
+
+  /** Index of the scrubbed file under a content Y, from measured row heights. */
+  const indexAtContentY = (contentY: number): number => {
+    const scrubFiles = scrubFilesRef.current;
+    if (scrubFiles.length === 0) return 0;
+    const measured = [...rowHeightsRef.current.values()];
+    const fallback = measured.length > 0 ? measured.reduce((a, b) => a + b, 0) / measured.length : 88;
+    let y = theme.spacing.sm; // listContent paddingTop
+    for (let i = 0; i < scrubFiles.length; i += 1) {
+      const h = rowHeightsRef.current.get(scrubFiles[i].id) ?? fallback;
+      if (contentY < y + h) return i;
+      y += h;
+    }
+    return scrubFiles.length - 1;
+  };
+
+  /** Selection = pre-scrub selection plus the anchor..index range. */
+  const applyScrubRange = (index: number): void => {
+    const scrubFiles = scrubFilesRef.current;
+    const anchor = scrubAnchorRef.current;
+    const lo = Math.min(anchor, index);
+    const hi = Math.max(anchor, index);
+    const desired = new Set(scrubFiles.slice(lo, hi + 1).map((f) => f.id));
+    const next = new Set(selectedIdsRef.current);
+    scrubAddedRef.current.forEach((id) => next.delete(id));
+    desired.forEach((id) => next.add(id));
+    scrubAddedRef.current = desired;
+    selectedIdsRef.current = next;
+    setSelectedIds(next);
+  };
+
+  const scrubToPageY = (pageY: number): void => {
+    if (!scrubArmedRef.current) return;
+    scrubPageYRef.current = pageY;
+    const win = listWindowRef.current;
+    if (win.height <= 0) return;
+    const relY = pageY - win.y;
+    applyScrubRange(indexAtContentY(scrollOffsetRef.current + relY));
+    // Near either edge, keep scrolling under the held finger.
+    const edge = 72;
+    const dir = relY < edge ? -1 : relY > win.height - edge ? 1 : 0;
+    if (dir === 0) {
+      stopAutoScroll();
+      return;
+    }
+    if (autoScrollTimerRef.current && autoScrollDirRef.current === dir) return;
+    stopAutoScroll();
+    autoScrollDirRef.current = dir;
+    autoScrollTimerRef.current = setInterval(() => {
+      const y = scrubPageYRef.current;
+      if (y === null || !scrubArmedRef.current) {
+        stopAutoScroll();
+        return;
+      }
+      const nextOffset = Math.max(0, scrollOffsetRef.current + autoScrollDirRef.current * 12);
+      listRef.current?.scrollToOffset({ offset: nextOffset, animated: false });
+      const rel = y - listWindowRef.current.y;
+      applyScrubRange(indexAtContentY(nextOffset + rel));
+    }, 16);
+  };
+
+  /** Long-press: enter selection (or re-anchor), then arm slide-scrubbing. */
+  const handleRowLongPress = (file: LibraryFile, index: number): void => {
+    if (!selectionModeRef.current) enterSelection(file);
+    scrubFilesRef.current = visibleFiles;
+    scrubAnchorRef.current = index;
+    scrubAddedRef.current = new Set();
+    scrubArmedRef.current = true;
+    scrubPageYRef.current = null;
+    listWrapRef.current?.measureInWindow((_x, y, _w, h) => {
+      listWindowRef.current = { y, height: h };
+    });
+  };
+
+  // The wrapper only claims the touch stream while a scrub session is
+  // armed (a long-press is being held); otherwise taps and native
+  // scrolling behave exactly as before. Handlers read refs only, so
+  // the responder is created once.
+  const listPanResponder = useMemo(
+    () =>
+      PanResponder.create({
+        onPanResponderCapture: () => scrubArmedRef.current,
+        onPanResponderTerminationRequest: () => scrubArmedRef.current,
+        onPanResponderGrant: (event) => scrubToPageY(event.nativeEvent.pageY),
+        onPanResponderMove: (event) => scrubToPageY(event.nativeEvent.pageY),
+        onPanResponderRelease: () => endScrub(),
+        onPanResponderTerminate: () => endScrub(),
+      }),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [],
+  );
 
   const hasActiveFilter = Boolean(query.trim() || kindFilter || subjectFilter !== null);
   const summary = filterSummary(kindFilter, subjectFilter);
@@ -261,9 +427,20 @@ export function LibraryScreen({
         </AnimatedPressable>
       </View>
 
-      {addPanelOpen ? (
-        <View style={styles.addPanel}>
-          <FadeRise delay={0} rise={10}>
+      {addPanelMounted ? (
+        <Animated.View
+          style={[
+            styles.addPanel,
+            {
+              opacity: addPanelAnim,
+              transform: [
+                { translateY: addPanelAnim.interpolate({ inputRange: [0, 1], outputRange: [10, 0] }) },
+                { scale: addPanelAnim.interpolate({ inputRange: [0, 1], outputRange: [0.985, 1] }) },
+              ],
+            },
+          ]}
+        >
+          <FadeRise delay={40} rise={14} scaleFrom={0.97}>
             <AddOptionRow
               styles={styles}
               Icon={FileUp}
@@ -276,7 +453,7 @@ export function LibraryScreen({
               }}
             />
           </FadeRise>
-          <FadeRise delay={60} rise={10}>
+          <FadeRise delay={100} rise={14} scaleFrom={0.97}>
             <AddOptionRow
               styles={styles}
               Icon={FolderOpen}
@@ -289,7 +466,7 @@ export function LibraryScreen({
               }}
             />
           </FadeRise>
-        </View>
+        </Animated.View>
       ) : null}
 
       {busy ? (
@@ -364,9 +541,17 @@ export function LibraryScreen({
       ) : null}
 
       {/* File list */}
-      <FlatList<LibraryFile>
+      <View style={styles.listWrap} ref={listWrapRef} {...listPanResponder.panHandlers}>
+      <FlatList<LibraryFile
+        ref={listRef}
         data={visibleFiles}
         keyExtractor={(item) => String(item.id)}
+        onScroll={(event) => {
+          scrollOffsetRef.current = event.nativeEvent.contentOffset.y;
+        }}
+        scrollEventThrottle={16}
+        onTouchMove={(event) => scrubToPageY(event.nativeEvent.pageY)}
+        onTouchEnd={() => endScrub()}
         renderItem={({ item, index }) => (
           <FileRow
             file={item}
@@ -374,7 +559,10 @@ export function LibraryScreen({
             index={index}
             selected={selectionMode && selectedIds.has(item.id)}
             onPress={handleRowPress}
-            onLongPress={enterSelection}
+            onLongPress={() => handleRowLongPress(item, index)}
+            onRowLayout={(height) => {
+              rowHeightsRef.current.set(item.id, height);
+            }}
           />
         )}
         contentContainerStyle={[styles.listContent, selectionMode ? styles.listContentSelected : null]}
@@ -426,6 +614,7 @@ export function LibraryScreen({
           ) : undefined
         }
       />
+      </View>
 
       <FilterSheet
         visible={filterOpen}
@@ -450,6 +639,13 @@ export function LibraryScreen({
           count={selectedIds.size}
           onClose={exitSelection}
           actions={[
+            {
+              key: 'selectAll',
+              label: 'انتخاب همه',
+              Icon: CheckCheck,
+              disabled: selectedIds.size === visibleFiles.length,
+              onPress: selectAllVisible,
+            },
             {
               key: 'edit',
               label: 'ویرایش گروهی',
@@ -559,6 +755,9 @@ function createStyles(theme: ThemeTokens) {
     },
     listContentSelected: {
       paddingBottom: 120,
+    },
+    listWrap: {
+      flex: 1,
     },
     searchMount: {
       marginHorizontal: theme.spacing.lg,
