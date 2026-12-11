@@ -139,6 +139,7 @@ export function ImportReviewScreen({ files, subjects, issues, detections, learne
                 values={draft}
                 onChange={(next) => updateDraft(file.id, next)}
                 subjects={subjects}
+                showSchoolYear
                 onFieldFocus={focusScroll.onFieldFocus}
               />
             </View>
