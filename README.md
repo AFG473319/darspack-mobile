@@ -22,6 +22,7 @@ DarsPack Mobile is the standalone Android app of the [DarsPack](https://github.c
 - **Persian-aware search:** «فصل ۳» finds the same files as «فصل 3», and Arabic ي / ك match Persian ی / ک. Half-spaces (ZWNJ) are handled correctly. Kind and subject filters live in one filter sheet with counts.
 - **Duplicates are flagged, never deleted:** exact copies (same content) and same-name different-content pairs are marked in the list and explained on the detail screen, where you can jump between the grouped files and decide yourself.
 - **Trash with restore:** deleted files move to the in-app trash and can be restored; permanent deletion always asks for an explicit confirmation tap.
+- **Sync with the PC over your Wi-Fi:** with sharing on in the desktop app, the phone merges its library with the PC's both ways — scan the QR code in the desktop share window to autofill the address, enter the PIN, review a per-file preview, and sync. Only missing files move; metadata fills blanks only, and deletions never propagate.
 - **Open anywhere:** tapping «باز کردن فایل» hands the stored copy to the phone's viewer app for that file type.
 
 ## Development · توسعه
@@ -50,4 +51,4 @@ npm run ios         # expo start --ios
 
 ## Status · وضعیت
 
-Version 0.3.3: standalone on-device library — import by picker, folder or share intent; classification review with filename and content suggestions; Persian search and one filter sheet; paper-and-ink UI with ruled file lists, motion throughout (screen transitions, list entrances, press and selection feedback, all respecting reduce-motion) and the eight family palettes, dark/light with system-following mode; movable library folder; ZIP backup and restore; duplicate/conflict flags; trash and restore; LAN sync with the desktop app (preview, progress and result summary).
+Version 0.3.3: standalone on-device library — import by picker, folder or share intent; classification review with filename and content suggestions; Persian search and one filter sheet; paper-and-ink UI with ruled file lists, motion throughout (screen transitions, list entrances, press and selection feedback, all respecting reduce-motion) and the eight family palettes, dark/light with system-following mode; movable library folder; ZIP backup and restore; duplicate/conflict flags; trash and restore; LAN sync with the desktop app (QR address scan, per-file preview, progress and result summary).
