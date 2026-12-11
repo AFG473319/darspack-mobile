@@ -7,11 +7,12 @@
  */
 import { useMemo } from 'react';
 import type { JSX } from 'react';
-import { Modal, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Animated, Modal, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { persianDigits } from '../core/normalize';
 import { ALLOWED_KINDS } from '../core/types';
 import type { FileKind } from '../core/types';
-import { Check } from 'lucide-react-native';
+import { Check, X } from 'lucide-react-native';
+import { AnimatedPressable, FadeRise, usePop } from './motion';
 import { useTheme } from './ThemeContext';
 import type { ThemeTokens } from './theme';
 
@@ -49,17 +50,22 @@ function OptionRow({
   styles: ReturnType<typeof createStyles>;
 }): JSX.Element {
   const { theme } = useTheme();
+  const pop = usePop(active);
   return (
     <Pressable
       accessibilityRole="button"
       accessibilityState={{ selected: active }}
       onPress={onPress}
-      style={[styles.option, active ? styles.optionActive : null]}
+      style={({ pressed }) => [styles.option, pressed ? styles.optionPressed : null]}
     >
       <Text style={[styles.optionText, active ? styles.optionTextActive : null]}>{label}</Text>
       <View style={styles.optionEnd}>
         {count != null ? <Text style={styles.optionCount}>{fa(count)}</Text> : null}
-        {active ? <Check size={16} color={theme.accent} strokeWidth={2.6} /> : null}
+        {active ? (
+          <Animated.View style={pop}>
+            <Check size={17} color={theme.accent} strokeWidth={2.6} />
+          </Animated.View>
+        ) : null}
       </View>
     </Pressable>
   );
@@ -85,56 +91,59 @@ export function FilterSheet({
       <View style={styles.modalRoot}>
         <Pressable style={styles.backdrop} onPress={onClose} accessibilityLabel="بستن" />
         <View style={styles.sheet}>
-        <View style={styles.sheetHeader}>
-          <Text style={styles.sheetTitle}>فیلتر</Text>
-          <Pressable accessibilityRole="button" onPress={onClose} style={styles.closeButton}>
-            <Text style={styles.closeText}>بستن</Text>
-          </Pressable>
-        </View>
+          <View style={styles.handle} />
+          <View style={styles.sheetHeader}>
+            <Text style={styles.sheetTitle}>فیلتر</Text>
+            <AnimatedPressable accessibilityLabel="بستن" onPress={onClose} style={styles.closeButton}>
+              <X size={20} color={theme.muted} strokeWidth={2.2} />
+            </AnimatedPressable>
+          </View>
 
-        <ScrollView contentContainerStyle={styles.sections} showsVerticalScrollIndicator={false}>
-          <Text style={styles.sectionTitle}>نوع فایل</Text>
-          <OptionRow label="همهٔ نوع‌ها" count={totalCount} active={kindFilter === null} onPress={() => onSelectKind(null)} styles={styles} />
-          {ALLOWED_KINDS.map((kind) => (
+          <ScrollView contentContainerStyle={styles.sections} showsVerticalScrollIndicator={false}>
+            <Text style={styles.sectionTitle}>نوع فایل</Text>
+            <OptionRow label="همهٔ نوع‌ها" count={totalCount} active={kindFilter === null} onPress={() => onSelectKind(null)} styles={styles} />
+            {ALLOWED_KINDS.map((kind, i) => (
+              <FadeRise key={kind} delay={Math.min(i, 8) * 35} rise={8}>
+                <OptionRow
+                  label={kind}
+                  count={kindCounts.get(kind) ?? 0}
+                  active={kindFilter === kind}
+                  onPress={() => onSelectKind(kind)}
+                  styles={styles}
+                />
+              </FadeRise>
+            ))}
+
+            <Text style={styles.sectionTitle}>درس</Text>
+            <OptionRow label="همهٔ درس‌ها" count={totalCount} active={subjectFilter === null} onPress={() => onSelectSubject(null)} styles={styles} />
             <OptionRow
-              key={kind}
-              label={kind}
-              count={kindCounts.get(kind) ?? 0}
-              active={kindFilter === kind}
-              onPress={() => onSelectKind(kind)}
+              label="بدون درس"
+              count={unclassified}
+              active={subjectFilter === 'unclassified'}
+              onPress={() => onSelectSubject('unclassified')}
               styles={styles}
             />
-          ))}
+            {subjectCounts.map((subject, i) => (
+              <FadeRise key={subject.name} delay={Math.min(i + 4, 12) * 35} rise={8}>
+                <OptionRow
+                  label={subject.name}
+                  count={subject.count}
+                  active={subjectFilter === subject.name}
+                  onPress={() => onSelectSubject(subject.name)}
+                  styles={styles}
+                />
+              </FadeRise>
+            ))}
+          </ScrollView>
 
-          <Text style={styles.sectionTitle}>درس</Text>
-          <OptionRow label="همهٔ درس‌ها" count={totalCount} active={subjectFilter === null} onPress={() => onSelectSubject(null)} styles={styles} />
-          <OptionRow
-            label="بدون درس"
-            count={unclassified}
-            active={subjectFilter === 'unclassified'}
-            onPress={() => onSelectSubject('unclassified')}
-            styles={styles}
-          />
-          {subjectCounts.map((subject) => (
-            <OptionRow
-              key={subject.name}
-              label={subject.name}
-              count={subject.count}
-              active={subjectFilter === subject.name}
-              onPress={() => onSelectSubject(subject.name)}
-              styles={styles}
-            />
-          ))}
-        </ScrollView>
-
-        <View style={styles.footer}>
-          <Pressable accessibilityRole="button" onPress={onClearAll} style={styles.clearButton}>
-            <Text style={styles.clearText}>پاک‌کردن همهٔ فیلترها</Text>
-          </Pressable>
-          <Pressable accessibilityRole="button" onPress={onClose} style={styles.showButton}>
-            <Text style={styles.showText}>نمایش</Text>
-          </Pressable>
-        </View>
+          <View style={styles.footer}>
+            <Pressable accessibilityRole="button" onPress={onClearAll} style={styles.clearButton}>
+              <Text style={styles.clearText}>پاک‌کردن همهٔ فیلترها</Text>
+            </Pressable>
+            <AnimatedPressable onPress={onClose} style={styles.showButton}>
+              <Text style={styles.showText}>نمایش</Text>
+            </AnimatedPressable>
+          </View>
         </View>
       </View>
     </Modal>
@@ -143,141 +152,134 @@ export function FilterSheet({
 
 function createStyles(theme: ThemeTokens) {
   return StyleSheet.create({
-  modalRoot: {
-    flex: 1,
-    justifyContent: 'flex-end',
-  },
-  backdrop: {
-    position: 'absolute',
-    top: 0,
-    left: 0,
-    right: 0,
-    bottom: 0,
-    backgroundColor: 'rgba(0, 0, 0, 0.55)',
-  },
-  sheet: {
-    backgroundColor: theme.surface,
-    borderTopLeftRadius: theme.radius.lg,
-    borderTopRightRadius: theme.radius.lg,
-    borderTopColor: theme.border,
-    borderTopWidth: 1,
-    maxHeight: '82%',
-    paddingHorizontal: theme.spacing.lg,
-    paddingTop: theme.spacing.md,
-    paddingBottom: theme.spacing.lg,
-  },
-  sheetHeader: {
-    flexDirection: 'row-reverse',
-    alignItems: 'center',
-    marginBottom: theme.spacing.sm,
-  },
-  sheetTitle: {
-    flex: 1,
-    color: theme.text,
-    fontFamily: theme.font.bold,
-    fontSize: 17,
-    lineHeight: 29,
-    textAlign: 'right',
-  },
-  closeButton: {
-    minHeight: 44,
-    justifyContent: 'center',
-    paddingHorizontal: theme.spacing.md,
-  },
-  closeText: {
-    color: theme.muted,
-    fontFamily: theme.font.medium,
-    fontSize: 14,
-    lineHeight: 24,
-  },
-  sections: {
-    paddingBottom: theme.spacing.md,
-  },
-  sectionTitle: {
-    color: theme.muted,
-    fontFamily: theme.font.semiBold,
-    fontSize: 13,
-    lineHeight: 22,
-    textAlign: 'right',
-    marginTop: theme.spacing.md,
-    marginBottom: theme.spacing.sm,
-  },
-  option: {
-    flexDirection: 'row-reverse',
-    alignItems: 'center',
-    minHeight: 50,
-    backgroundColor: theme.surface2,
-    borderColor: theme.border,
-    borderWidth: 1,
-    borderRadius: theme.radius.md,
-    paddingHorizontal: theme.spacing.md,
-    paddingVertical: theme.spacing.sm,
-    marginBottom: theme.spacing.sm,
-  },
-  optionActive: {
-    borderColor: theme.chipActiveBorder,
-    backgroundColor: theme.chipActive,
-  },
-  optionText: {
-    flex: 1,
-    color: theme.text,
-    fontFamily: theme.font.medium,
-    fontSize: 14.5,
-    lineHeight: 25,
-    textAlign: 'right',
-  },
-  optionTextActive: {
-    color: theme.text,
-  },
-  optionEnd: {
-    flexDirection: 'row-reverse',
-    alignItems: 'center',
-    gap: theme.spacing.sm,
-  },
-  optionCount: {
-    color: theme.muted,
-    fontFamily: theme.font.regular,
-    fontSize: 12.5,
-    lineHeight: 21,
-  },
-  check: {
-    color: theme.accent,
-    fontFamily: theme.font.bold,
-    fontSize: 15,
-    lineHeight: 25,
-  },
-  footer: {
-    flexDirection: 'row-reverse',
-    gap: theme.spacing.md,
-    marginTop: theme.spacing.sm,
-  },
-  clearButton: {
-    borderColor: theme.border,
-    borderWidth: 1,
-    borderRadius: theme.radius.md,
-    minHeight: 50,
-    justifyContent: 'center',
-    paddingHorizontal: theme.spacing.md,
-  },
-  clearText: {
-    color: theme.muted,
-    fontFamily: theme.font.medium,
-    fontSize: 14,
-    lineHeight: 24,
-  },
-  showButton: {
-    flex: 1,
-    backgroundColor: theme.accent,
-    borderRadius: theme.radius.md,
-    minHeight: 50,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  showText: {
-    color: theme.onAccent,
-    fontFamily: theme.font.bold,
-    fontSize: 15,
-    lineHeight: 25,
-  },
+    modalRoot: {
+      flex: 1,
+      justifyContent: 'flex-end',
+    },
+    backdrop: {
+      position: 'absolute',
+      top: 0,
+      left: 0,
+      right: 0,
+      bottom: 0,
+      backgroundColor: 'rgba(0, 0, 0, 0.55)',
+    },
+    sheet: {
+      backgroundColor: theme.surface,
+      borderTopLeftRadius: theme.radius.lg + 4,
+      borderTopRightRadius: theme.radius.lg + 4,
+      maxHeight: '82%',
+      paddingHorizontal: theme.spacing.lg,
+      paddingTop: theme.spacing.sm,
+      paddingBottom: theme.spacing.lg,
+    },
+    handle: {
+      width: 36,
+      height: 4,
+      borderRadius: 2,
+      backgroundColor: theme.border,
+      alignSelf: 'center',
+      marginVertical: theme.spacing.sm,
+    },
+    sheetHeader: {
+      flexDirection: 'row-reverse',
+      alignItems: 'center',
+      marginBottom: theme.spacing.xs,
+    },
+    sheetTitle: {
+      flex: 1,
+      color: theme.text,
+      fontFamily: theme.font.bold,
+      fontSize: 18,
+      lineHeight: 30,
+      textAlign: 'right',
+    },
+    closeButton: {
+      width: 44,
+      height: 44,
+      borderRadius: theme.radius.pill,
+    },
+    closePressed: {
+      backgroundColor: theme.surface2,
+    },
+    sections: {
+      paddingBottom: theme.spacing.md,
+    },
+    sectionTitle: {
+      color: theme.muted,
+      fontFamily: theme.font.semiBold,
+      fontSize: 13,
+      lineHeight: 22,
+      textAlign: 'right',
+      marginTop: theme.spacing.md,
+      marginBottom: theme.spacing.xs,
+    },
+    option: {
+      flexDirection: 'row-reverse',
+      alignItems: 'center',
+      minHeight: 52,
+      paddingHorizontal: theme.spacing.sm,
+      borderBottomColor: theme.borderSoft,
+      borderBottomWidth: 1,
+    },
+    optionPressed: {
+      backgroundColor: theme.surface2,
+    },
+    optionText: {
+      flex: 1,
+      color: theme.text,
+      fontFamily: theme.font.regular,
+      fontSize: 15,
+      lineHeight: 25,
+      textAlign: 'right',
+    },
+    optionTextActive: {
+      fontFamily: theme.font.semiBold,
+    },
+    optionEnd: {
+      flexDirection: 'row-reverse',
+      alignItems: 'center',
+      gap: theme.spacing.sm,
+      minWidth: 24,
+      justifyContent: 'flex-end',
+    },
+    optionCount: {
+      color: theme.faint,
+      fontFamily: theme.font.regular,
+      fontSize: 12.5,
+      lineHeight: 21,
+    },
+    footer: {
+      flexDirection: 'row-reverse',
+      alignItems: 'center',
+      gap: theme.spacing.md,
+      marginTop: theme.spacing.sm,
+    },
+    clearButton: {
+      minHeight: 50,
+      justifyContent: 'center',
+      paddingHorizontal: theme.spacing.sm,
+    },
+    clearText: {
+      color: theme.muted,
+      fontFamily: theme.font.medium,
+      fontSize: 14,
+      lineHeight: 24,
+    },
+    showButton: {
+      flex: 1,
+      backgroundColor: theme.accent,
+      borderRadius: theme.radius.md,
+      minHeight: 52,
+    },
+    showPressed: {
+      opacity: 0.85,
+    },
+    showText: {
+      color: theme.onAccent,
+      fontFamily: theme.font.bold,
+      fontSize: 15,
+      lineHeight: 25,
+    },
   });
 }

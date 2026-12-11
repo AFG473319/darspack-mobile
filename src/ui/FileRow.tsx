@@ -1,15 +1,20 @@
 /**
- * One library file as an RTL list row: name, subject/kind/position/size
- * meta line, a duplicate/conflict flag, and an unavailable state.
+ * One library file as a ruled-list row: name, then a single quiet meta
+ * line (subject · position · size). Rows are separated by a hairline
+ * like lines in a notebook; the file's kind shows as a short coloured
+ * spine at the start edge rather than a badge nobody needs to read.
+ * Rows rise in with a capped stagger, scale slightly toward the finger
+ * when pressed, and the selection check pops in.
  */
-import { useEffect, useMemo, useRef } from 'react';
+import { useMemo, useRef } from 'react';
 import type { JSX } from 'react';
-import { Animated, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Animated, Easing, Pressable, StyleSheet, Text, View } from 'react-native';
 import { Check } from 'lucide-react-native';
 import { formatBytes } from '../core/format';
 import { persianDigits } from '../core/normalize';
 import type { LibraryFile } from '../core/types';
 import type { FileIssueKind } from '../core/dedupe';
+import { useEnter, usePop } from './motion';
 import { useTheme } from './ThemeContext';
 import type { ThemeTokens } from './theme';
 
@@ -30,7 +35,7 @@ function positionText(file: LibraryFile): string {
   if (file.lesson != null) {
     parts.push(`درس ${persianDigits(String(file.lesson))}`);
   }
-  return parts.join(' / ');
+  return parts.join('، ');
 }
 
 export function issueLabel(kind: FileIssueKind): string {
@@ -40,171 +45,142 @@ export function issueLabel(kind: FileIssueKind): string {
 export function FileRow({ file, issueKind, index = 0, selected = false, onPress, onLongPress }: FileRowProps): JSX.Element {
   const { theme } = useTheme();
   const styles = useMemo(() => createStyles(theme), [theme]);
+  const enter = useEnter(Math.min(index, 8) * 35);
+  const checkPop = usePop(selected);
+  const pressScale = useRef(new Animated.Value(1)).current;
 
-  // Entrance: rows fade/rise in with a capped stagger when the list mounts.
-  const entrance = useRef(new Animated.Value(0)).current;
-  const entranceTranslateY = useMemo(
-    () => entrance.interpolate({ inputRange: [0, 1], outputRange: [12, 0] }),
-    [entrance],
-  );
-  useEffect(() => {
-    entrance.setValue(0);
-    Animated.timing(entrance, {
-      toValue: 1,
-      duration: 260,
-      delay: Math.min(index, 10) * 40,
-      useNativeDriver: true,
-    }).start();
-  }, [entrance, index]);
-  const metaParts: string[] = [file.subject ?? 'بدون درس'];
-  const position = positionText(file);
-  if (position) metaParts.push(position);
-  metaParts.push(formatBytes(file.size));
-
+  const metaText = [file.subject ?? 'بدون درس', positionText(file), formatBytes(file.size)]
+    .filter(Boolean)
+    .join(' · ');
   const badgeColor = file.kind ? theme.kindColors[file.kind] : null;
 
   return (
-    <Animated.View
-      style={{
-        opacity: entrance,
-        transform: [{ translateY: entranceTranslateY }],
-      }}
-    >
-    <Pressable
-      accessibilityRole="button"
-      accessibilityState={{ selected }}
-      onPress={() => onPress(file)}
-      onLongPress={() => onLongPress?.(file)}
-      style={({ pressed }) => [
-        styles.row,
-        pressed ? styles.rowPressed : null,
-        selected ? styles.rowSelected : null,
-        file.available ? null : styles.rowUnavailable,
-      ]}
-    >
-      <View style={styles.main}>
-        <Text
-          numberOfLines={2}
-          style={[styles.name, file.available ? null : styles.nameUnavailable]}
-        >
-          {file.name}
-        </Text>
-        <View style={styles.metaRow}>
-          <Text style={styles.meta}>{metaParts.join(' · ')}</Text>
-          {issueKind ? <Text style={styles.issue}>{issueLabel(issueKind)}</Text> : null}
-          {file.available ? null : (
-            <Text style={styles.missing}>در دسترس نیست</Text>
-          )}
+    <Animated.View style={[enter, { transform: [...enter.transform, { scale: pressScale }] }]}>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityState={{ selected }}
+        onPress={() => onPress(file)}
+        onLongPress={() => onLongPress?.(file)}
+        onPressIn={() =>
+          Animated.timing(pressScale, {
+            toValue: 0.985,
+            duration: 90,
+            easing: Easing.out(Easing.cubic),
+            useNativeDriver: true,
+          }).start()
+        }
+        onPressOut={() =>
+          Animated.timing(pressScale, {
+            toValue: 1,
+            duration: 140,
+            easing: Easing.out(Easing.cubic),
+            useNativeDriver: true,
+          }).start()
+        }
+        style={({ pressed }) => [
+          styles.row,
+          pressed ? styles.rowPressed : null,
+          selected ? styles.rowSelected : null,
+        ]}
+      >
+        <View style={[styles.spine, badgeColor ? { backgroundColor: badgeColor } : null]} />
+        <View style={styles.main}>
+          <Text numberOfLines={2} style={[styles.name, file.available ? null : styles.nameUnavailable]}>
+            {file.name}
+          </Text>
+          <View style={styles.metaRow}>
+            <Text style={styles.meta} numberOfLines={1}>
+              {metaText}
+            </Text>
+            {issueKind ? <Text style={styles.issue}>{issueLabel(issueKind)}</Text> : null}
+            {file.available ? null : <Text style={styles.missing}>در دسترس نیست</Text>}
+          </View>
         </View>
-      </View>
-      {selected ? (
-        <View style={styles.checkBadge}>
-          <Check size={13} color={theme.onAccent} strokeWidth={3} />
-        </View>
-      ) : null}
-      {file.kind && badgeColor ? (
-        <View
-          style={[
-            styles.badge,
-            { borderColor: `${badgeColor}66`, backgroundColor: `${badgeColor}26` },
-          ]}
-        >
-          <Text style={[styles.badgeText, { color: badgeColor }]}>{file.kind}</Text>
-        </View>
-      ) : null}
-    </Pressable>
+        {selected ? (
+          <Animated.View style={[styles.checkBadge, checkPop]}>
+            <Check size={13} color={theme.onAccent} strokeWidth={3} />
+          </Animated.View>
+        ) : null}
+      </Pressable>
     </Animated.View>
   );
 }
 
 function createStyles(theme: ThemeTokens) {
   return StyleSheet.create({
-  row: {
-    flexDirection: 'row-reverse',
-    alignItems: 'flex-start',
-    backgroundColor: theme.surface,
-    borderColor: theme.border,
-    borderWidth: 1,
-    borderRadius: theme.radius.md,
-    paddingHorizontal: theme.spacing.md,
-    paddingVertical: theme.spacing.md,
-    marginBottom: theme.spacing.sm + 2,
-  },
-  rowPressed: {
-    backgroundColor: theme.surface2,
-    transform: [{ scale: 0.985 }],
-  },
-  rowUnavailable: {
-    opacity: 0.75,
-  },
-  rowSelected: {
-    backgroundColor: theme.accentDim,
-    borderColor: theme.accent,
-  },
-  checkBadge: {
-    width: 24,
-    height: 24,
-    borderRadius: 999,
-    backgroundColor: theme.accent,
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginStart: theme.spacing.sm,
-  },
-  main: {
-    flex: 1,
-    minWidth: 0,
-  },
-  name: {
-    color: theme.text,
-    fontFamily: theme.font.semiBold,
-    fontSize: 15,
-    lineHeight: 26,
-    textAlign: 'right',
-  },
-  nameUnavailable: {
-    color: theme.muted,
-  },
-  metaRow: {
-    flexDirection: 'row-reverse',
-    flexWrap: 'wrap',
-    alignItems: 'center',
-    marginTop: theme.spacing.xs + 2,
-  },
-  meta: {
-    color: theme.muted,
-    fontFamily: theme.font.regular,
-    fontSize: 12.5,
-    lineHeight: 21,
-    textAlign: 'right',
-  },
-  issue: {
-    color: theme.warning,
-    fontFamily: theme.font.semiBold,
-    fontSize: 12,
-    lineHeight: 20,
-    textAlign: 'right',
-    marginStart: theme.spacing.sm,
-  },
-  missing: {
-    color: theme.danger,
-    fontFamily: theme.font.semiBold,
-    fontSize: 12,
-    lineHeight: 20,
-    textAlign: 'right',
-    marginStart: theme.spacing.sm,
-  },
-  badge: {
-    borderWidth: 1,
-    borderRadius: theme.radius.pill,
-    paddingHorizontal: theme.spacing.sm,
-    paddingVertical: 3,
-    marginStart: theme.spacing.sm,
-  },
-  badgeText: {
-    fontFamily: theme.font.medium,
-    fontSize: 11.5,
-    lineHeight: 20,
-    textAlign: 'right',
-  },
+    row: {
+      flexDirection: 'row-reverse',
+      alignItems: 'stretch',
+      backgroundColor: theme.background,
+      borderBottomColor: theme.borderSoft,
+      borderBottomWidth: 1,
+      paddingHorizontal: theme.spacing.lg,
+      paddingVertical: theme.spacing.md + 2,
+      gap: theme.spacing.md,
+    },
+    rowPressed: {
+      backgroundColor: theme.surface2,
+    },
+    rowSelected: {
+      backgroundColor: theme.accentDim,
+    },
+    spine: {
+      width: 3,
+      borderRadius: 2,
+      backgroundColor: theme.border,
+      marginVertical: 2,
+    },
+    checkBadge: {
+      width: 24,
+      height: 24,
+      borderRadius: 999,
+      backgroundColor: theme.accent,
+      alignItems: 'center',
+      justifyContent: 'center',
+      alignSelf: 'center',
+    },
+    main: {
+      flex: 1,
+      minWidth: 0,
+      justifyContent: 'center',
+    },
+    name: {
+      color: theme.text,
+      fontFamily: theme.font.semiBold,
+      fontSize: 15,
+      lineHeight: 26,
+      textAlign: 'right',
+    },
+    nameUnavailable: {
+      color: theme.muted,
+    },
+    metaRow: {
+      flexDirection: 'row-reverse',
+      flexWrap: 'wrap',
+      alignItems: 'center',
+      marginTop: 3,
+      gap: theme.spacing.sm,
+    },
+    meta: {
+      color: theme.muted,
+      fontFamily: theme.font.regular,
+      fontSize: 12.5,
+      lineHeight: 21,
+      textAlign: 'right',
+    },
+    issue: {
+      color: theme.warning,
+      fontFamily: theme.font.semiBold,
+      fontSize: 12,
+      lineHeight: 20,
+      textAlign: 'right',
+    },
+    missing: {
+      color: theme.danger,
+      fontFamily: theme.font.semiBold,
+      fontSize: 12,
+      lineHeight: 20,
+      textAlign: 'right',
+    },
   });
 }

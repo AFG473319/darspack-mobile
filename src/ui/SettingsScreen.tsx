@@ -1,15 +1,16 @@
 /**
- * Settings (تنظیمات): appearance (system/dark/light/green), content
- * detection toggle, library directory, backup/restore, LAN sync with
- * the desktop app, and library statistics. Rows follow the modern
- * settings-list pattern: grouped sections, 56px rows, switches and
- * segmented controls.
+ * Settings (تنظیمات): appearance (colour family, dark/light, follow
+ * system), content detection toggle, library directory, backup/restore,
+ * LAN sync with the desktop app, and library statistics. Sections are
+ * grouped rows on one filled surface per section, separated by
+ * hairlines — no card-in-card borders.
  */
-import { useMemo, useRef } from 'react';
+import { useEffect, useMemo, useRef } from 'react';
 import type { JSX, ReactNode } from 'react';
 import {
   ActivityIndicator,
   Animated,
+  Easing,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -20,6 +21,7 @@ import {
 import { Archive, FileUp, FolderOpen, Monitor, Moon, RefreshCw } from 'lucide-react-native';
 import { persianDigits } from '../core/normalize';
 import { BackBar } from './BackBar';
+import { AnimatedPressable, FadeRise, usePop } from './motion';
 import { useTheme } from './ThemeContext';
 import { THEME_FAMILIES } from './theme';
 import type { ThemeFamily, ThemeTokens } from './theme';
@@ -34,6 +36,8 @@ export interface SettingsScreenProps {
   detectFromContent: boolean;
   onDetectFromContentChange: (enabled: boolean) => void;
   libraryUri: string | null;
+  /** SAF URI of the chosen Downloads/DarsPack folder, when set once. */
+  downloadsUri: string | null;
   libraryBusy: string | null;
   onCancelBusy?: () => void;
   onChangeLibraryDirectory: () => void;
@@ -45,13 +49,34 @@ export interface SettingsScreenProps {
   onBack: () => void;
 }
 
-/**
- * Segment button with a press-down scale animation. Selection colours
- * swap instantly with the palette (the whole app re-skins at once);
- * only the stable press-scale value is animated, on a plain
- * Animated.View wrapper around a regular Pressable.
- */
-function AnimatedSegment({
+/** Colour dot that pops when its family becomes the active one. */
+function Swatch({
+  active,
+  swatch,
+  styles,
+}: {
+  active: boolean;
+  swatch: string;
+  styles: ReturnType<typeof createStyles>;
+}): JSX.Element {
+  const { theme } = useTheme();
+  const pop = usePop(active);
+  return (
+    <Animated.View
+      style={[
+        styles.swatch,
+        pop,
+        { backgroundColor: swatch, borderColor: active ? theme.accent : theme.border },
+      ]}
+    />
+  );
+}
+
+function fa(n: number): string {
+  return persianDigits(String(n));
+}
+
+function Segment({
   active,
   onPress,
   styles,
@@ -62,32 +87,32 @@ function AnimatedSegment({
   styles: ReturnType<typeof createStyles>;
   children: ReactNode;
 }): JSX.Element {
-  const pressScale = useRef(new Animated.Value(1)).current;
-
+  const { theme } = useTheme();
+  const anim = useRef(new Animated.Value(active ? 1 : 0)).current;
+  useEffect(() => {
+    Animated.timing(anim, {
+      toValue: active ? 1 : 0,
+      duration: 180,
+      easing: Easing.out(Easing.cubic),
+      useNativeDriver: true,
+    }).start();
+  }, [active, anim]);
+  const backgroundColor = anim.interpolate({
+    inputRange: [0, 1],
+    outputRange: [theme.surface2, theme.accentDim],
+  });
   return (
-    <Animated.View
-      style={[styles.segment, active ? styles.segmentActive : null, { transform: [{ scale: pressScale }] }]}
-    >
+    <Animated.View style={[styles.segment, { backgroundColor }]}>
       <Pressable
         accessibilityRole="button"
         accessibilityState={{ selected: active }}
         onPress={onPress}
-        onPressIn={() =>
-          Animated.timing(pressScale, { toValue: 0.96, duration: 90, useNativeDriver: true }).start()
-        }
-        onPressOut={() =>
-          Animated.timing(pressScale, { toValue: 1, duration: 120, useNativeDriver: true }).start()
-        }
         style={styles.segmentPress}
       >
         {children}
       </Pressable>
     </Animated.View>
   );
-}
-
-function fa(n: number): string {
-  return persianDigits(String(n));
 }
 
 export function SettingsScreen(props: SettingsScreenProps): JSX.Element {
@@ -103,6 +128,7 @@ export function SettingsScreen(props: SettingsScreenProps): JSX.Element {
     detectFromContent,
     onDetectFromContentChange,
     libraryUri,
+    downloadsUri,
     libraryBusy,
     onChangeLibraryDirectory,
     onResetLibraryDirectory,
@@ -119,8 +145,19 @@ export function SettingsScreen(props: SettingsScreenProps): JSX.Element {
       <BackBar title="تنظیمات" onBack={onBack} />
 
       <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
-        {/* Appearance: colour family + dark/light mode + follow system,
-            exactly the desktop settings model. */}
+        {downloadsUri ? (
+          <FadeRise>
+            <View style={styles.card}>
+              <Text style={styles.rowTitle}>پوشهٔ ذخیرهٔ فایل‌ها</Text>
+              <Text style={styles.rowHint}>
+                وقتی «ذخیره در دانلودها» می‌زنی، فایل در پوشهٔ DarsPack داخل دانلودها قرار می‌گیرد؛
+               همچنین آن را می‌تونی از تنظیمات گوشی‌ات هم پیدا کنی.
+              </Text>
+            </View>
+          </FadeRise>
+        ) : null}
+
+        <FadeRise>
         <Text style={styles.sectionTitle}>تم رنگی</Text>
         <View style={styles.card}>
           <View style={styles.segmentRow}>
@@ -128,31 +165,20 @@ export function SettingsScreen(props: SettingsScreenProps): JSX.Element {
               ([key, entry]) => {
                 const active = family === key;
                 return (
-                  <AnimatedSegment
-                    key={key}
-                    active={active}
-                    onPress={() => onFamilyChange(key)}
-                    styles={styles}
-                  >
-                    <View
-                      style={[
-                        styles.swatch,
-                        {
-                          backgroundColor: entry.swatch,
-                          borderColor: active ? theme.onAccent : theme.border,
-                        },
-                      ]}
-                    />
+                  <Segment key={key} active={active} onPress={() => onFamilyChange(key)} styles={styles}>
+                    <Swatch active={active} swatch={entry.swatch} styles={styles} />
                     <Text style={[styles.segmentText, active ? styles.segmentTextActive : null]}>
                       {entry.label}
                     </Text>
-                  </AnimatedSegment>
+                  </Segment>
                 );
               },
             )}
           </View>
         </View>
+        </FadeRise>
 
+        <FadeRise delay={60}>
         <Text style={styles.sectionTitle}>حالت نمایش</Text>
         <View style={styles.card}>
           <View style={[styles.switchRow, followSystem ? styles.switchRowDimmed : null]}>
@@ -165,7 +191,7 @@ export function SettingsScreen(props: SettingsScreenProps): JSX.Element {
               disabled={followSystem}
               onValueChange={onDarkModeChange}
               trackColor={{ false: theme.border, true: theme.accent }}
-              thumbColor={theme.surface}
+              thumbColor="#fffdf7"
             />
           </View>
           <View style={styles.divider} />
@@ -179,12 +205,13 @@ export function SettingsScreen(props: SettingsScreenProps): JSX.Element {
               value={followSystem}
               onValueChange={onFollowSystemChange}
               trackColor={{ false: theme.border, true: theme.accent }}
-              thumbColor={theme.surface}
+              thumbColor="#fffdf7"
             />
           </View>
         </View>
+        </FadeRise>
 
-        {/* Detection */}
+        <FadeRise delay={120}>
         <Text style={styles.sectionTitle}>تشخیص خودکار</Text>
         <View style={styles.card}>
           <View style={styles.switchRow}>
@@ -198,12 +225,13 @@ export function SettingsScreen(props: SettingsScreenProps): JSX.Element {
               value={detectFromContent}
               onValueChange={onDetectFromContentChange}
               trackColor={{ false: theme.border, true: theme.accent }}
-              thumbColor={theme.surface}
+              thumbColor="#fffdf7"
             />
           </View>
         </View>
+        </FadeRise>
 
-        {/* Library directory */}
+        <FadeRise delay={180}>
         <Text style={styles.sectionTitle}>پوشهٔ کتابخانه</Text>
         <View style={styles.card}>
           <Text style={styles.rowTitle}>
@@ -230,54 +258,56 @@ export function SettingsScreen(props: SettingsScreenProps): JSX.Element {
             </View>
           ) : (
             <View style={styles.buttonRow}>
-              <Pressable
-                accessibilityRole="button"
+              <AnimatedPressable
                 onPress={onChangeLibraryDirectory}
-                style={({ pressed }) => [styles.actionButton, pressed ? styles.actionPressed : null]}
+                style={styles.actionButton}
+                innerStyle={styles.actionButtonInner}
               >
                 <FolderOpen size={18} color={theme.text} strokeWidth={2} />
                 <Text style={styles.actionText}>تغییر پوشه</Text>
-              </Pressable>
+              </AnimatedPressable>
               {libraryUri ? (
-                <Pressable
-                  accessibilityRole="button"
+                <AnimatedPressable
                   onPress={onResetLibraryDirectory}
-                  style={({ pressed }) => [styles.actionButton, pressed ? styles.actionPressed : null]}
+                  style={styles.actionButton}
+                  innerStyle={styles.actionButtonInner}
                 >
                   <Text style={styles.actionText}>بازگشت به فضای داخلی</Text>
-                </Pressable>
+                </AnimatedPressable>
               ) : null}
             </View>
           )}
         </View>
+        </FadeRise>
 
-        {/* Backup */}
+        <FadeRise delay={240}>
         <Text style={styles.sectionTitle}>پشتیبان</Text>
         <View style={styles.card}>
           <Text style={styles.rowHint}>
             یک فایل ZIP از همهٔ فایل‌ها و فهرست کتابخانه ساخته می‌شود؛ آن را جایی امن نگه دارید.
           </Text>
           <View style={styles.buttonRow}>
-            <Pressable
-              accessibilityRole="button"
+            <AnimatedPressable
               onPress={onExportBackup}
-              style={({ pressed }) => [styles.actionButton, pressed ? styles.actionPressed : null]}
+              style={styles.actionButton}
+              innerStyle={styles.actionButtonInner}
             >
               <Archive size={18} color={theme.text} strokeWidth={2} />
               <Text style={styles.actionText}>ساخت پشتیبان</Text>
-            </Pressable>
-            <Pressable
-              accessibilityRole="button"
+            </AnimatedPressable>
+            <AnimatedPressable
               onPress={onRestoreBackup}
-              style={({ pressed }) => [styles.actionButton, pressed ? styles.actionPressed : null]}
+              style={styles.actionButton}
+              innerStyle={styles.actionButtonInner}
             >
               <FileUp size={18} color={theme.text} strokeWidth={2} />
               <Text style={styles.actionText}>بازیابی پشتیبان</Text>
-            </Pressable>
+            </AnimatedPressable>
           </View>
         </View>
+        </FadeRise>
 
-        {/* LAN sync with the desktop app */}
+        <FadeRise delay={300}>
         <Text style={styles.sectionTitle}>همگام‌سازی</Text>
         <View style={styles.card}>
           <Text style={styles.rowHint}>
@@ -285,18 +315,19 @@ export function SettingsScreen(props: SettingsScreenProps): JSX.Element {
             می‌شود و اطلاعات خالی کامل می‌شود. حذف‌ها همگام نمی‌شوند.
           </Text>
           <View style={styles.buttonRow}>
-            <Pressable
-              accessibilityRole="button"
+            <AnimatedPressable
               onPress={onOpenSync}
-              style={({ pressed }) => [styles.actionButton, pressed ? styles.actionPressed : null]}
+              style={styles.actionButton}
+              innerStyle={styles.actionButtonInner}
             >
               <RefreshCw size={18} color={theme.text} strokeWidth={2} />
               <Text style={styles.actionText}>همگام‌سازی با رایانه</Text>
-            </Pressable>
+            </AnimatedPressable>
           </View>
         </View>
+        </FadeRise>
 
-        {/* Stats / about */}
+        <FadeRise delay={360}>
         <Text style={styles.sectionTitle}>کتابخانه</Text>
         <View style={styles.card}>
           <View style={styles.statRow}>
@@ -312,8 +343,11 @@ export function SettingsScreen(props: SettingsScreenProps): JSX.Element {
             <Text style={styles.statValue}>{fa(stats.trashed)}</Text>
           </View>
         </View>
+        </FadeRise>
 
-        <Text style={styles.about}>درس‌پک موبایل — کتابخانهٔ درسی روی گوشی، آفلاین و فارسی.</Text>
+        <FadeRise delay={400}>
+          <Text style={styles.about}>درس‌پک موبایل — کتابخانهٔ درسی روی گوشی، آفلاین و فارسی.</Text>
+        </FadeRise>
       </ScrollView>
     </View>
   );
@@ -327,7 +361,7 @@ function createStyles(theme: ThemeTokens) {
     },
     content: {
       paddingHorizontal: theme.spacing.lg,
-      paddingTop: theme.spacing.md,
+      paddingTop: theme.spacing.sm,
       paddingBottom: theme.spacing.xl,
     },
     sectionTitle: {
@@ -336,13 +370,11 @@ function createStyles(theme: ThemeTokens) {
       fontSize: 13,
       lineHeight: 22,
       textAlign: 'right',
-      marginTop: theme.spacing.lg,
+      marginTop: theme.spacing.xl,
       marginBottom: theme.spacing.sm,
     },
     card: {
       backgroundColor: theme.surface,
-      borderColor: theme.border,
-      borderWidth: 1,
       borderRadius: theme.radius.lg,
       padding: theme.spacing.md,
     },
@@ -352,10 +384,7 @@ function createStyles(theme: ThemeTokens) {
     },
     segment: {
       flex: 1,
-      minHeight: 56,
-      backgroundColor: theme.surface2,
-      borderColor: theme.border,
-      borderWidth: 1,
+      minHeight: 64,
       borderRadius: theme.radius.md,
       overflow: 'hidden',
     },
@@ -366,10 +395,6 @@ function createStyles(theme: ThemeTokens) {
       gap: theme.spacing.xs + 2,
       paddingVertical: theme.spacing.sm,
     },
-    segmentActive: {
-      backgroundColor: theme.accent,
-      borderColor: theme.accent,
-    },
     segmentText: {
       color: theme.muted,
       fontFamily: theme.font.medium,
@@ -378,7 +403,7 @@ function createStyles(theme: ThemeTokens) {
       textAlign: 'center',
     },
     segmentTextActive: {
-      color: theme.onAccent,
+      color: theme.text,
       fontFamily: theme.font.semiBold,
     },
     switchRow: {
@@ -394,10 +419,12 @@ function createStyles(theme: ThemeTokens) {
       height: 1,
       backgroundColor: theme.borderSoft,
       marginVertical: theme.spacing.sm,
+      marginHorizontal: -theme.spacing.md,
+      paddingHorizontal: theme.spacing.md,
     },
     swatch: {
-      width: 20,
-      height: 20,
+      width: 22,
+      height: 22,
       borderRadius: 999,
       borderWidth: 2,
     },
@@ -434,12 +461,9 @@ function createStyles(theme: ThemeTokens) {
       textAlign: 'right',
     },
     busyCancel: {
-      borderColor: theme.danger,
-      borderWidth: 1,
-      borderRadius: theme.radius.sm,
       minHeight: 40,
       justifyContent: 'center',
-      paddingHorizontal: theme.spacing.md,
+      paddingHorizontal: theme.spacing.sm,
       marginStart: theme.spacing.md,
     },
     busyCancelPressed: {
@@ -458,19 +482,20 @@ function createStyles(theme: ThemeTokens) {
       marginTop: theme.spacing.md,
     },
     actionButton: {
-      flexDirection: 'row-reverse',
-      alignItems: 'center',
-      gap: theme.spacing.sm,
-      borderColor: theme.border,
-      borderWidth: 1,
       borderRadius: theme.radius.md,
       backgroundColor: theme.surface2,
       minHeight: 48,
+    },
+    actionButtonInner: {
+      flexDirection: 'row-reverse',
+      alignItems: 'center',
+      justifyContent: 'center',
+      gap: theme.spacing.sm,
       paddingHorizontal: theme.spacing.md,
       paddingVertical: theme.spacing.sm,
     },
     actionPressed: {
-      backgroundColor: theme.chipActive,
+      opacity: 0.75,
     },
     actionText: {
       color: theme.text,
@@ -493,7 +518,7 @@ function createStyles(theme: ThemeTokens) {
       minHeight: 52,
     },
     statValue: {
-      color: theme.accent,
+      color: theme.text,
       fontFamily: theme.font.semiBold,
       fontSize: 15,
       lineHeight: 25,

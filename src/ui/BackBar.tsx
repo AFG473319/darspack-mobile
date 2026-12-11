@@ -1,12 +1,14 @@
 /**
- * Standard sub-screen header: an explicit back button and an optional
- * title. The hardware back button does the same thing (handled in App);
- * this bar is the on-screen equivalent.
+ * Standard sub-screen header: a quiet back button at the start edge
+ * (right in RTL) and the screen title centred against an equal spacer,
+ * so the title never drifts with the button's width. The hardware back
+ * button does the same thing (handled in App).
  */
 import { useMemo } from 'react';
 import type { JSX } from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { StyleSheet, Text, View } from 'react-native';
 import { ChevronRight } from 'lucide-react-native';
+import { AnimatedPressable } from './motion';
 import { useTheme } from './ThemeContext';
 import type { ThemeTokens } from './theme';
 
@@ -20,61 +22,47 @@ export function BackBar({ title, onBack }: BackBarProps): JSX.Element {
   const styles = useMemo(() => createStyles(theme), [theme]);
   return (
     <View style={styles.bar}>
-      <Pressable
-        accessibilityRole="button"
-        onPress={onBack}
-        style={({ pressed }) => [styles.backButton, pressed ? styles.backPressed : null]}
-      >
-        <ChevronRight size={18} color={theme.accent} strokeWidth={2.4} />
-        <Text style={styles.backText}>بازگشت</Text>
-      </Pressable>
+      <AnimatedPressable accessibilityLabel="بازگشت" onPress={onBack} style={styles.backButton}>
+        <ChevronRight size={22} color={theme.text} strokeWidth={2.2} />
+      </AnimatedPressable>
       {title ? (
         <Text style={styles.title} numberOfLines={1}>
           {title}
         </Text>
-      ) : null}
+      ) : (
+        <View style={styles.title} />
+      )}
+      <View style={styles.spacer} />
     </View>
   );
 }
 
 function createStyles(theme: ThemeTokens) {
   return StyleSheet.create({
-  bar: {
-    flexDirection: 'row-reverse',
-    alignItems: 'center',
-    backgroundColor: theme.surface,
-    borderBottomColor: theme.borderSoft,
-    borderBottomWidth: 1,
-    paddingHorizontal: theme.spacing.md,
-    paddingVertical: theme.spacing.sm,
-    gap: theme.spacing.sm,
-  },
-  backButton: {
-    flexDirection: 'row-reverse',
-    alignItems: 'center',
-    gap: theme.spacing.xs,
-    minHeight: 44,
-    justifyContent: 'center',
-    paddingHorizontal: theme.spacing.sm,
-    borderRadius: theme.radius.sm,
-  },
-  backPressed: {
-    backgroundColor: theme.surface2,
-  },
-  backText: {
-    color: theme.accent,
-    fontFamily: theme.font.semiBold,
-    fontSize: 15,
-    lineHeight: 25,
-    textAlign: 'right',
-  },
-  title: {
-    flex: 1,
-    color: theme.text,
-    fontFamily: theme.font.semiBold,
-    fontSize: 15,
-    lineHeight: 25,
-    textAlign: 'right',
-  },
+    bar: {
+      flexDirection: 'row-reverse',
+      alignItems: 'center',
+      backgroundColor: theme.background,
+      borderBottomColor: theme.borderSoft,
+      borderBottomWidth: 1,
+      paddingHorizontal: theme.spacing.sm,
+      minHeight: 56,
+    },
+    backButton: {
+      width: 44,
+      height: 44,
+      borderRadius: theme.radius.pill,
+    },
+    title: {
+      flex: 1,
+      color: theme.text,
+      fontFamily: theme.font.semiBold,
+      fontSize: 16,
+      lineHeight: 27,
+      textAlign: 'center',
+    },
+    spacer: {
+      width: 44,
+    },
   });
 }

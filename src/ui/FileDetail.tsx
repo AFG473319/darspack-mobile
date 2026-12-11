@@ -1,8 +1,8 @@
 /**
- * Detail view for one stored file: metadata grid, tags, duplicate /
- * conflict explanation with links to the grouped files, the stored
- * file's on-device address, and the open / share / save-to-Downloads /
- * edit / trash actions.
+ * Detail view for one stored file: a plain definition list of its
+ * metadata, tags, the duplicate / conflict explanation with links to
+ * the grouped files, the stored file's on-device address, and the
+ * open / share / save-to-Downloads / edit / trash actions.
  */
 import { useMemo, useState } from 'react';
 import type { JSX } from 'react';
@@ -21,6 +21,7 @@ import { persianDigits } from '../core/normalize';
 import { Download, FolderOpen, Pencil, Share2, Trash2 } from 'lucide-react-native';
 import { openRecordFile, recordFileUri } from '../library/files';
 import { BackBar } from './BackBar';
+import { AnimatedPressable, FadeRise } from './motion';
 import { useTheme } from './ThemeContext';
 import type { ThemeTokens } from './theme';
 
@@ -122,29 +123,27 @@ export function FileDetail({ file, issue, onBack, onEdit, onTrash, onOpenFile, o
       <BackBar title="جزئیات فایل" onBack={onBack} />
 
       <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
-        <Text style={styles.title}>{file.name}</Text>
+        <FadeRise>
+          <Text style={styles.title}>{file.name}</Text>
+        </FadeRise>
 
         {file.kind && badgeColor ? (
-          <View
-            style={[
-              styles.badge,
-              { borderColor: `${badgeColor}66`, backgroundColor: `${badgeColor}26` },
-            ]}
-          >
-            <Text style={[styles.badgeText, { color: badgeColor }]}>{file.kind}</Text>
-          </View>
+          <FadeRise delay={40} style={styles.kindRow}>
+            <View style={[styles.spine, { backgroundColor: badgeColor }]} />
+            <Text style={[styles.kindText, { color: badgeColor }]}>{file.kind}</Text>
+          </FadeRise>
         ) : null}
 
         {!file.available ? (
-          <View style={styles.warning}>
+          <FadeRise delay={60} rise={6} style={styles.warning}>
             <Text style={styles.warningText}>
               این فایل روی گوشی پیدا نشد؛ نسخهٔ ذخیره‌شده در دسترس نیست.
             </Text>
-          </View>
+          </FadeRise>
         ) : null}
 
         {issue ? (
-          <View style={styles.issueBox}>
+          <FadeRise delay={60} rise={6} style={styles.issueBox}>
             <Text style={styles.issueTitle}>
               {issue.kind === 'duplicate' ? 'محتوای تکراری' : 'نسخه‌های متفاوت با نام یکسان'}
             </Text>
@@ -165,52 +164,49 @@ export function FileDetail({ file, issue, onBack, onEdit, onTrash, onOpenFile, o
                 </Text>
               </Pressable>
             ))}
-          </View>
+          </FadeRise>
         ) : null}
 
-        <View style={styles.grid}>
+        <FadeRise delay={80} style={styles.metaList}>
           {metaItems(file).map((item) => (
-            <View key={item.label} style={styles.cell}>
-              <Text style={styles.cellLabel}>{item.label}</Text>
-              <Text style={styles.cellValue}>{item.value}</Text>
+            <View key={item.label} style={styles.metaRow}>
+              <Text style={styles.metaLabel}>{item.label}</Text>
+              <Text style={styles.metaValue}>{item.value}</Text>
             </View>
           ))}
-        </View>
+        </FadeRise>
 
         {file.note ? (
-          <View style={styles.noteBox}>
-            <Text style={styles.cellLabel}>یادداشت</Text>
+          <FadeRise delay={120} style={styles.noteBox}>
+            <Text style={styles.metaLabel}>یادداشت</Text>
             <Text style={styles.noteText}>{file.note}</Text>
-          </View>
+          </FadeRise>
         ) : null}
 
         {file.tags && file.tags.length > 0 ? (
-          <View style={styles.tags}>
+          <FadeRise delay={150} style={styles.tags}>
             {file.tags.map((tag) => (
               <View key={tag} style={styles.tag}>
                 <Text style={styles.tagText}>{tag}</Text>
               </View>
             ))}
-          </View>
+          </FadeRise>
         ) : null}
 
-        <View style={styles.pathBox}>
-          <Text style={styles.cellLabel}>مسیر فایل روی گوشی</Text>
+        <FadeRise delay={170} style={styles.pathBox}>
+          <Text style={styles.metaLabel}>مسیر فایل روی گوشی</Text>
           <Text style={styles.pathText} selectable>
             {filePath}
           </Text>
           <Text style={styles.pathHint}>برای کپی کردن مسیر نگهش دارید</Text>
-        </View>
+        </FadeRise>
 
-        <Pressable
-          accessibilityRole="button"
+        <AnimatedPressable
           disabled={!canOpen || busyAction !== null}
+          accessibilityState={{ disabled: !canOpen || busyAction !== null }}
           onPress={handleOpen}
-          style={({ pressed }) => [
-            styles.primaryButton,
-            canOpen ? null : styles.primaryDisabled,
-            pressed && canOpen ? styles.primaryPressed : null,
-          ]}
+          style={[styles.primaryButton, canOpen ? null : styles.primaryDisabled]}
+          innerStyle={styles.primaryButtonInner}
         >
           {busyAction === 'open' ? (
             <ActivityIndicator color={theme.onAccent} />
@@ -222,19 +218,15 @@ export function FileDetail({ file, issue, onBack, onEdit, onTrash, onOpenFile, o
               </Text>
             </>
           )}
-        </Pressable>
+        </AnimatedPressable>
 
-        <View style={styles.actionRow}>
-          <Pressable
-            accessibilityRole="button"
+        <FadeRise delay={140} style={styles.actionRow}>
+          <AnimatedPressable
             disabled={!canOpen || busyAction !== null}
+            accessibilityState={{ disabled: !canOpen || busyAction !== null }}
             onPress={handleShare}
-            style={({ pressed }) => [
-              styles.secondaryButton,
-              styles.actionButton,
-              !canOpen ? styles.primaryDisabled : null,
-              pressed && canOpen ? styles.secondaryPressed : null,
-            ]}
+            style={[styles.secondaryButton, styles.actionButton, !canOpen ? styles.primaryDisabled : null]}
+            innerStyle={styles.secondaryButtonInner}
           >
             {busyAction === 'share' ? (
               <ActivityIndicator color={theme.text} />
@@ -246,17 +238,13 @@ export function FileDetail({ file, issue, onBack, onEdit, onTrash, onOpenFile, o
                 </Text>
               </>
             )}
-          </Pressable>
-          <Pressable
-            accessibilityRole="button"
+          </AnimatedPressable>
+          <AnimatedPressable
             disabled={!canOpen || busyAction !== null}
+            accessibilityState={{ disabled: !canOpen || busyAction !== null }}
             onPress={handleSaveToDownloads}
-            style={({ pressed }) => [
-              styles.secondaryButton,
-              styles.actionButton,
-              !canOpen ? styles.primaryDisabled : null,
-              pressed && canOpen ? styles.secondaryPressed : null,
-            ]}
+            style={[styles.secondaryButton, styles.actionButton, !canOpen ? styles.primaryDisabled : null]}
+            innerStyle={styles.secondaryButtonInner}
           >
             {busyAction === 'save' ? (
               <ActivityIndicator color={theme.text} />
@@ -268,26 +256,19 @@ export function FileDetail({ file, issue, onBack, onEdit, onTrash, onOpenFile, o
                 </Text>
               </>
             )}
-          </Pressable>
-        </View>
+          </AnimatedPressable>
+        </FadeRise>
 
-        <Pressable
-          accessibilityRole="button"
-          onPress={onEdit}
-          style={({ pressed }) => [styles.secondaryButton, pressed ? styles.secondaryPressed : null]}
-        >
-          <Pencil size={17} color={theme.text} strokeWidth={2} />
-          <Text style={styles.secondaryText}>ویرایش اطلاعات</Text>
-        </Pressable>
-
-        <Pressable
-          accessibilityRole="button"
-          onPress={onTrash}
-          style={({ pressed }) => [styles.dangerButton, pressed ? styles.dangerPressed : null]}
-        >
-          <Trash2 size={17} color={theme.danger} strokeWidth={2} />
-          <Text style={styles.dangerText}>انتقال به سطل زباله</Text>
-        </Pressable>
+        <FadeRise delay={180} style={styles.secondaryRow}>
+          <AnimatedPressable onPress={onEdit} style={styles.secondaryButton} innerStyle={styles.secondaryButtonInner}>
+            <Pencil size={17} color={theme.text} strokeWidth={2} />
+            <Text style={styles.secondaryText}>ویرایش اطلاعات</Text>
+          </AnimatedPressable>
+          <AnimatedPressable onPress={onTrash} style={styles.dangerButton} innerStyle={styles.secondaryButtonInner}>
+            <Trash2 size={17} color={theme.danger} strokeWidth={2} />
+            <Text style={styles.dangerText}>سطل زباله</Text>
+          </AnimatedPressable>
+        </FadeRise>
 
         {actionError ? <Text style={styles.errorText}>{actionError}</Text> : null}
       </ScrollView>
@@ -297,273 +278,263 @@ export function FileDetail({ file, issue, onBack, onEdit, onTrash, onOpenFile, o
 
 function createStyles(theme: ThemeTokens) {
   return StyleSheet.create({
-  root: {
-    flex: 1,
-    backgroundColor: theme.background,
-  },
-  content: {
-    paddingHorizontal: theme.spacing.lg,
-    paddingTop: theme.spacing.md,
-    paddingBottom: theme.spacing.xl,
-  },
-  title: {
-    color: theme.text,
-    fontFamily: theme.font.bold,
-    fontSize: 19,
-    lineHeight: 32,
-    textAlign: 'right',
-  },
-  badge: {
-    alignSelf: 'flex-start',
-    borderWidth: 1,
-    borderRadius: theme.radius.pill,
-    paddingHorizontal: theme.spacing.sm + 2,
-    paddingVertical: 3,
-    marginTop: theme.spacing.sm,
-  },
-  badgeText: {
-    fontFamily: theme.font.medium,
-    fontSize: 12,
-    lineHeight: 20,
-    textAlign: 'right',
-  },
-  warning: {
-    backgroundColor: theme.dangerBg,
-    borderColor: theme.danger,
-    borderWidth: 1,
-    borderRadius: theme.radius.md,
-    paddingHorizontal: theme.spacing.md,
-    paddingVertical: theme.spacing.sm,
-    marginTop: theme.spacing.md,
-  },
-  warningText: {
-    color: theme.danger,
-    fontFamily: theme.font.medium,
-    fontSize: 13,
-    lineHeight: 22,
-    textAlign: 'right',
-  },
-  issueBox: {
-    backgroundColor: theme.warningBg,
-    borderColor: theme.warning,
-    borderWidth: 1,
-    borderRadius: theme.radius.md,
-    paddingHorizontal: theme.spacing.md,
-    paddingVertical: theme.spacing.md,
-    marginTop: theme.spacing.md,
-  },
-  issueTitle: {
-    color: theme.warning,
-    fontFamily: theme.font.semiBold,
-    fontSize: 14,
-    lineHeight: 24,
-    textAlign: 'right',
-  },
-  issueText: {
-    color: theme.text,
-    fontFamily: theme.font.regular,
-    fontSize: 13,
-    lineHeight: 22,
-    textAlign: 'right',
-    marginTop: theme.spacing.xs,
-  },
-  issueLink: {
-    minHeight: 44,
-    justifyContent: 'center',
-    marginTop: theme.spacing.xs,
-  },
-  issueLinkPressed: {
-    opacity: 0.7,
-  },
-  issueLinkText: {
-    color: theme.accent,
-    fontFamily: theme.font.medium,
-    fontSize: 13.5,
-    lineHeight: 23,
-    textAlign: 'right',
-  },
-  grid: {
-    flexDirection: 'row-reverse',
-    flexWrap: 'wrap',
-    backgroundColor: theme.surface,
-    borderColor: theme.border,
-    borderWidth: 1,
-    borderRadius: theme.radius.md,
-    marginTop: theme.spacing.md,
-    paddingVertical: theme.spacing.sm,
-  },
-  cell: {
-    width: '50%',
-    paddingHorizontal: theme.spacing.md,
-    paddingVertical: theme.spacing.sm,
-  },
-  cellLabel: {
-    color: theme.muted,
-    fontFamily: theme.font.regular,
-    fontSize: 12,
-    lineHeight: 20,
-    textAlign: 'right',
-  },
-  cellValue: {
-    color: theme.text,
-    fontFamily: theme.font.semiBold,
-    fontSize: 14.5,
-    lineHeight: 24,
-    textAlign: 'right',
-    marginTop: 2,
-  },
-  noteBox: {
-    backgroundColor: theme.surface,
-    borderColor: theme.border,
-    borderWidth: 1,
-    borderRadius: theme.radius.md,
-    marginTop: theme.spacing.md,
-    paddingHorizontal: theme.spacing.md,
-    paddingVertical: theme.spacing.md,
-  },
-  noteText: {
-    color: theme.text,
-    fontFamily: theme.font.regular,
-    fontSize: 14,
-    lineHeight: 24,
-    textAlign: 'right',
-    marginTop: theme.spacing.xs,
-  },
-  tags: {
-    flexDirection: 'row-reverse',
-    flexWrap: 'wrap',
-    marginTop: theme.spacing.md,
-  },
-  tag: {
-    backgroundColor: theme.surface2,
-    borderColor: theme.border,
-    borderWidth: 1,
-    borderRadius: theme.radius.pill,
-    paddingHorizontal: theme.spacing.sm + 2,
-    paddingVertical: theme.spacing.xs + 1,
-    marginEnd: theme.spacing.sm,
-    marginBottom: theme.spacing.sm,
-  },
-  tagText: {
-    color: theme.muted,
-    fontFamily: theme.font.medium,
-    fontSize: 12.5,
-    lineHeight: 21,
-    textAlign: 'right',
-  },
-  pathBox: {
-    backgroundColor: theme.surface,
-    borderColor: theme.border,
-    borderWidth: 1,
-    borderRadius: theme.radius.md,
-    marginTop: theme.spacing.md,
-    paddingHorizontal: theme.spacing.md,
-    paddingVertical: theme.spacing.md,
-  },
-  pathText: {
-    color: theme.muted,
-    fontFamily: theme.font.regular,
-    fontSize: 12,
-    lineHeight: 20,
-    textAlign: 'left',
-    marginTop: theme.spacing.xs,
-  },
-  pathHint: {
-    color: theme.faint,
-    fontFamily: theme.font.regular,
-    fontSize: 11.5,
-    lineHeight: 19,
-    textAlign: 'right',
-    marginTop: theme.spacing.xs,
-  },
-  actionRow: {
-    flexDirection: 'row-reverse',
-    gap: theme.spacing.md,
-    marginTop: theme.spacing.md,
-  },
-  actionButton: {
-    flex: 1,
-    marginTop: 0,
-  },
-  primaryButton: {
-    flexDirection: 'row-reverse',
-    gap: theme.spacing.sm,
-    backgroundColor: theme.accent,
-    borderRadius: theme.radius.md,
-    alignItems: 'center',
-    justifyContent: 'center',
-    minHeight: 54,
-    paddingVertical: theme.spacing.md,
-    marginTop: theme.spacing.lg,
-  },
-  primaryPressed: {
-    opacity: 0.85,
-  },
-  primaryDisabled: {
-    backgroundColor: theme.surface2,
-    opacity: 0.6,
-  },
-  primaryText: {
-    color: theme.onAccent,
-    fontFamily: theme.font.bold,
-    fontSize: 15.5,
-    lineHeight: 26,
-    textAlign: 'right',
-  },
-  primaryTextDisabled: {
-    color: theme.muted,
-  },
-  secondaryButton: {
-    flexDirection: 'row-reverse',
-    gap: theme.spacing.sm,
-    borderColor: theme.border,
-    borderWidth: 1,
-    borderRadius: theme.radius.md,
-    alignItems: 'center',
-    justifyContent: 'center',
-    minHeight: 50,
-    paddingVertical: theme.spacing.md,
-    marginTop: theme.spacing.md,
-  },
-  secondaryPressed: {
-    backgroundColor: theme.surface2,
-  },
-  secondaryText: {
-    color: theme.text,
-    fontFamily: theme.font.medium,
-    fontSize: 14.5,
-    lineHeight: 25,
-    textAlign: 'right',
-  },
-  dangerButton: {
-    flexDirection: 'row-reverse',
-    gap: theme.spacing.sm,
-    borderColor: theme.danger,
-    borderWidth: 1,
-    borderRadius: theme.radius.md,
-    alignItems: 'center',
-    justifyContent: 'center',
-    minHeight: 50,
-    paddingVertical: theme.spacing.md,
-    marginTop: theme.spacing.md,
-  },
-  dangerPressed: {
-    backgroundColor: theme.dangerBg,
-  },
-  dangerText: {
-    color: theme.danger,
-    fontFamily: theme.font.medium,
-    fontSize: 14.5,
-    lineHeight: 25,
-    textAlign: 'right',
-  },
-  errorText: {
-    color: theme.danger,
-    fontFamily: theme.font.regular,
-    fontSize: 13,
-    lineHeight: 22,
-    textAlign: 'right',
-    marginTop: theme.spacing.md,
-  },
+    root: {
+      flex: 1,
+      backgroundColor: theme.background,
+    },
+    content: {
+      paddingHorizontal: theme.spacing.lg,
+      paddingTop: theme.spacing.lg,
+      paddingBottom: theme.spacing.xl,
+    },
+    title: {
+      color: theme.text,
+      fontFamily: theme.font.bold,
+      fontSize: 22,
+      lineHeight: 37,
+      textAlign: 'right',
+    },
+    kindRow: {
+      flexDirection: 'row-reverse',
+      alignItems: 'center',
+      gap: theme.spacing.sm,
+      marginTop: theme.spacing.sm,
+    },
+    spine: {
+      width: 3,
+      height: 16,
+      borderRadius: 2,
+    },
+    kindText: {
+      fontFamily: theme.font.semiBold,
+      fontSize: 13.5,
+      lineHeight: 23,
+    },
+    warning: {
+      backgroundColor: theme.dangerBg,
+      borderRadius: theme.radius.md,
+      paddingHorizontal: theme.spacing.md,
+      paddingVertical: theme.spacing.sm,
+      marginTop: theme.spacing.md,
+    },
+    warningText: {
+      color: theme.danger,
+      fontFamily: theme.font.medium,
+      fontSize: 13,
+      lineHeight: 22,
+      textAlign: 'right',
+    },
+    issueBox: {
+      backgroundColor: theme.warningBg,
+      borderRadius: theme.radius.md,
+      paddingHorizontal: theme.spacing.md,
+      paddingVertical: theme.spacing.md,
+      marginTop: theme.spacing.md,
+    },
+    issueTitle: {
+      color: theme.warning,
+      fontFamily: theme.font.semiBold,
+      fontSize: 14,
+      lineHeight: 24,
+      textAlign: 'right',
+    },
+    issueText: {
+      color: theme.text,
+      fontFamily: theme.font.regular,
+      fontSize: 13,
+      lineHeight: 22,
+      textAlign: 'right',
+      marginTop: theme.spacing.xs,
+    },
+    issueLink: {
+      minHeight: 44,
+      justifyContent: 'center',
+      marginTop: theme.spacing.xs,
+    },
+    issueLinkPressed: {
+      opacity: 0.7,
+    },
+    issueLinkText: {
+      color: theme.accent,
+      fontFamily: theme.font.medium,
+      fontSize: 13.5,
+      lineHeight: 23,
+      textAlign: 'right',
+    },
+    metaList: {
+      marginTop: theme.spacing.lg,
+    },
+    metaRow: {
+      flexDirection: 'row-reverse',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      gap: theme.spacing.lg,
+      minHeight: 48,
+      borderBottomColor: theme.borderSoft,
+      borderBottomWidth: 1,
+      paddingVertical: theme.spacing.xs,
+    },
+    metaLabel: {
+      color: theme.muted,
+      fontFamily: theme.font.regular,
+      fontSize: 13,
+      lineHeight: 22,
+      textAlign: 'right',
+      minWidth: 96,
+    },
+    metaValue: {
+      flex: 1,
+      color: theme.text,
+      fontFamily: theme.font.semiBold,
+      fontSize: 14.5,
+      lineHeight: 24,
+      textAlign: 'left',
+    },
+    noteBox: {
+      backgroundColor: theme.surface2,
+      borderRadius: theme.radius.md,
+      marginTop: theme.spacing.md,
+      paddingHorizontal: theme.spacing.md,
+      paddingVertical: theme.spacing.md,
+    },
+    noteText: {
+      color: theme.text,
+      fontFamily: theme.font.regular,
+      fontSize: 14,
+      lineHeight: 24,
+      textAlign: 'right',
+      marginTop: theme.spacing.xs,
+    },
+    tags: {
+      flexDirection: 'row-reverse',
+      flexWrap: 'wrap',
+      marginTop: theme.spacing.md,
+      gap: theme.spacing.sm,
+    },
+    tag: {
+      backgroundColor: theme.surface2,
+      borderRadius: theme.radius.pill,
+      paddingHorizontal: theme.spacing.sm + 2,
+      paddingVertical: theme.spacing.xs + 1,
+    },
+    tagText: {
+      color: theme.muted,
+      fontFamily: theme.font.medium,
+      fontSize: 12.5,
+      lineHeight: 21,
+      textAlign: 'right',
+    },
+    primaryButton: {
+      backgroundColor: theme.accent,
+      borderRadius: theme.radius.md,
+      minHeight: 54,
+      marginTop: theme.spacing.xl,
+    },
+    primaryButtonInner: {
+      flexDirection: 'row-reverse',
+      gap: theme.spacing.sm,
+      paddingVertical: theme.spacing.md,
+    },
+    primaryPressed: {
+      opacity: 0.85,
+    },
+    primaryDisabled: {
+      backgroundColor: theme.surface2,
+      opacity: 0.6,
+    },
+    primaryText: {
+      color: theme.onAccent,
+      fontFamily: theme.font.bold,
+      fontSize: 15.5,
+      lineHeight: 26,
+      textAlign: 'right',
+    },
+    primaryTextDisabled: {
+      color: theme.muted,
+    },
+    secondaryRow: {
+      flexDirection: 'row-reverse',
+      gap: theme.spacing.md,
+      marginTop: theme.spacing.md,
+    },
+    secondaryButton: {
+      flex: 1,
+      backgroundColor: theme.surface2,
+      borderRadius: theme.radius.md,
+      minHeight: 50,
+    },
+    secondaryPressed: {
+      opacity: 0.75,
+    },
+    secondaryText: {
+      color: theme.text,
+      fontFamily: theme.font.medium,
+      fontSize: 14.5,
+      lineHeight: 25,
+      textAlign: 'right',
+    },
+    dangerButton: {
+      flex: 1,
+      backgroundColor: theme.dangerBg,
+      borderRadius: theme.radius.md,
+      minHeight: 50,
+    },
+    dangerPressed: {
+      opacity: 0.75,
+    },
+    dangerText: {
+      color: theme.danger,
+      fontFamily: theme.font.medium,
+      fontSize: 14.5,
+      lineHeight: 25,
+      textAlign: 'right',
+    },
+    errorText: {
+      color: theme.danger,
+      fontFamily: theme.font.regular,
+      fontSize: 13,
+      lineHeight: 22,
+      textAlign: 'right',
+      marginTop: theme.spacing.md,
+    },
+    pathBox: {
+      backgroundColor: theme.surface2,
+      borderRadius: theme.radius.md,
+      marginTop: theme.spacing.md,
+      paddingHorizontal: theme.spacing.md,
+      paddingVertical: theme.spacing.md,
+    },
+    pathText: {
+      color: theme.muted,
+      fontFamily: theme.font.regular,
+      fontSize: 12,
+      lineHeight: 20,
+      textAlign: 'left',
+      marginTop: theme.spacing.xs,
+    },
+    pathHint: {
+      color: theme.faint,
+      fontFamily: theme.font.regular,
+      fontSize: 11.5,
+      lineHeight: 19,
+      textAlign: 'right',
+      marginTop: theme.spacing.xs,
+    },
+    actionRow: {
+      flexDirection: 'row-reverse',
+      gap: theme.spacing.md,
+      marginTop: theme.spacing.md,
+    },
+    actionButton: {
+      flex: 1,
+    },
+    secondaryButtonInner: {
+      flexDirection: 'row-reverse',
+      alignItems: 'center',
+      justifyContent: 'center',
+      gap: theme.spacing.sm,
+      paddingVertical: theme.spacing.md,
+      paddingHorizontal: theme.spacing.sm,
+    },
   });
 }

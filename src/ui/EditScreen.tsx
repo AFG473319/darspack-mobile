@@ -4,13 +4,14 @@
  */
 import { useMemo, useRef, useState } from 'react';
 import type { ComponentRef, JSX } from 'react';
-import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { ScrollView, StyleSheet, Text, View } from 'react-native';
 import type { LibraryFile } from '../core/types';
 import { draftFromFile } from '../library/classify';
 import type { ClassifyValues } from '../library/classify';
 import { BackBar } from './BackBar';
 import { ClassifyForm } from './ClassifyForm';
 import { useFocusedInputScroll, useKeyboardHeight } from './keyboard';
+import { AnimatedPressable } from './motion';
 import { useTheme } from './ThemeContext';
 import type { ThemeTokens } from './theme';
 
@@ -53,13 +54,9 @@ export function EditScreen({ file, subjects, onSave, onBack }: EditScreenProps):
 
       {keyboardHeight === 0 ? (
         <View style={styles.footer}>
-          <Pressable
-            accessibilityRole="button"
-            onPress={() => onSave(values)}
-            style={({ pressed }) => [styles.saveButton, pressed ? styles.savePressed : null]}
-          >
+          <AnimatedPressable onPress={() => onSave(values)} style={styles.saveButton}>
             <Text style={styles.saveText}>ذخیره</Text>
-          </Pressable>
+          </AnimatedPressable>
         </View>
       ) : null}
     </View>
@@ -68,38 +65,36 @@ export function EditScreen({ file, subjects, onSave, onBack }: EditScreenProps):
 
 function createStyles(theme: ThemeTokens) {
   return StyleSheet.create({
-  root: {
-    flex: 1,
-    backgroundColor: theme.background,
-  },
-  content: {
-    paddingHorizontal: theme.spacing.lg,
-    paddingTop: theme.spacing.md,
-    paddingBottom: theme.spacing.xl,
-  },
-  footer: {
-    paddingHorizontal: theme.spacing.lg,
-    paddingVertical: theme.spacing.md,
-    borderTopColor: theme.borderSoft,
-    borderTopWidth: 1,
-    backgroundColor: theme.surface,
-  },
-  saveButton: {
-    backgroundColor: theme.accent,
-    borderRadius: theme.radius.md,
-    alignItems: 'center',
-    justifyContent: 'center',
-    minHeight: 54,
-  },
-  savePressed: {
-    opacity: 0.85,
-  },
-  saveText: {
-    color: theme.onAccent,
-    fontFamily: theme.font.bold,
-    fontSize: 15.5,
-    lineHeight: 26,
-    textAlign: 'right',
-  },
+    root: {
+      flex: 1,
+      backgroundColor: theme.background,
+    },
+    content: {
+      paddingHorizontal: theme.spacing.lg,
+      paddingTop: theme.spacing.lg,
+      paddingBottom: theme.spacing.xl,
+    },
+    footer: {
+      paddingHorizontal: theme.spacing.lg,
+      paddingVertical: theme.spacing.md,
+      borderTopColor: theme.borderSoft,
+      borderTopWidth: 1,
+      backgroundColor: theme.background,
+    },
+    saveButton: {
+      backgroundColor: theme.accent,
+      borderRadius: theme.radius.md,
+      minHeight: 54,
+    },
+    savePressed: {
+      opacity: 0.85,
+    },
+    saveText: {
+      color: theme.onAccent,
+      fontFamily: theme.font.bold,
+      fontSize: 15.5,
+      lineHeight: 26,
+      textAlign: 'right',
+    },
   });
 }

@@ -407,10 +407,57 @@ export async function openRecordFile(file: LibraryFile): Promise<void> {
   throw lastError instanceof Error ? lastError : new Error('باز کردن فایل ناموفق بود.');
 }
 
+/** Subfolder created inside the picker-chosen folder for saved files. */
+export const DARS_PACK_DOWNLOADS_FOLDER = 'DarsPack';
+
 /** System folder picker (used once to choose the Downloads folder). */
 export async function pickDownloadsDirectory(): Promise<Directory | null> {
   const dir = await Directory.pickDirectoryAsync();
   return dir ?? null;
+}
+
+/** Whether a saved SAF tree URI already points at the DarsPack subfolder. */
+export function isDarsPackDownloadsUri(uri: string): boolean {
+  return uri.replace(/\/+$/, '').toLowerCase().endsWith(`/${DARS_PACK_DOWNLOADS_FOLDER.toLowerCase()}`);
+}
+
+/**
+ * Ensure saved files go into a `DarsPack` subfolder of the chosen folder
+ * (normally Downloads/DarsPack), not into the folder's root. Existing
+ * URIs from older builds are migrated the same way.
+ */
+export async function ensureDarsPackDownloadsDirectory(dirUri: string): Promise<Directory> {
+  const base = new Directory(isDarsPackDownloadsUri(dirUri) ? dirUri : dirUri.replace(/\/+$/, ''));
+  const target = isDarsPackDownloadsUri(dirUri) ? base : base.createDirectory(DARS_PACK_DOWNLOADS_FOLDER);
+  if (!target.exists) target.create({ idempotent: true });
+  return target;
+}
+
+/**
+ * Try to reach the public Downloads folder without the system picker:
+ * Android 11+ refuses a picker grant for the Downloads root itself
+ * ("Use this folder" stays disabled), but on some builds the folder is
+ * reachable directly or through its well-known SAF tree. Each candidate
+ * is verified by actually creating/locating the DarsPack subfolder;
+ * failures fall through to the picker in the caller.
+ */
+export async function findDownloadsDirectory(): Promise<Directory | null> {
+  const candidates = [
+    'file:///storage/emulated/0/Download',
+    'content://com.android.externalstorage.documents/tree/primary%3ADownload',
+  ];
+  for (const uri of candidates) {
+    try {
+      const target = await ensureDarsPackDownloadsDirectory(uri);
+      // Access can look fine until a write is attempted; prove it with a
+      // listing, which throws without a real grant.
+      target.list();
+      return target;
+    } catch {
+      // Not reachable this way on this device — try the next candidate.
+    }
+  }
+  return null;
 }
 
 /**

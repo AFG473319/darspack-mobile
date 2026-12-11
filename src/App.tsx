@@ -40,6 +40,9 @@ import {
   migrateLibrary,
   moveRecordFile,
   pickBackupFile,
+  ensureDarsPackDownloadsDirectory,
+  findDownloadsDirectory,
+  isDarsPackDownloadsUri,
   pickDownloadsDirectory,
   pickFiles,
   pickFolderFiles,
@@ -73,6 +76,7 @@ import {
 import {
   loadAppSettings,
   loadHintVotes,
+  saveOnboardingDone,
   saveDetectFromContent,
   saveDownloadsUri,
   saveHintVotes,
@@ -86,7 +90,9 @@ import { SyncScreen } from './ui/SyncScreen';
 import { FileDetail } from './ui/FileDetail';
 import { ImportReviewScreen } from './ui/ImportReviewScreen';
 import { LibraryScreen } from './ui/LibraryScreen';
+import { OnboardingScreen } from './ui/OnboardingScreen';
 import { TrashScreen } from './ui/TrashScreen';
+import { FadeRise } from './ui/motion';
 import { ThemeProvider, useTheme } from './ui/ThemeContext';
 import { isLightPalette } from './ui/theme';
 import type { ThemeTokens } from './ui/theme';
@@ -143,6 +149,7 @@ function AppShell(): JSX.Element {
   const styles = useMemo(() => createStyles(theme), [theme]);
 
   const [loaded, setLoaded] = useState(false);
+  const [showOnboarding, setShowOnboarding] = useState(false);
   const [catalog, setCatalog] = useState<Catalog>({ files: [], nextId: 1 });
   const catalogRef = useRef<Catalog>(catalog);
   const [screen, setScreen] = useState<Screen>({ name: 'home' });
@@ -168,7 +175,7 @@ function AppShell(): JSX.Element {
   // Screen transition: fade + slight rise on every screen change.
   const screenAnim = useRef(new Animated.Value(1)).current;
   const screenTranslateY = useMemo(
-    () => screenAnim.interpolate({ inputRange: [0, 1], outputRange: [10, 0] }),
+    () => screenAnim.interpolate({ inputRange: [0, 1], outputRange: [12, 0] }),
     [screenAnim],
   );
   const screenKey = `${screen.name}:${screen.name === 'detail' || screen.name === 'edit' ? screen.id : ''}:${screen.name === 'import' ? screen.ids.join(',') : ''}`;
@@ -176,6 +183,22 @@ function AppShell(): JSX.Element {
     screenAnim.setValue(0);
     Animated.timing(screenAnim, { toValue: 1, duration: 220, useNativeDriver: true }).start();
   }, [screenKey, screenAnim]);
+
+  // Import progress bar fill eases toward the latest done/total.
+  const importBarAnim = useRef(new Animated.Value(0)).current;
+  const importDone = importProgress?.done ?? 0;
+  const importTotal = importProgress?.total ?? 0;
+  useEffect(() => {
+    Animated.timing(importBarAnim, {
+      toValue: importTotal > 0 ? Math.min(1, importDone / importTotal) : 0,
+      duration: 300,
+      useNativeDriver: false,
+    }).start();
+  }, [importDone, importTotal, importBarAnim]);
+  const importBarWidth = importBarAnim.interpolate({
+    inputRange: [0, 1],
+    outputRange: ['0%', '100%'],
+  });
 
   const persist = (next: Catalog): void => {
     catalogRef.current = next;
@@ -194,6 +217,7 @@ function AppShell(): JSX.Element {
         setDownloadsUriState(settings.downloadsUri);
         setDetectEnabled(settings.detectFromContent);
         setSyncAddress(settings.syncAddress);
+        setShowOnboarding(!settings.onboardingDone);
         setHintVotes(votes);
         const files = saved.files.map((file) => ({
           ...file,
@@ -651,7 +675,7 @@ function AppShell(): JSX.Element {
     new Promise((resolve) => {
       Alert.alert(
         'ذخیره در دانلودها',
-        'پوشهٔ «دانلودها» (Downloads) گوشی را انتخاب کنید؛ فقط همین یک بار لازم است و فایل‌ها از این به بعد مستقیم آنجا ذخیره می‌شوند.',
+        'اندروید اجازهٔ انتخاب مستقیم پوشهٔ دانلودها را نمی\u200cدهد. در پنجرهٔ انتخاب، یک پوشهٔ تازه به نام DarsPack داخل دانلودها بسازید و همان را انتخاب کنید؛ فایل\u200cها آنجا ذخیره می\u200cشوند و فقط همین یک بار لازم است.',
         [
           { text: 'لغو', style: 'cancel', onPress: () => resolve(false) },
           { text: 'انتخاب پوشه', onPress: () => resolve(true) },
@@ -665,16 +689,40 @@ function AppShell(): JSX.Element {
     }
     let uri = downloadsUri;
     if (!uri) {
-      if (!(await confirmPickDownloadsFolder())) return;
-      const dir = await pickDownloadsDirectory();
-      if (!dir) return;
-      uri = dir.uri;
+      // Prefer finding Downloads ourselves; the picker is the fallback
+      // because Android 11+ disables "Use this folder" on its root.
+      const found = await findDownloadsDirectory();
+      if (found) {
+        uri = found.uri;
+        setDownloadsUriState(uri);
+        await saveDownloadsUri(uri);
+        Alert.alert(
+          'پوشهٔ ذخیره',
+          'پوشهٔ دانلودها پیدا شد. فایل\u200cها از این به بعد در پوشهٔ DarsPack داخل دانلودها ذخیره می\u200cشوند و آنجا در برنامهٔ فایل\u200cها پیدا می\u200cشوند.',
+        );
+      } else {
+        if (!(await confirmPickDownloadsFolder())) return;
+        const dir = await pickDownloadsDirectory();
+        if (!dir) return;
+        const target = await ensureDarsPackDownloadsDirectory(dir.uri);
+        uri = target.uri;
+        setDownloadsUriState(uri);
+        await saveDownloadsUri(uri);
+        Alert.alert(
+          'پوشهٔ ذخیره',
+          'فایل\u200cها از این به بعد در پوشهٔ DarsPack داخل دانلودها ذخیره می\u200cشوند. می\u200cتوانی آن را از برنامهٔ فایل\u200cها پیدا کنی.',
+        );
+      }
+    } else if (!isDarsPackDownloadsUri(uri)) {
+      // Migrate a folder URI saved by an older build into its DarsPack subfolder.
+      const target = await ensureDarsPackDownloadsDirectory(uri);
+      uri = target.uri;
       setDownloadsUriState(uri);
       await saveDownloadsUri(uri);
     }
     try {
       const dest = await saveRecordToDirectory(file, uri);
-      Alert.alert('ذخیره در دانلودها', `فایل «${dest.name}» در پوشهٔ دانلودها ذخیره شد.`);
+      Alert.alert('ذخیره در دانلودها', `فایل «${dest.name}» در پوشهٔ دانلودها/DarsPack ذخیره شد.`);
     } catch (e) {
       // The picked folder may have lost access; forget it so the next
       // tap asks for the folder again instead of failing forever.
@@ -1106,14 +1154,23 @@ function AppShell(): JSX.Element {
     });
   };
 
+  const finishOnboarding = (): void => {
+    setShowOnboarding(false);
+    saveOnboardingDone(true);
+  };
+
   useEffect(() => {
     const subscription = BackHandler.addEventListener('hardwareBackPress', () => {
+      if (showOnboarding) {
+        finishOnboarding();
+        return true;
+      }
       if (screen.name === 'home') return false; // the one place back may exit
       goBack();
       return true;
     });
     return () => subscription.remove();
-  }, [screen]);
+  }, [screen, showOnboarding]);
 
   // ----- render -----
   const detailFile = screen.name === 'detail' ? findFile(screen.id) : undefined;
@@ -1137,9 +1194,12 @@ function AppShell(): JSX.Element {
         >
         {!loaded ? (
           <View style={styles.loading}>
+            <Text style={styles.loadingTitle}>درس‌پک</Text>
             <ActivityIndicator color={theme.accent} />
             <Text style={styles.loadingText}>در حال بارگذاری…</Text>
           </View>
+        ) : showOnboarding ? (
+          <OnboardingScreen onFinish={finishOnboarding} />
         ) : screen.name === 'trash' ? (
           <TrashScreen
             files={trashedFiles}
@@ -1161,6 +1221,7 @@ function AppShell(): JSX.Element {
             detectFromContent={detectEnabled}
             onDetectFromContentChange={handleDetectChange}
             libraryUri={libraryUri}
+            downloadsUri={downloadsUri}
             libraryBusy={libraryBusy}
             onCancelBusy={busyCancellable ? handleCancelOperation : undefined}
             onChangeLibraryDirectory={handleChangeLibraryDirectory}
@@ -1244,7 +1305,7 @@ function AppShell(): JSX.Element {
         </Animated.View>
         {importProgress ? (
           <View style={styles.importOverlay} pointerEvents="box-none">
-            <View style={styles.importCard}>
+            <FadeRise rise={16} scaleFrom={0.98} style={styles.importCard}>
               <ActivityIndicator color={theme.accent} />
               <View style={styles.importCardText}>
                 <Text style={styles.importTitle}>در حال افزودن فایل‌ها…</Text>
@@ -1254,6 +1315,9 @@ function AppShell(): JSX.Element {
                 <Text style={styles.importName} numberOfLines={1}>
                   {importProgress.name}
                 </Text>
+                <View style={styles.importTrack}>
+                  <Animated.View style={[styles.importFill, { width: importBarWidth }]} />
+                </View>
               </View>
               <Pressable
                 accessibilityRole="button"
@@ -1262,7 +1326,7 @@ function AppShell(): JSX.Element {
               >
                 <Text style={styles.importCancelText}>لغو</Text>
               </Pressable>
-            </View>
+            </FadeRise>
           </View>
         ) : null}
       </SafeAreaView>
@@ -1299,6 +1363,13 @@ function createStyles(theme: ThemeTokens) {
     justifyContent: 'center',
     gap: theme.spacing.md,
   },
+  loadingTitle: {
+    color: theme.text,
+    fontFamily: theme.font.bold,
+    fontSize: 28,
+    lineHeight: 44,
+    textAlign: 'center',
+  },
   loadingText: {
     color: theme.muted,
     fontFamily: theme.font.regular,
@@ -1321,13 +1392,24 @@ function createStyles(theme: ThemeTokens) {
     backgroundColor: theme.surface,
     borderColor: theme.border,
     borderWidth: 1,
-    borderRadius: theme.radius.md,
+    borderRadius: theme.radius.lg + 4,
     padding: theme.spacing.md,
     shadowColor: '#000000',
-    shadowOpacity: 0.25,
-    shadowRadius: 12,
-    shadowOffset: { width: 0, height: 4 },
-    elevation: 6,
+    shadowOpacity: 0.22,
+    shadowRadius: 14,
+    shadowOffset: { width: 0, height: 6 },
+    elevation: 8,
+  },
+  importTrack: {
+    height: 3,
+    borderRadius: theme.radius.pill,
+    backgroundColor: theme.surface2,
+    overflow: 'hidden',
+    marginTop: theme.spacing.sm,
+  },
+  importFill: {
+    height: '100%',
+    backgroundColor: theme.accent,
   },
   importCardText: {
     flex: 1,
@@ -1355,12 +1437,10 @@ function createStyles(theme: ThemeTokens) {
     textAlign: 'right',
   },
   importCancel: {
-    borderColor: theme.danger,
-    borderWidth: 1,
-    borderRadius: theme.radius.md,
+    borderRadius: theme.radius.sm,
     minHeight: 44,
     justifyContent: 'center',
-    paddingHorizontal: theme.spacing.md,
+    paddingHorizontal: theme.spacing.sm,
   },
   importCancelPressed: {
     backgroundColor: theme.dangerBg,

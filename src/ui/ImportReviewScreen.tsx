@@ -9,7 +9,7 @@
  */
 import { useMemo, useRef, useState } from 'react';
 import type { ComponentRef, JSX } from 'react';
-import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { ScrollView, StyleSheet, Text, View } from 'react-native';
 import { formatBytes } from '../core/format';
 import { persianDigits } from '../core/normalize';
 import type { LibraryFile } from '../core/types';
@@ -22,6 +22,7 @@ import type { LearnedHint } from '../core/suggest';
 import { BackBar } from './BackBar';
 import { ClassifyForm } from './ClassifyForm';
 import { useFocusedInputScroll, useKeyboardHeight } from './keyboard';
+import { AnimatedPressable, FadeRise } from './motion';
 import { useTheme } from './ThemeContext';
 import type { ThemeTokens } from './theme';
 
@@ -108,7 +109,7 @@ export function ImportReviewScreen({ files, subjects, issues, detections, learne
           می‌توانی دسته‌بندی‌شان کنی.
         </Text>
 
-        {files.map((file) => {
+        {files.map((file, index) => {
           const draft = drafts.get(file.id) ?? suggestionDraft(file.name, subjects, learned);
           const detection = detections.get(file.id);
           const hint =
@@ -116,7 +117,8 @@ export function ImportReviewScreen({ files, subjects, issues, detections, learne
             suggestionHint(suggestionDraft(file.name, subjects, learned));
           const issue = issues.get(file.id);
           return (
-            <View key={file.id} style={styles.card}>
+            <FadeRise key={file.id} delay={Math.min(index, 6) * 60}>
+            <View style={styles.fileBlock}>
               <Text style={styles.fileName} numberOfLines={2}>
                 {file.name}
               </Text>
@@ -137,22 +139,20 @@ export function ImportReviewScreen({ files, subjects, issues, detections, learne
                 values={draft}
                 onChange={(next) => updateDraft(file.id, next)}
                 subjects={subjects}
+                showSchoolYear
                 onFieldFocus={focusScroll.onFieldFocus}
               />
             </View>
+            </FadeRise>
           );
         })}
       </ScrollView>
 
       {keyboardHeight === 0 ? (
         <View style={styles.footer}>
-          <Pressable
-            accessibilityRole="button"
-            onPress={() => onSaveAll(drafts)}
-            style={({ pressed }) => [styles.saveButton, pressed ? styles.savePressed : null]}
-          >
+          <AnimatedPressable onPress={() => onSaveAll(drafts)} style={styles.saveButton}>
             <Text style={styles.saveText}>ذخیره و پایان</Text>
-          </Pressable>
+          </AnimatedPressable>
         </View>
       ) : null}
     </View>
@@ -161,85 +161,81 @@ export function ImportReviewScreen({ files, subjects, issues, detections, learne
 
 function createStyles(theme: ThemeTokens) {
   return StyleSheet.create({
-  root: {
-    flex: 1,
-    backgroundColor: theme.background,
-  },
-  content: {
-    paddingHorizontal: theme.spacing.lg,
-    paddingTop: theme.spacing.md,
-    paddingBottom: theme.spacing.xl,
-  },
-  intro: {
-    color: theme.muted,
-    fontFamily: theme.font.regular,
-    fontSize: 13.5,
-    lineHeight: 24,
-    textAlign: 'right',
-    marginBottom: theme.spacing.md,
-  },
-  card: {
-    backgroundColor: theme.surface,
-    borderColor: theme.border,
-    borderWidth: 1,
-    borderRadius: theme.radius.md,
-    padding: theme.spacing.md,
-    marginBottom: theme.spacing.md,
-  },
-  fileName: {
-    color: theme.text,
-    fontFamily: theme.font.semiBold,
-    fontSize: 15,
-    lineHeight: 26,
-    textAlign: 'right',
-  },
-  fileMeta: {
-    color: theme.muted,
-    fontFamily: theme.font.regular,
-    fontSize: 12.5,
-    lineHeight: 21,
-    textAlign: 'right',
-    marginTop: 2,
-  },
-  hint: {
-    color: theme.accent,
-    fontFamily: theme.font.regular,
-    fontSize: 12.5,
-    lineHeight: 21,
-    textAlign: 'right',
-    marginTop: theme.spacing.sm,
-  },
-  issue: {
-    color: theme.warning,
-    fontFamily: theme.font.medium,
-    fontSize: 13,
-    lineHeight: 22,
-    textAlign: 'right',
-    marginTop: theme.spacing.sm,
-  },
-  footer: {
-    paddingHorizontal: theme.spacing.lg,
-    paddingVertical: theme.spacing.md,
-    borderTopColor: theme.borderSoft,
-    borderTopWidth: 1,
-    backgroundColor: theme.surface,
-  },
-  saveButton: {
-    backgroundColor: theme.accent,
-    borderRadius: theme.radius.md,
-    alignItems: 'center',
-    justifyContent: 'center',
-    minHeight: 54,
-  },
-  savePressed: {
-    opacity: 0.85,
-  },
-  saveText: {
-    color: theme.onAccent,
-    fontFamily: theme.font.bold,
-    fontSize: 15.5,
-    lineHeight: 26,
-    textAlign: 'right',
-  },
+    root: {
+      flex: 1,
+      backgroundColor: theme.background,
+    },
+    content: {
+      paddingHorizontal: theme.spacing.lg,
+      paddingTop: theme.spacing.lg,
+      paddingBottom: theme.spacing.xl,
+    },
+    intro: {
+      color: theme.muted,
+      fontFamily: theme.font.regular,
+      fontSize: 13.5,
+      lineHeight: 24,
+      textAlign: 'right',
+      marginBottom: theme.spacing.sm,
+    },
+    fileBlock: {
+      paddingTop: theme.spacing.lg,
+      paddingBottom: theme.spacing.md,
+      borderBottomColor: theme.borderSoft,
+      borderBottomWidth: 1,
+    },
+    fileName: {
+      color: theme.text,
+      fontFamily: theme.font.bold,
+      fontSize: 16,
+      lineHeight: 28,
+      textAlign: 'right',
+    },
+    fileMeta: {
+      color: theme.muted,
+      fontFamily: theme.font.regular,
+      fontSize: 12.5,
+      lineHeight: 21,
+      textAlign: 'right',
+      marginTop: 2,
+    },
+    hint: {
+      color: theme.accent,
+      fontFamily: theme.font.medium,
+      fontSize: 12.5,
+      lineHeight: 21,
+      textAlign: 'right',
+      marginTop: theme.spacing.sm,
+    },
+    issue: {
+      color: theme.warning,
+      fontFamily: theme.font.medium,
+      fontSize: 13,
+      lineHeight: 22,
+      textAlign: 'right',
+      marginTop: theme.spacing.sm,
+    },
+    footer: {
+      paddingHorizontal: theme.spacing.lg,
+      paddingVertical: theme.spacing.md,
+      borderTopColor: theme.borderSoft,
+      borderTopWidth: 1,
+      backgroundColor: theme.background,
+    },
+    saveButton: {
+      backgroundColor: theme.accent,
+      borderRadius: theme.radius.md,
+      minHeight: 54,
+    },
+    savePressed: {
+      opacity: 0.85,
+    },
+    saveText: {
+      color: theme.onAccent,
+      fontFamily: theme.font.bold,
+      fontSize: 15.5,
+      lineHeight: 26,
+      textAlign: 'right',
+    },
   });
 }
