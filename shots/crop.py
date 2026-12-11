@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 """Derive clean app-only images from raw emulator captures.
 
-Raw captures are full-screen emulator screencaps. System bars are
-hidden at capture time (immersive mode plus the harness's hidden
-status bar), so the clean set crops nothing by default; --top and
---bottom remain as tuning knobs for profiles where bars show
-(see shots/README.md). Raw captures are kept untouched for bug
-diagnosis.
+Raw captures are full-screen emulator screencaps. The status bar
+is hidden at capture time, and the gesture-navigation pill (which
+immersive mode does not hide on this profile) is painted over by
+extending the last content row downward -- no app pixels are
+cropped away. --top/--bottom remain as manual crop knobs for
+profiles where bars show (see shots/README.md). Raw captures are
+kept untouched for bug diagnosis.
 
 Also builds contact-sheet.png: a labeled thumbnail grid of the
 clean set for a quick whole-app overview.
@@ -51,6 +52,12 @@ def main() -> int:
     parser.add_argument("--out", required=True, help="directory for clean images")
     parser.add_argument("--top", type=int, default=0, help="pixels cropped from the top")
     parser.add_argument("--bottom", type=int, default=0, help="pixels cropped from the bottom")
+    parser.add_argument(
+        "--pill-rows",
+        type=int,
+        default=36,
+        help="bottom rows edge-extended to paint over the gesture pill (0 disables)",
+    )
     parser.add_argument("--cols", type=int, default=6, help="contact-sheet columns")
     parser.add_argument("--thumb-width", type=int, default=270, help="contact-sheet thumbnail width")
     args = parser.parse_args()
@@ -79,6 +86,15 @@ def main() -> int:
             top = max(0, min(args.top, height // 4))
             bottom = max(0, min(args.bottom, height // 4))
             clean = img.crop((0, top, width, height - bottom)) if (top or bottom) else img.copy()
+            # Paint over the gesture-navigation pill by extending the
+            # last content row downward (skipped when --bottom already
+            # cropped the pill zone away).
+            if args.bottom == 0 and args.pill_rows > 0 and clean.height > args.pill_rows + 1:
+                edge_row = clean.crop(
+                    (0, clean.height - args.pill_rows - 1, clean.width, clean.height - args.pill_rows)
+                )
+                for dy in range(args.pill_rows):
+                    clean.paste(edge_row, (0, clean.height - args.pill_rows + dy))
             out_path = out_dir / raw_path.name
             clean.save(out_path)
         stem = raw_path.stem
