@@ -45,7 +45,9 @@ jobs:
 
   # Installable test APKs: arm64-v8a and armeabi-v7a splits plus a
   # universal APK. The native android/ project is generated here in CI
-  # (continuous native generation) and never committed.
+  # (continuous native generation) and never committed. Each APK is
+  # uploaded as its own artifact, so every download contains exactly
+  # one APK file.
   #
   # These artifacts are signed with the debug key: they install and run
   # on a phone for testing, but they are NOT store/release builds. Real
@@ -53,7 +55,6 @@ jobs:
   # step — see README.
   android-apk:
     needs: check
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:
@@ -130,10 +131,68 @@ jobs:
         working-directory: android
         run: ./gradlew assembleRelease --no-daemon --stacktrace
 
-      - name: Upload APK artifacts
+      # Give every APK a clear, versioned file name and stage one file
+      # per ABI in dist-apk/, ready for its own artifact upload below.
+      - name: Name APK files clearly
+        run: |
+          VERSION=$(python3 -c "import json; print(json.load(open('package.json'))['version'])")
+          mkdir -p dist-apk
+          for abi in arm64-v8a armeabi-v7a universal; do
+            src=$(find android/app/build/outputs/apk/release -name "*-${abi}-release.apk" | head -n 1)
+            if [ -z "$src" ]; then
+              echo "missing APK for ${abi}" >&2
+              ls -R android/app/build/outputs/apk/release >&2 || true
+              exit 1
+            fi
+            cp "$src" "dist-apk/darspack-mobile-${VERSION}-${abi}.apk"
+          done
+          ls -lh dist-apk
+
+      # Fail the build here — not on the phone — when an APK is not
+      # properly signed or the three APKs were signed by different keys
+      # (a mismatched signer is what makes Android reject an install or
+      # an update-over-existing-install with a strange error).
+      - name: Verify APK signatures (installable under one signer)
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          APKSIGNER=$(find "$SDK_ROOT/build-tools" -name apksigner -type f | sort -V | tail -n 1)
+          echo "Using $APKSIGNER"
+          FIRST_CERT=""
+          for apk in dist-apk/*.apk; do
+            "$APKSIGNER" verify "$apk"
+            CERT=$("$APKSIGNER" verify --print-certs "$apk" | grep -i 'SHA-256' | head -n 1)
+            echo "OK (signed): $apk — $CERT"
+            if [ -z "$FIRST_CERT" ]; then
+              FIRST_CERT="$CERT"
+            elif [ "$CERT" != "$FIRST_CERT" ]; then
+              echo "signer mismatch between APKs: $apk" >&2
+              exit 1
+            fi
+          done
+
+      # One artifact per APK: each download contains exactly one file,
+      # named after its ABI. GitHub serves artifacts as ZIP archives;
+      # the APK inside starts immediately after extracting.
+      - name: Upload arm64-v8a APK
         uses: actions/upload-artifact@v4
         with:
-          name: darspack-mobile-android-${{ github.sha }}
-          path: android/app/build/outputs/apk/release/*.apk
+          name: darspack-mobile-android-arm64-v8a
+          path: dist-apk/*arm64-v8a.apk
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Upload armeabi-v7a APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: darspack-mobile-android-armeabi-v7a
+          path: dist-apk/*armeabi-v7a.apk
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Upload universal APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: darspack-mobile-android-universal
+          path: dist-apk/*universal.apk
           if-no-files-found: error
           retention-days: 30
