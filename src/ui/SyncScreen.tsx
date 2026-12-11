@@ -9,7 +9,7 @@
  * fills and conflicts are shown as information — fills always apply
  * fill-blanks-only, conflicts keep this device's values.
  */
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import type { JSX } from 'react';
 import {
   ActivityIndicator,
@@ -20,10 +20,12 @@ import {
   TextInput,
   View,
 } from 'react-native';
-import { Check } from 'lucide-react-native';
+import { CameraView, useCameraPermissions } from 'expo-camera';
+import { Check, QrCode } from 'lucide-react-native';
 import { formatBytes } from '../core/format';
 import { persianDigits } from '../core/normalize';
 import {
+  parseScannedAddress,
   parseSyncAddress,
   syncErrorFa,
   validPin,
@@ -110,6 +112,9 @@ export function SyncScreen(props: SyncScreenProps): JSX.Element {
   const [connectedBaseUrl, setConnectedBaseUrl] = useState('');
   const [connectBusy, setConnectBusy] = useState(false);
   const [errorText, setErrorText] = useState<string | null>(null);
+  const [scanning, setScanning] = useState(false);
+  const [cameraPermission, requestCameraPermission] = useCameraPermissions();
+  const scanHandledRef = useRef(false);
   const [checkedDownloads, setCheckedDownloads] = useState<ReadonlySet<string>>(new Set());
   const [checkedUploads, setCheckedUploads] = useState<ReadonlySet<string>>(new Set());
 
@@ -138,6 +143,28 @@ export function SyncScreen(props: SyncScreenProps): JSX.Element {
     } finally {
       setConnectBusy(false);
     }
+  };
+
+  const startScan = async (): Promise<void> => {
+    setErrorText(null);
+    if (!cameraPermission?.granted) {
+      const res = await requestCameraPermission();
+      if (!res.granted) {
+        setErrorText('اجازهٔ دوربین داده نشد؛ نشانی را دستی بنویسید.');
+        return;
+      }
+    }
+    scanHandledRef.current = false;
+    setScanning(true);
+  };
+
+  const handleBarcode = (data: string): void => {
+    if (scanHandledRef.current) return;
+    const parsed = parseScannedAddress(data);
+    if (!parsed) return; // not a desktop address — keep looking
+    scanHandledRef.current = true;
+    setAddress(parsed);
+    setScanning(false);
   };
 
   const toggle = (
@@ -493,6 +520,33 @@ export function SyncScreen(props: SyncScreenProps): JSX.Element {
             autoCorrect={false}
             returnKeyType="done"
           />
+          <Pressable
+            accessibilityRole="button"
+            onPress={() => {
+              if (scanning) setScanning(false);
+              else void startScan();
+            }}
+            style={({ pressed }) => [styles.scanButton, pressed ? styles.secondaryPressed : null]}
+          >
+            <QrCode size={18} color={theme.text} strokeWidth={2} />
+            <Text style={styles.secondaryText}>{scanning ? 'بستن دوربین' : 'اسکن کد QR رایانه'}</Text>
+          </Pressable>
+          {scanning ? (
+            cameraPermission?.granted ? (
+              <View style={styles.scannerBox}>
+                <CameraView
+                  style={styles.scanner}
+                  facing="back"
+                  barcodeScannerSettings={{ barcodeTypes: ['qr'] }}
+                  onBarcodeScanned={(e) => handleBarcode(e.data)}
+                />
+              </View>
+            ) : (
+              <View style={styles.scannerBox}>
+                <ActivityIndicator color={theme.accent} />
+              </View>
+            )
+          ) : null}
           <Text style={styles.label}>رمز (PIN)</Text>
           <TextInput
             value={pin}
@@ -811,6 +865,34 @@ function createStyles(theme: ThemeTokens) {
       fontFamily: theme.font.medium,
       fontSize: 14,
       lineHeight: 24,
+    },
+    scanButton: {
+      flexDirection: 'row-reverse',
+      alignItems: 'center',
+      justifyContent: 'center',
+      gap: theme.spacing.sm,
+      minHeight: 48,
+      marginTop: theme.spacing.sm,
+      borderColor: theme.border,
+      borderWidth: 1,
+      borderRadius: theme.radius.md,
+      backgroundColor: theme.surface2,
+      paddingHorizontal: theme.spacing.lg,
+    },
+    scannerBox: {
+      marginTop: theme.spacing.sm,
+      borderColor: theme.border,
+      borderWidth: 1,
+      borderRadius: theme.radius.lg,
+      overflow: 'hidden',
+      backgroundColor: theme.surface2,
+      height: 260,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    scanner: {
+      flex: 1,
+      alignSelf: 'stretch',
     },
     footerTotals: {
       color: theme.muted,

@@ -10,6 +10,14 @@
     "plugins": [
       "./plugins/withCleartextTraffic.js",
       [
+        "expo-camera",
+        {
+          "cameraPermission": "درس‌پک برای اسکن کد QR رایانه به دوربین نیاز دارد",
+          "recordAudioAndroid": false,
+          "barcodeScannerEnabled": true
+        }
+      ],
+      [
         "expo-splash-screen",
         {
           "image": "./assets/icon.png",

@@ -23,6 +23,7 @@ DarsPack Mobile is the standalone Android app of the [DarsPack](https://github.c
 - **Persian-aware search:** «فصل ۳» finds the same files as «فصل 3», and Arabic ي / ك match Persian ی / ک. Half-spaces (ZWNJ) are handled correctly. Kind and subject filters live in one filter sheet with counts.
 - **Duplicates are flagged, never deleted:** exact copies (same content) and same-name different-content pairs are marked in the list and explained on the detail screen, where you can jump between the grouped files and decide yourself.
 - **Trash with restore:** deleted files move to the in-app trash and can be restored; permanent deletion always asks for an explicit confirmation tap.
+- **Sync with the PC over your Wi-Fi:** with sharing on in the desktop app, the phone merges its library with the PC's both ways — scan the QR code in the desktop share window to autofill the address, enter the PIN, review a per-file preview, and sync. Only missing files move; metadata fills blanks only, and deletions never propagate.
 - **Open, share, save out:** tapping «باز کردن فایل» hands the stored copy to the phone's viewer app for that file type (explicit MIME type, with a share-sheet fallback when no viewer handles it). «اشتراک‌گذاری» sends the file through the system share sheet, and «ذخیره در دانلودها» copies it into the phone's Downloads folder (picked once, then remembered). The detail screen also shows the stored file's on-device address.
 
 ## Development · توسعه
@@ -51,4 +52,4 @@ npm run ios         # expo start --ios
 
 ## Status · وضعیت
 
-Version 0.4.0: standalone on-device library — import by picker, folder or share intent; classification review with filename and content suggestions; Persian search and one filter sheet; dark/light/green palettes with system-following mode; movable library folder; ZIP backup and restore; duplicate/conflict flags; trash and restore; open/share/save-to-Downloads actions with the stored file's address on the detail screen.
+Version 0.4.0: standalone on-device library — import by picker, folder or share intent; classification review with filename and content suggestions; Persian search and one filter sheet; dark/light/green palettes with system-following mode; movable library folder; ZIP backup and restore; duplicate/conflict flags; trash and restore; open/share/save-to-Downloads actions with the stored file's address on the detail screen; LAN sync with the desktop app (QR address scan, per-file preview, two-way merge).
