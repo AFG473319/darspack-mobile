@@ -75,7 +75,7 @@ function ConfirmBox({
           <Trash2 size={16} color={theme.onAccent} strokeWidth={2} />
           <Text style={styles.confirmButtonText}>{confirmLabel}</Text>
         </AnimatedPressable>
-        <AnimatedPressable onPress={onCancel} style={styles.cancelButton}>
+        <AnimatedPressable onPress={onCancel} style={styles.cancelButton} innerStyle={styles.cancelButtonInner}>
           <Text style={styles.cancelText}>لغو</Text>
         </AnimatedPressable>
       </View>
@@ -405,9 +405,10 @@ function createStyles(theme: ThemeTokens) {
     cancelButton: {
       borderRadius: theme.radius.sm,
       minHeight: 48,
-      justifyContent: 'center',
-      paddingHorizontal: theme.spacing.lg,
       backgroundColor: theme.surface,
+    },
+    cancelButtonInner: {
+      paddingHorizontal: theme.spacing.lg,
     },
     cancelPressed: {
       opacity: 0.75,

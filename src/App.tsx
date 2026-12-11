@@ -41,6 +41,7 @@ import {
   moveRecordFile,
   pickBackupFile,
   ensureDarsPackDownloadsDirectory,
+  findDownloadsDirectory,
   isDarsPackDownloadsUri,
   pickDownloadsDirectory,
   pickFiles,
@@ -674,7 +675,7 @@ function AppShell(): JSX.Element {
     new Promise((resolve) => {
       Alert.alert(
         'ذخیره در دانلودها',
-        'پوشهٔ «دانلودها» (Downloads) گوشی را انتخاب کنید؛ درس\u200cپک داخل آن یک پوشهٔ «DarsPack» می\u200cسازد و فایل\u200cها آنجا ذخیره می\u200cشوند. فقط همین یک بار لازم است.',
+        'اندروید اجازهٔ انتخاب مستقیم پوشهٔ دانلودها را نمی\u200cدهد. در پنجرهٔ انتخاب، یک پوشهٔ تازه به نام DarsPack داخل دانلودها بسازید و همان را انتخاب کنید؛ فایل\u200cها آنجا ذخیره می\u200cشوند و فقط همین یک بار لازم است.',
         [
           { text: 'لغو', style: 'cancel', onPress: () => resolve(false) },
           { text: 'انتخاب پوشه', onPress: () => resolve(true) },
@@ -688,17 +689,30 @@ function AppShell(): JSX.Element {
     }
     let uri = downloadsUri;
     if (!uri) {
-      if (!(await confirmPickDownloadsFolder())) return;
-      const dir = await pickDownloadsDirectory();
-      if (!dir) return;
-      const target = await ensureDarsPackDownloadsDirectory(dir.uri);
-      uri = target.uri;
-      setDownloadsUriState(uri);
-      await saveDownloadsUri(uri);
-      Alert.alert(
-        'پوشهٔ ذخیره',
-        'فایل\u200cها از این به بعد در پوشهٔ DarsPack داخل دانلودها ذخیره می\u200cشوند. می\u200cتوانی آن را از برنامهٔ فایل\u200cها پیدا کنی.',
-      );
+      // Prefer finding Downloads ourselves; the picker is the fallback
+      // because Android 11+ disables "Use this folder" on its root.
+      const found = await findDownloadsDirectory();
+      if (found) {
+        uri = found.uri;
+        setDownloadsUriState(uri);
+        await saveDownloadsUri(uri);
+        Alert.alert(
+          'پوشهٔ ذخیره',
+          'پوشهٔ دانلودها پیدا شد. فایل\u200cها از این به بعد در پوشهٔ DarsPack داخل دانلودها ذخیره می\u200cشوند و آنجا در برنامهٔ فایل\u200cها پیدا می\u200cشوند.',
+        );
+      } else {
+        if (!(await confirmPickDownloadsFolder())) return;
+        const dir = await pickDownloadsDirectory();
+        if (!dir) return;
+        const target = await ensureDarsPackDownloadsDirectory(dir.uri);
+        uri = target.uri;
+        setDownloadsUriState(uri);
+        await saveDownloadsUri(uri);
+        Alert.alert(
+          'پوشهٔ ذخیره',
+          'فایل\u200cها از این به بعد در پوشهٔ DarsPack داخل دانلودها ذخیره می\u200cشوند. می\u200cتوانی آن را از برنامهٔ فایل\u200cها پیدا کنی.',
+        );
+      }
     } else if (!isDarsPackDownloadsUri(uri)) {
       // Migrate a folder URI saved by an older build into its DarsPack subfolder.
       const target = await ensureDarsPackDownloadsDirectory(uri);

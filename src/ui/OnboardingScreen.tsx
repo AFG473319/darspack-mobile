@@ -4,7 +4,7 @@
  * Six short pages in RTL. Each page answers one question a student
  * actually has — how do I add files, does it read Persian, will it
  * lose my files — and the whole thing can be skipped. Everything is
- * animated: pages fade/rise in, the progress dots ease, and every
+ * animated: pages slide in the arrow's direction, and every
  * button scales toward the finger.
  */
 import { useEffect, useMemo, useRef, useState } from 'react';
@@ -118,6 +118,9 @@ export function OnboardingScreen({ onFinish }: OnboardingScreenProps): JSX.Eleme
   const { theme } = useTheme();
   const styles = useMemo(() => createStyles(theme), [theme]);
   const [page, setPage] = useState(0);
+  // 1 = moving forward (the arrow points left in RTL, so the new page
+  // enters from the right and slides left); -1 = moving back.
+  const [direction, setDirection] = useState(1);
   const pageAnim = useRef(new Animated.Value(0)).current;
   const current = PAGES[page] ?? PAGES[0];
   const last = page === PAGES.length - 1;
@@ -137,7 +140,13 @@ export function OnboardingScreen({ onFinish }: OnboardingScreenProps): JSX.Eleme
       onFinish();
       return;
     }
+    setDirection(1);
     setPage((p) => Math.min(PAGES.length - 1, p + 1));
+  };
+
+  const back = (): void => {
+    setDirection(-1);
+    setPage((p) => Math.max(0, p - 1));
   };
 
   return (
@@ -155,9 +164,9 @@ export function OnboardingScreen({ onFinish }: OnboardingScreenProps): JSX.Eleme
               opacity: pageAnim,
               transform: [
                 {
-                  translateY: pageAnim.interpolate({
+                  translateX: pageAnim.interpolate({
                     inputRange: [0, 1],
-                    outputRange: [16, 0],
+                    outputRange: [direction * 56, 0],
                   }),
                 },
               ],
@@ -185,7 +194,7 @@ export function OnboardingScreen({ onFinish }: OnboardingScreenProps): JSX.Eleme
         <View style={styles.actions}>
           {page > 0 ? (
             <AnimatedPressable
-              onPress={() => setPage((p) => Math.max(0, p - 1))}
+              onPress={back}
               style={styles.backButton}
             >
               <ChevronRight size={19} color={theme.text} strokeWidth={2.2} />

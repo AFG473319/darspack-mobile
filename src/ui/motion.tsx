@@ -207,6 +207,10 @@ export function FocusBar({ active }: { active: boolean }): JSX.Element {
 const styles = StyleSheet.create({
   fillCenter: {
     flex: 1,
+    // Fill the whole outer surface even when a caller's outer style
+    // centres its children (which would shrink the touch area to the
+    // content and leave the visual edges of the button dead).
+    width: '100%',
     alignItems: 'center',
     justifyContent: 'center',
   },

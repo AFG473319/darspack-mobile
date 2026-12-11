@@ -292,7 +292,7 @@ export function SyncScreen(props: SyncScreenProps): JSX.Element {
           <View style={styles.progressTrack}>
             <ProgressFill percent={percent} styles={styles} />
           </View>
-          <AnimatedPressable onPress={onCancel} style={styles.cancelButton}>
+          <AnimatedPressable onPress={onCancel} style={styles.cancelButton} innerStyle={styles.cancelButtonInner}>
             <Text style={styles.cancelText}>لغو همگام‌سازی</Text>
           </AnimatedPressable>
           <Text style={styles.runningHint}>
@@ -362,10 +362,11 @@ export function SyncScreen(props: SyncScreenProps): JSX.Element {
               void doConnect();
             }}
             style={styles.primaryButton}
+            innerStyle={styles.primaryButtonInner}
           >
             <Text style={styles.primaryText}>همگام‌سازی دوباره</Text>
           </AnimatedPressable>
-          <AnimatedPressable onPress={onBack} style={styles.secondaryButton}>
+          <AnimatedPressable onPress={onBack} style={styles.secondaryButton} innerStyle={styles.secondaryButtonInner}>
             <Text style={styles.secondaryText}>بازگشت</Text>
           </AnimatedPressable>
         </View>
@@ -526,6 +527,7 @@ export function SyncScreen(props: SyncScreenProps): JSX.Element {
             accessibilityState={{ disabled: nothingToDo }}
             onPress={() => void doExecute(plan)}
             style={[styles.primaryButton, nothingToDo ? styles.primaryDisabled : null]}
+            innerStyle={styles.primaryButtonInner}
           >
             <Text style={styles.primaryText}>{buttonLabel}</Text>
           </AnimatedPressable>
@@ -621,6 +623,7 @@ export function SyncScreen(props: SyncScreenProps): JSX.Element {
           accessibilityState={{ disabled: connectBusy }}
           onPress={() => void doConnect()}
           style={[styles.primaryButton, connectBusy ? styles.primaryDisabled : null]}
+          innerStyle={styles.primaryButtonInner}
         >
           {connectBusy ? (
             <View style={styles.busyRow}>
@@ -861,6 +864,8 @@ function createStyles(theme: ThemeTokens) {
       backgroundColor: theme.accent,
       borderRadius: theme.radius.md,
       minHeight: 54,
+    },
+    primaryButtonInner: {
       paddingHorizontal: theme.spacing.lg,
     },
     primaryDisabled: {
@@ -877,6 +882,8 @@ function createStyles(theme: ThemeTokens) {
       borderRadius: theme.radius.md,
       backgroundColor: theme.surface2,
       minHeight: 48,
+    },
+    secondaryButtonInner: {
       paddingHorizontal: theme.spacing.lg,
     },
     secondaryText: {
@@ -966,8 +973,10 @@ function createStyles(theme: ThemeTokens) {
       backgroundColor: theme.dangerBg,
       borderRadius: theme.radius.md,
       minHeight: 48,
-      paddingHorizontal: theme.spacing.lg,
       marginTop: theme.spacing.sm,
+    },
+    cancelButtonInner: {
+      paddingHorizontal: theme.spacing.lg,
     },
     cancelText: {
       color: theme.danger,

@@ -225,8 +225,6 @@ function createStyles(theme: ThemeTokens) {
     saveButton: {
       backgroundColor: theme.accent,
       borderRadius: theme.radius.md,
-      alignItems: 'center',
-      justifyContent: 'center',
       minHeight: 54,
     },
     savePressed: {

@@ -381,10 +381,10 @@ export function LibraryScreen({
                 فایل‌های درسی‌ات را اضافه کن تا همیشه پیداشان کنی؛ مثلاً جزوه‌ها و نمونه‌سوال‌ها.
               </Text>
               <View style={styles.emptyButtons}>
-                <AnimatedPressable onPress={onAddFiles} style={styles.emptyPrimary}>
+                <AnimatedPressable onPress={onAddFiles} style={styles.emptyPrimary} innerStyle={styles.emptyPrimaryInner}>
                   <Text style={styles.emptyPrimaryText}>انتخاب فایل‌ها</Text>
                 </AnimatedPressable>
-                <AnimatedPressable onPress={onAddFolder} style={styles.emptySecondary}>
+                <AnimatedPressable onPress={onAddFolder} style={styles.emptySecondary} innerStyle={styles.emptySecondaryInner}>
                   <Text style={styles.emptySecondaryText}>انتخاب پوشه</Text>
                 </AnimatedPressable>
               </View>
@@ -396,7 +396,7 @@ export function LibraryScreen({
             <FadeRise style={styles.emptyBox}>
               <Text style={styles.emptyTitle}>فایلی پیدا نشد</Text>
               {hasActiveFilter ? (
-                <AnimatedPressable onPress={clearFilters} style={styles.clearFiltersButton}>
+                <AnimatedPressable onPress={clearFilters} style={styles.clearFiltersButton} innerStyle={styles.clearFiltersButtonInner}>
                   <Text style={styles.clearFiltersText}>پاک کردن فیلترها</Text>
                 </AnimatedPressable>
               ) : null}
@@ -498,8 +498,6 @@ function createStyles(theme: ThemeTokens) {
     iconButton: {
       width: 44,
       height: 44,
-      alignItems: 'center',
-      justifyContent: 'center',
       borderRadius: theme.radius.pill,
     },
     ghostPressed: {
@@ -726,7 +724,8 @@ function createStyles(theme: ThemeTokens) {
       backgroundColor: theme.accent,
       borderRadius: theme.radius.pill,
       minHeight: 50,
-      justifyContent: 'center',
+    },
+    emptyPrimaryInner: {
       paddingHorizontal: theme.spacing.xl,
     },
     primaryPressed: {
@@ -741,7 +740,8 @@ function createStyles(theme: ThemeTokens) {
     emptySecondary: {
       borderRadius: theme.radius.pill,
       minHeight: 50,
-      justifyContent: 'center',
+    },
+    emptySecondaryInner: {
       paddingHorizontal: theme.spacing.md,
     },
     emptySecondaryText: {
@@ -759,7 +759,8 @@ function createStyles(theme: ThemeTokens) {
     },
     clearFiltersButton: {
       minHeight: 44,
-      justifyContent: 'center',
+    },
+    clearFiltersButtonInner: {
       paddingHorizontal: theme.spacing.md,
     },
     clearFiltersText: {

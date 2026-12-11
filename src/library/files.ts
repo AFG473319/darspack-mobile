@@ -434,6 +434,33 @@ export async function ensureDarsPackDownloadsDirectory(dirUri: string): Promise<
 }
 
 /**
+ * Try to reach the public Downloads folder without the system picker:
+ * Android 11+ refuses a picker grant for the Downloads root itself
+ * ("Use this folder" stays disabled), but on some builds the folder is
+ * reachable directly or through its well-known SAF tree. Each candidate
+ * is verified by actually creating/locating the DarsPack subfolder;
+ * failures fall through to the picker in the caller.
+ */
+export async function findDownloadsDirectory(): Promise<Directory | null> {
+  const candidates = [
+    'file:///storage/emulated/0/Download',
+    'content://com.android.externalstorage.documents/tree/primary%3ADownload',
+  ];
+  for (const uri of candidates) {
+    try {
+      const target = await ensureDarsPackDownloadsDirectory(uri);
+      // Access can look fine until a write is attempted; prove it with a
+      // listing, which throws without a real grant.
+      target.list();
+      return target;
+    } catch {
+      // Not reachable this way on this device — try the next candidate.
+    }
+  }
+  return null;
+}
+
+/**
  * Copy a record's stored file into a user-picked folder (the system
  * Downloads folder) under its display name, keeping the extension
  * from the stored name when the display name lost it. The picked

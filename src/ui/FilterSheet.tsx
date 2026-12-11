@@ -197,8 +197,6 @@ function createStyles(theme: ThemeTokens) {
     closeButton: {
       width: 44,
       height: 44,
-      alignItems: 'center',
-      justifyContent: 'center',
       borderRadius: theme.radius.pill,
     },
     closePressed: {
@@ -273,8 +271,6 @@ function createStyles(theme: ThemeTokens) {
       backgroundColor: theme.accent,
       borderRadius: theme.radius.md,
       minHeight: 52,
-      alignItems: 'center',
-      justifyContent: 'center',
     },
     showPressed: {
       opacity: 0.85,
