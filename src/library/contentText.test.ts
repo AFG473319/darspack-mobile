@@ -1,7 +1,15 @@
 import { describe, expect, it } from 'vitest';
 import { zipSync, strToU8 } from 'fflate';
 
-import { officeSampleText, pdfSampleText, pdfTitle } from './contentText';
+import {
+  findZipEocd,
+  inflateZipEntry,
+  officeSampleText,
+  parseZipCentralDirectory,
+  pdfSampleText,
+  pdfStreamText,
+  pdfTitle,
+} from './contentText';
 
 function latin1Bytes(text: string): Uint8Array {
   const bytes = new Uint8Array(text.length);
@@ -58,5 +66,66 @@ describe('officeSampleText', () => {
   it('returns empty when the expected parts are missing', () => {
     const zip = zipSync({ 'other.xml': strToU8('<x/>') });
     expect(officeSampleText(zip, '.pptx')).toBe('');
+  });
+
+  it('ignores unrelated entries however large they are', () => {
+    const zip = zipSync({
+      'docProps/core.xml': strToU8('<cp:coreProperties><dc:title>علوم</dc:title></cp:coreProperties>'),
+      'word/document.xml': strToU8('<w:document><w:p><w:t>فصل ۲</w:t></w:p></w:document>'),
+      'word/media/image1.bin': new Uint8Array(256 * 1024).fill(7),
+    });
+    const text = officeSampleText(zip, '.docx');
+    expect(text.startsWith('علوم')).toBe(true);
+    expect(text).toContain('فصل ۲');
+  });
+});
+
+describe('zip directory parsing', () => {
+  it('locates the central directory in the archive tail', () => {
+    const zip = zipSync({
+      'a.txt': strToU8('hello'),
+      'word/document.xml': strToU8('<w/>'),
+    });
+    const tail = zip.subarray(Math.max(0, zip.length - 66000));
+    const eocd = findZipEocd(tail, zip.length - tail.length);
+    expect(eocd).not.toBeNull();
+    const entries = parseZipCentralDirectory(
+      zip.subarray(eocd?.cdOffset ?? 0, (eocd?.cdOffset ?? 0) + (eocd?.cdSize ?? 0)),
+    );
+    expect(entries.map((e) => e.name).sort()).toEqual(['a.txt', 'word/document.xml']);
+  });
+
+  it('returns null for non-zip data', () => {
+    expect(findZipEocd(strToU8('not a zip at all........'), 0)).toBeNull();
+  });
+
+  it('inflateZipEntry handles stored, deflated, and oversized entries', () => {
+    const zip = zipSync({ 'a.txt': strToU8('hello hello hello') });
+    const eocd = findZipEocd(zip, 0);
+    const entries = parseZipCentralDirectory(
+      zip.subarray(eocd?.cdOffset ?? 0, (eocd?.cdOffset ?? 0) + (eocd?.cdSize ?? 0)),
+    );
+    const info = entries[0];
+    expect(info).toBeDefined();
+    if (!info) return;
+    const compressed = zip.subarray(info.localOffset + 30 + 'a.txt'.length, info.localOffset + 30 + 'a.txt'.length + info.compressedSize);
+    const inflated = inflateZipEntry(compressed, info.method, info.uncompressedSize);
+    expect(inflated).not.toBeNull();
+    if (inflated) expect(new TextDecoder().decode(inflated)).toBe('hello hello hello');
+    expect(inflateZipEntry(new Uint8Array(0), 0, 17 * 1024 * 1024)).toBeNull();
+    expect(inflateZipEntry(new Uint8Array(0), 99, 0)).toBeNull();
+  });
+});
+
+describe('pdfStreamText bounds', () => {
+  it('reads small content streams', () => {
+    const bytes = latin1Bytes('%PDF\n1 0 obj <<>> stream\nBT (math chapter 3) Tj ET\nendstream');
+    expect(pdfStreamText(bytes)).toContain('math chapter 3');
+  });
+
+  it('skips oversized streams instead of inflating them', () => {
+    const pad = 'x'.repeat(600 * 1024);
+    const bytes = latin1Bytes(`%PDF\n1 0 obj <<>> stream\n${pad} (سلام) Tj\nendstream`);
+    expect(pdfStreamText(bytes)).toBe('');
   });
 });

@@ -13,7 +13,16 @@
 import { Directory, File, FileMode, Paths } from 'expo-file-system';
 import * as Sharing from 'expo-sharing';
 import type { LibraryFile } from '../core/types';
-import { decodeUtf8Lenient, officeSampleText, pdfSampleText } from './contentText';
+import {
+  decodeUtf8Lenient,
+  findZipEocd,
+  inflateZipEntry,
+  officeTextFromEntries,
+  officeWantedParts,
+  parseZipCentralDirectory,
+  pdfSampleText,
+  zipEntryDataOffset,
+} from './contentText';
 import {
   baseName,
   ensureExtension,
@@ -111,6 +120,35 @@ function isImportCancelled(e: unknown): boolean {
 }
 
 /**
+ * Race a promise against a cancel token. Native operations (copy,
+ * digest) cannot be interrupted once started; this lets the caller
+ * stop waiting immediately on cancel while the native work finishes
+ * in the background, with `cleanup` run once it settles.
+ */
+export async function raceWithCancellation<T>(
+  promise: Promise<T>,
+  token: CancelToken,
+  cleanup?: () => void,
+): Promise<T> {
+  let timer: ReturnType<typeof setInterval> | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<T>((_resolve, reject) => {
+        timer = setInterval(() => {
+          if (token.cancelled) {
+            if (cleanup) promise.then(cleanup, cleanup);
+            reject(new Error(IMPORT_CANCELLED));
+          }
+        }, 100);
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) clearInterval(timer);
+  }
+}
+
+/**
  * Stream a source file onto an already-created destination in chunks,
  * so large files are never held in memory whole. Checks the cancel
  * token between chunks; the caller decides what happens to a partial
@@ -126,7 +164,7 @@ async function copyOntoExistingFile(source: File, dest: File, token?: CancelToke
         aborted = true;
         break;
       }
-      const chunk = await sourceHandle.readBytes(64 * 1024);
+      const chunk = await sourceHandle.readBytes(1024 * 1024);
       if (chunk.length === 0) break;
       await destHandle.writeBytes(chunk);
     }
@@ -469,18 +507,23 @@ export async function pickFolderFiles(): Promise<PickedSource[] | null> {
 
 const TEXT_PREFIX_BYTES = 256 * 1024;
 const PDF_PREFIX_BYTES = 4 * 1024 * 1024;
-const OFFICE_MAX_BYTES = 64 * 1024 * 1024;
 const TEXT_SUFFIXES: readonly string[] = ['.txt', '.md', '.csv', '.json', '.log'];
 const OFFICE_SUFFIXES: readonly string[] = ['.docx', '.pptx', '.odt', '.odp'];
+// Tail window for the ZIP end-of-central-directory search (record +
+// maximum comment + Zip64 locator).
+const ZIP_TAIL_BYTES = 66000;
+const MAX_ZIP_CENTRAL_BYTES = 8 * 1024 * 1024;
+const MAX_ZIP_ENTRY_COMPRESSED = 32 * 1024 * 1024;
 
 /** Read up to `maxBytes` from the start of a file, in chunks. */
-export async function readFileBytes(file: File, maxBytes: number): Promise<Uint8Array> {
+export async function readFileBytes(file: File, maxBytes: number, token?: CancelToken): Promise<Uint8Array> {
   const handle = file.open(FileMode.ReadOnly);
   const chunks: Uint8Array[] = [];
   let total = 0;
   try {
     while (total < maxBytes) {
-      const want = Math.min(64 * 1024, maxBytes - total);
+      if (token?.cancelled) throw new Error(IMPORT_CANCELLED);
+      const want = Math.min(512 * 1024, maxBytes - total);
       const chunk = await handle.readBytes(want);
       if (chunk.length === 0) break;
       chunks.push(chunk);
@@ -503,26 +546,69 @@ export async function readFileBytes(file: File, maxBytes: number): Promise<Uint8
 }
 
 /**
+ * Read only the wanted Office parts out of a ZIP archive: the central
+ * directory (from the archive tail) locates them, and each part is
+ * seek-read and inflated on its own — the rest of the archive (media,
+ * embedded files) is never read or decompressed.
+ */
+async function readOfficeParts(file: File, ext: string, token?: CancelToken): Promise<Map<string, Uint8Array>> {
+  const wanted = new Set(officeWantedParts(ext));
+  const entries = new Map<string, Uint8Array>();
+  const size = file.size;
+  if (!size || wanted.size === 0) return entries;
+  const handle = file.open(FileMode.ReadOnly);
+  try {
+    const tailLen = Math.min(size, ZIP_TAIL_BYTES);
+    handle.offset = size - tailLen;
+    const tail = await handle.readBytes(tailLen);
+    const eocd = findZipEocd(tail, size - tailLen);
+    if (!eocd || eocd.cdSize > MAX_ZIP_CENTRAL_BYTES) return entries;
+    handle.offset = eocd.cdOffset;
+    const central = await handle.readBytes(eocd.cdSize);
+    for (const info of parseZipCentralDirectory(central)) {
+      if (!wanted.has(info.name) || info.compressedSize > MAX_ZIP_ENTRY_COMPRESSED) continue;
+      if (token?.cancelled) throw new Error(IMPORT_CANCELLED);
+      handle.offset = info.localOffset;
+      const headerLen = zipEntryDataOffset(await handle.readBytes(30));
+      if (headerLen === null) continue;
+      handle.offset = info.localOffset + headerLen;
+      const compressed = await handle.readBytes(info.compressedSize);
+      const inflated = inflateZipEntry(compressed, info.method, info.uncompressedSize);
+      if (inflated) entries.set(info.name, inflated);
+    }
+  } finally {
+    try {
+      handle.close();
+    } catch {
+      // Best-effort close.
+    }
+  }
+  return entries;
+}
+
+/**
  * A small text sample of a stored file for content detection: plain
  * text start, PDF /Title + first streams, or Office title + body.
- * '' when the file has no readable text layer. Never throws.
+ * '' when the file has no readable text layer. Throws only when the
+ * cancel token fires (so imports can abandon the sample at once).
  */
-export async function sampleTextFor(file: File, name: string): Promise<string> {
+export async function sampleTextFor(file: File, name: string, token?: CancelToken): Promise<string> {
   const ext = extensionOf(name);
   try {
     if (TEXT_SUFFIXES.includes(ext)) {
-      const bytes = await readFileBytes(file, TEXT_PREFIX_BYTES);
+      const bytes = await readFileBytes(file, TEXT_PREFIX_BYTES, token);
       return decodeUtf8Lenient(bytes).slice(0, 4000);
     }
     if (ext === '.pdf') {
-      const bytes = await readFileBytes(file, PDF_PREFIX_BYTES);
+      const bytes = await readFileBytes(file, PDF_PREFIX_BYTES, token);
       return pdfSampleText(bytes);
     }
     if (OFFICE_SUFFIXES.includes(ext)) {
-      const bytes = await readFileBytes(file, OFFICE_MAX_BYTES);
-      return officeSampleText(bytes, ext);
+      const entries = await readOfficeParts(file, ext, token);
+      return officeTextFromEntries(entries, ext);
     }
-  } catch {
+  } catch (e) {
+    if (isImportCancelled(e)) throw e;
     return '';
   }
   return '';
