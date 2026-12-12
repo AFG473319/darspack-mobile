@@ -137,7 +137,6 @@ export function MarkdownText({ text }: { text: string }): JSX.Element {
   const { theme } = useTheme();
   const styles = useMemo(() => createStyles(theme), [theme]);
   const blocks = useMemo(() => parseMarkdown(text), [text]);
-  const rtl = isRtlText(text);
   return (
     <View style={styles.root}>
       {blocks.map((block, i) => (

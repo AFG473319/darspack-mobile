@@ -785,7 +785,6 @@ function createStyles(theme: ThemeTokens) {
       paddingVertical: 6,
       paddingHorizontal: theme.spacing.xs,
       borderRadius: theme.radius.md,
-      gap: theme.spacing.sm,
     },
     tierMenuRowActive: { backgroundColor: theme.surface2 },
     tierMenuIcon: {
