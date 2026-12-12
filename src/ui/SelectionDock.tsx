@@ -33,20 +33,25 @@ export interface SelectionDockProps {
 export function SelectionDock({ count, actions, onClose }: SelectionDockProps): JSX.Element {
   const { theme } = useTheme();
   const styles = useMemo(() => createStyles(theme), [theme]);
-  const enter = useEnter(0, { rise: 28, scaleFrom: 0.98 });
+  const enter = useEnter(0, { rise: 18, scaleFrom: 0.99 });
   const reduced = useReducedMotion();
 
   const badgeScale = useRef(new Animated.Value(1)).current;
+  // Pop once the count settles: during slide-to-select the count
+  // changes continuously, and popping on every step reads as jitter.
   useEffect(() => {
-    if (reduced) return;
-    badgeScale.setValue(0.6);
-    Animated.spring(badgeScale, {
-      toValue: 1,
-      stiffness: 320,
-      damping: 16,
-      mass: 0.6,
-      useNativeDriver: true,
-    }).start();
+    if (reduced) return undefined;
+    const timer = setTimeout(() => {
+      badgeScale.setValue(0.75);
+      Animated.spring(badgeScale, {
+        toValue: 1,
+        stiffness: 320,
+        damping: 16,
+        mass: 0.6,
+        useNativeDriver: true,
+      }).start();
+    }, 220);
+    return () => clearTimeout(timer);
   }, [count, reduced, badgeScale]);
 
   return (
@@ -153,7 +158,10 @@ function createStyles(theme: ThemeTokens) {
       flex: 1,
     },
     action: {
-      minWidth: 62,
+      // Share the dock width evenly instead of overflowing on
+      // narrow screens.
+      flex: 1,
+      minWidth: 0,
       minHeight: 52,
       alignItems: 'center',
       justifyContent: 'center',
