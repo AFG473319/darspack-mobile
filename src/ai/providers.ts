@@ -499,6 +499,82 @@ export function sendAiTurn(provider: AiProviderId, opts: SendTurnOptions): Promi
   return provider === 'openrouter' ? sendOpenRouterTurn(opts) : sendGeminiTurn(opts);
 }
 
+// --- title generation ------------------------------------------------------
+
+const TITLE_INSTRUCTION = [
+  'Write a short conversation title in the language of the user\'s message (Persian by default).',
+  'At most 8 words. Plain text only: no quotes, no markdown, no explanation, no trailing punctuation.',
+].join(' ');
+
+/** Keep a model-produced title to one clean line. */
+export function cleanTitle(raw: string): string {
+  const first = raw.trim().split(/\r?\n/).map((l) => l.trim()).filter(Boolean)[0] ?? '';
+  const cleaned = first
+    .replace(/^["'«»`*#\s]+|["'«»`*#\s]+$/g, '')
+    .replace(/[.!?؟。،,]+$/g, '')
+    .replace(/\s+/g, ' ');
+  const chars = Array.from(cleaned);
+  return chars.length > 60 ? `${chars.slice(0, 60).join('')}…` : cleaned;
+}
+
+/**
+ * Generate a chat title with a dedicated (usually small/fast) model.
+ * No tools, no streaming: one short completion, then cleanTitle().
+ */
+export async function generateChatTitle(opts: {
+  provider: AiProviderId;
+  model: string;
+  apiKey: string;
+  text: string;
+  signal?: AbortSignal;
+}): Promise<string> {
+  const userText = opts.text.slice(0, 2000);
+  if (opts.provider === 'openrouter') {
+    const response = await fetch('https://openrouter.ai/api/v1/chat/completions', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${opts.apiKey}`,
+        'Content-Type': 'application/json',
+        'X-Title': 'DarsPack Mobile',
+      },
+      body: JSON.stringify({
+        model: opts.model,
+        messages: [
+          { role: 'system', content: TITLE_INSTRUCTION },
+          { role: 'user', content: userText },
+        ],
+        max_tokens: 60,
+        stream: false,
+      }),
+      signal: opts.signal,
+    });
+    if (!response.ok) throw new ProviderError(`OpenRouter (${response.status})`, response.status);
+    const json = (await response.json()) as Record<string, unknown>;
+    const choices = Array.isArray(json.choices) ? json.choices : [];
+    const first = isRecord(choices[0]) ? choices[0] : {};
+    const message = isRecord(first.message) ? first.message : {};
+    return cleanTitle(typeof message.content === 'string' ? message.content : '');
+  }
+  const response = await fetch(
+    `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(opts.model)}:generateContent`,
+    {
+      method: 'POST',
+      headers: { 'x-goog-api-key': opts.apiKey, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        systemInstruction: { parts: [{ text: TITLE_INSTRUCTION }] },
+        contents: [{ role: 'user', parts: [{ text: userText }] }],
+        generationConfig: { maxOutputTokens: 60 },
+      }),
+      signal: opts.signal,
+    },
+  );
+  if (!response.ok) throw new ProviderError(`Google AI (${response.status})`, response.status);
+  const json = (await response.json()) as Record<string, unknown>;
+  const candidates = Array.isArray(json.candidates) ? json.candidates : [];
+  const first = isRecord(candidates[0]) ? candidates[0] : {};
+  return cleanTitle(geminiTurnParts(first).text);
+}
+
 // --- model catalogs --------------------------------------------------------
 
 export async function fetchOpenRouterModels(apiKey: string | null): Promise<AiModelOption[]> {

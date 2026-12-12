@@ -1,7 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  cleanTitle,
   fetchGoogleModels,
   fetchOpenRouterModels,
+  generateChatTitle,
   sendAiTurn,
   sseDataPayloads,
   toGeminiContents,
@@ -192,6 +194,38 @@ describe('streaming turns', () => {
     });
     expect(turn.text).toBe('سلام');
     expect(turn.toolCalls).toEqual([{ id: 'c1', name: 'search_files', args: { query: 'ریاضی' } }]);
+  });
+});
+
+describe('cleanTitle', () => {
+  it('keeps one clean line without decoration', () => {
+    expect(cleanTitle('  «جزوه‌های فصل ۳ ریاضی».')).toBe('جزوه‌های فصل ۳ ریاضی');
+    expect(cleanTitle('**عنوان گفتگو**\nخط دوم')).toBe('عنوان گفتگو');
+  });
+});
+
+describe('generateChatTitle', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('uses the configured provider and returns a short title', async () => {
+    const fetchMock = vi.fn(async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({ choices: [{ message: { content: '«فصل ۳ ریاضی»' } }] }),
+    }));
+    vi.stubGlobal('fetch', fetchMock);
+    const title = await generateChatTitle({
+      provider: 'openrouter',
+      model: 'small/fast',
+      apiKey: 'k',
+      text: 'جزوه های فصل 3 ریاضی را پیدا کن',
+    });
+    expect(title).toBe('فصل ۳ ریاضی');
+    const body = JSON.parse((fetchMock.mock.calls[0] as unknown as [string, { body: string }])[1].body);
+    expect(body.tools).toBeUndefined();
+    expect(body.messages).toHaveLength(2);
   });
 });
 

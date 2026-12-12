@@ -11,20 +11,26 @@ const PROVIDER_KEY = 'darspack.aiProvider';
 const OPENROUTER_MODEL_KEY = 'darspack.aiOpenRouterModel';
 const GOOGLE_MODEL_KEY = 'darspack.aiGoogleModel';
 const DEFAULT_TIER_KEY = 'darspack.aiDefaultTier';
+const TITLE_PROVIDER_KEY = 'darspack.aiTitleProvider';
+const TITLE_MODEL_KEY = 'darspack.aiTitleModel';
 
 export async function loadAiSettings(): Promise<AiSettings> {
   try {
-    const [provider, openrouterModel, googleModel, tier] = await Promise.all([
+    const [provider, openrouterModel, googleModel, tier, titleProvider, titleModel] = await Promise.all([
       AsyncStorage.getItem(PROVIDER_KEY),
       AsyncStorage.getItem(OPENROUTER_MODEL_KEY),
       AsyncStorage.getItem(GOOGLE_MODEL_KEY),
       AsyncStorage.getItem(DEFAULT_TIER_KEY),
+      AsyncStorage.getItem(TITLE_PROVIDER_KEY),
+      AsyncStorage.getItem(TITLE_MODEL_KEY),
     ]);
     return {
       provider: provider === 'google' ? 'google' : 'openrouter',
       openrouterModel: openrouterModel && openrouterModel.trim() ? openrouterModel.trim() : null,
       googleModel: googleModel && googleModel.trim() ? googleModel.trim() : null,
       defaultTier: tier === 'auto' || tier === 'full' ? tier : 'strict',
+      titleProvider: titleProvider === 'google' ? 'google' : 'openrouter',
+      titleModel: titleModel && titleModel.trim() ? titleModel.trim() : null,
     };
   } catch {
     return { ...DEFAULT_AI_SETTINGS };
@@ -50,4 +56,12 @@ export function saveAiModel(provider: AiProviderId, model: string | null): Promi
 
 export function saveAiDefaultTier(tier: AiAccessTier): Promise<void> {
   return setOrRemove(DEFAULT_TIER_KEY, tier);
+}
+
+export function saveAiTitleProvider(provider: AiProviderId): Promise<void> {
+  return setOrRemove(TITLE_PROVIDER_KEY, provider);
+}
+
+export function saveAiTitleModel(model: string | null): Promise<void> {
+  return setOrRemove(TITLE_MODEL_KEY, model);
 }

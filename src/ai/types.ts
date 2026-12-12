@@ -89,6 +89,10 @@ export interface AiSettings {
   openrouterModel: string | null;
   googleModel: string | null;
   defaultTier: AiAccessTier;
+  /** Provider for the dedicated title-generation model. */
+  titleProvider: AiProviderId;
+  /** Title model id; null = derive titles from the first message. */
+  titleModel: string | null;
 }
 
 export const DEFAULT_AI_SETTINGS: AiSettings = {
@@ -96,6 +100,8 @@ export const DEFAULT_AI_SETTINGS: AiSettings = {
   openrouterModel: null,
   googleModel: null,
   defaultTier: 'strict',
+  titleProvider: 'openrouter',
+  titleModel: null,
 };
 
 /** A model offered by a provider's model-list endpoint. */
