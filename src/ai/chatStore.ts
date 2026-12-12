@@ -138,13 +138,26 @@ export function settleDanglingToolCalls(chats: readonly AiChat[]): AiChat[] {
     }
     if (missing.length === 0) return chat;
     changed = true;
-    // Insert each missing result right after its assistant turn.
+    // Re-emit each assistant turn followed by its results in call
+    // order: existing results keep their place, synthetics fill the gaps.
+    const toolById = new Map<string, AiChatMessage>();
+    for (const msg of chat.messages) {
+      if (msg.role === 'tool' && msg.toolCallId) toolById.set(msg.toolCallId, msg);
+    }
+    const syntheticById = new Map(missing.map((m) => [m.toolCallId as string, m]));
+    const emitted = new Set<string>();
     const messages: AiChatMessage[] = [];
     for (const msg of chat.messages) {
+      if (msg.role === 'tool' && msg.toolCallId && emitted.has(msg.toolCallId)) continue;
       messages.push(msg);
       if (msg.role === 'assistant' && msg.toolCalls) {
-        for (const extra of missing.filter((m) => msg.toolCalls?.some((c) => c.id === m.toolCallId))) {
-          messages.push(extra);
+        for (const call of msg.toolCalls) {
+          if (emitted.has(call.id)) continue;
+          emitted.add(call.id);
+          const existing = toolById.get(call.id);
+          if (existing) messages.push(existing);
+          const synthetic = syntheticById.get(call.id);
+          if (synthetic) messages.push(synthetic);
         }
       }
     }
