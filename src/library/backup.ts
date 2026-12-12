@@ -7,14 +7,19 @@
  *
  *   manifest.json          format tag + file list
  *   catalog.json           the full metadata catalog (active + trash)
+ *   tasks.json             the planner task store (when provided)
  *   files/<storedName>     each stored file's bytes
  *
  * Files the catalog lists but whose stored copy is gone are skipped
- * (reported by the caller), never fatal to the backup.
+ * (reported by the caller), never fatal to the backup. Backups made
+ * before the planner existed have no tasks.json and parse with
+ * `tasks: null`; entries unknown to older builds are ignored.
  */
 import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate';
 import { parseCatalog, serializeCatalog } from './catalog';
 import type { Catalog } from './catalog';
+import { parseTaskStore, serializeTaskStore } from '../planner/tasks';
+import type { TaskStore } from '../planner/tasks';
 import type { LibraryFile } from '../core/types';
 
 export const BACKUP_FORMAT = 'darspack-mobile-backup';
@@ -25,6 +30,8 @@ export interface ParsedBackup {
   /** storedName → bytes, for every file entry present in the ZIP. */
   files: Map<string, Uint8Array>;
   missing: number;
+  /** Planner tasks carried by the backup, or null when it has none. */
+  tasks: TaskStore | null;
 }
 
 interface BackupManifest {
@@ -37,6 +44,7 @@ interface BackupManifest {
 export async function buildBackupZip(
   catalog: Catalog,
   readBytes: (record: LibraryFile) => Promise<Uint8Array | null>,
+  tasks?: TaskStore,
 ): Promise<{ bytes: Uint8Array; included: number; missing: number }> {
   const entries: Record<string, Uint8Array> = {};
   const manifestFiles: BackupManifest['files'] = [];
@@ -63,6 +71,9 @@ export async function buildBackupZip(
   };
   entries['manifest.json'] = strToU8(JSON.stringify(manifest, null, 2));
   entries['catalog.json'] = strToU8(serializeCatalog(catalog));
+  if (tasks) {
+    entries['tasks.json'] = strToU8(serializeTaskStore(tasks));
+  }
 
   // Level 0 (store): school PDFs are already compressed, and storing
   // keeps memory/CPU bounded for large libraries.
@@ -105,5 +116,8 @@ export function parseBackupZip(bytes: Uint8Array): ParsedBackup {
     if (data) files.set(storedName, data);
     else missing += 1;
   }
-  return { catalog, files, missing };
+
+  const tasksBytes = entries['tasks.json'];
+  const tasks = tasksBytes ? parseTaskStore(strFromU8(tasksBytes)) : null;
+  return { catalog, files, missing, tasks };
 }

@@ -51,5 +51,11 @@
   { "id": "settings-default", "palette": "yellow_light" },
   { "id": "detail-full", "palette": "light" },
   { "id": "detail-full", "palette": "green_light" },
-  { "id": "onboarding", "palette": "dark" }
+  { "id": "onboarding", "palette": "dark" },
+  { "id": "planner-empty", "palette": "dark" },
+  { "id": "planner-populated", "palette": "dark" },
+  { "id": "planner-populated", "palette": "light" },
+  { "id": "task-form", "palette": "dark" },
+  { "id": "task-form-datetime", "palette": "dark" },
+  { "id": "task-form-delete-confirm", "palette": "dark" }
 ]
