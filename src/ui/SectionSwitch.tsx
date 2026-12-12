@@ -48,7 +48,7 @@ export function SectionSwitch({ active, onSelect, plannerBadge = 0 }: SectionSwi
   return (
     <View style={styles.root}>
       {segment('library', 'کتابخانه', BookOpen, 0)}
-      {segment('planner', 'برنامه\u200Cریزی', CalendarDays, plannerBadge)}
+      {segment('planner', 'برنامه‌ریزی', CalendarDays, plannerBadge)}
     </View>
   );
 }

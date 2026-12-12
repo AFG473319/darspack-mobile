@@ -43,11 +43,11 @@ export const JALALI_MONTH_NAMES: readonly string[] = [
 /** Weekday names, Saturday first (the first column of a Jalali month grid). */
 export const JALALI_WEEKDAYS: readonly string[] = [
   'شنبه',
-  'یک\u200Cشنبه',
+  'یک‌شنبه',
   'دوشنبه',
-  'سه\u200Cشنبه',
+  'سه‌شنبه',
   'چهارشنبه',
-  'پنج\u200Cشنبه',
+  'پنج‌شنبه',
   'جمعه',
 ];
 

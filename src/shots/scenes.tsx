@@ -300,6 +300,16 @@ export function renderShotScene(id: ShotSceneId): JSX.Element {
           onBack={noop}
         />
       );
+    case 'task-form-datetime':
+      return (
+        <TaskFormScreen
+          initial={taskValuesFromTask(SHOT_TASK_FORM)}
+          onSave={noop}
+          onDelete={noop}
+          onBack={noop}
+          initialSheet="planned"
+        />
+      );
   }
   return libraryScene();
 }

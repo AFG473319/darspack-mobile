@@ -24,14 +24,16 @@ export interface TaskFormScreenProps {
   /** Present in edit mode; the delete action asks before running it. */
   onDelete?: () => void;
   onBack: () => void;
+  /** Optional starting picker sheet for preview harnesses; omitted in the app. */
+  initialSheet?: 'due' | 'planned';
 }
 
-export function TaskFormScreen({ initial, onSave, onDelete, onBack }: TaskFormScreenProps): JSX.Element {
+export function TaskFormScreen({ initial, onSave, onDelete, onBack, initialSheet }: TaskFormScreenProps): JSX.Element {
   const { theme } = useTheme();
   const styles = useMemo(() => createStyles(theme), [theme]);
   const [values, setValues] = useState<TaskValues>(initial);
   const [focus, setFocus] = useState<string | null>(null);
-  const [sheet, setSheet] = useState<'due' | 'planned' | null>(null);
+  const [sheet, setSheet] = useState<'due' | 'planned' | null>(initialSheet ?? null);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const scrollRef = useRef<ComponentRef<typeof ScrollView>>(null);
   const keyboardHeight = useKeyboardHeight();
@@ -74,7 +76,7 @@ export function TaskFormScreen({ initial, onSave, onDelete, onBack }: TaskFormSc
 
   return (
     <View style={styles.root}>
-      <BackBar title={onDelete ? 'ویرایش برنامه' : 'برنامه\u200Cی تازه'} onBack={onBack} />
+      <BackBar title={onDelete ? 'ویرایش برنامه' : 'برنامه‌ی تازه'} onBack={onBack} />
 
       <ScrollView
         ref={scrollRef}
@@ -127,7 +129,7 @@ export function TaskFormScreen({ initial, onSave, onDelete, onBack }: TaskFormSc
             () => patch({ plannedAt: null }),
             'پاک کردن زمان انجام',
           )}
-          <Text style={styles.hint}>روزی که انجامش می\u200Cدهی و ساعتش؛ خالی یعنی فقط سررسید.</Text>
+          <Text style={styles.hint}>روزی که انجامش می‌دهی و ساعتش؛ خالی یعنی فقط سررسید.</Text>
         </View>
 
         <View style={styles.field}>

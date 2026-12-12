@@ -55,5 +55,6 @@
   { "id": "planner-empty", "palette": "dark" },
   { "id": "planner-populated", "palette": "dark" },
   { "id": "planner-populated", "palette": "light" },
-  { "id": "task-form", "palette": "dark" }
+  { "id": "task-form", "palette": "dark" },
+  { "id": "task-form-datetime", "palette": "dark" }
 ]

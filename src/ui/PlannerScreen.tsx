@@ -126,13 +126,13 @@ export function PlannerScreen({
       <View style={styles.header}>
         <View style={styles.headerText}>
           <Text style={styles.title} numberOfLines={1}>
-            برنامه\u200Cریزی
+            برنامه‌ریزی
           </Text>
           <Text style={styles.subtitle} numberOfLines={1}>
             {open > 0
-              ? `${fa(open)} برنامه\u200Cی باز`
+              ? `${fa(open)} برنامه‌ی باز`
               : tasks.length > 0
-                ? 'همه انجام شده\u200Cاند'
+                ? 'همه انجام شده‌اند'
                 : 'فهرست کارهایت'}
           </Text>
         </View>
@@ -157,7 +157,7 @@ export function PlannerScreen({
           <TextInput
             value={query}
             onChangeText={setQuery}
-            placeholder="جست\u200Cوجو در برنامه\u200Cها…"
+            placeholder="جست‌وجو در برنامه‌ها…"
             placeholderTextColor={theme.faint}
             returnKeyType="search"
             style={styles.searchInput}
@@ -165,7 +165,7 @@ export function PlannerScreen({
           {query ? (
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel="پاک کردن جست\u200Cوجو"
+              accessibilityLabel="پاک کردن جست‌وجو"
               onPress={() => setQuery('')}
               style={styles.clearButton}
             >
@@ -207,7 +207,7 @@ export function PlannerScreen({
           <FadeRise style={styles.emptyBox}>
             {tasks.length === 0 ? (
               <>
-                <Text style={styles.emptyTitle}>هنوز برنامه\u200Cای نداری</Text>
+                <Text style={styles.emptyTitle}>هنوز برنامه‌ای نداری</Text>
                 <Text style={styles.emptyText}>
                   کارت را بنویس، یک سررسید و ساعت انجام برایش بگذار و تیک بزن وقتی انجامش دادی.
                 </Text>
@@ -217,10 +217,10 @@ export function PlannerScreen({
               </>
             ) : (
               <>
-                <Text style={styles.emptyTitle}>برنامه\u200Cای پیدا نشد</Text>
+                <Text style={styles.emptyTitle}>برنامه‌ای پیدا نشد</Text>
                 {searching ? (
                   <AnimatedPressable onPress={() => setQuery('')} style={styles.clearFiltersButton} innerStyle={styles.clearFiltersButtonInner}>
-                    <Text style={styles.clearFiltersText}>پاک کردن جست\u200Cوجو</Text>
+                    <Text style={styles.clearFiltersText}>پاک کردن جست‌وجو</Text>
                   </AnimatedPressable>
                 ) : null}
               </>
@@ -230,7 +230,7 @@ export function PlannerScreen({
           <Text style={styles.footer}>
             {searching
               ? `نمایش ${fa(visible.length)} از ${fa(tasks.length)} برنامه`
-              : `${fa(open)} برنامه\u200Cی باز`}
+              : `${fa(open)} برنامه‌ی باز`}
           </Text>
         )}
       </ScrollView>

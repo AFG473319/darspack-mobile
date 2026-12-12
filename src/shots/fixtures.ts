@@ -502,7 +502,7 @@ const taskOverdue: PlannerTask = {
 
 const taskTodayPlanned: PlannerTask = {
   id: 2,
-  title: 'حل نمونه\u200Cسوال علوم',
+  title: 'حل نمونه‌سوال علوم',
   dueDate: '2026-10-01',
   plannedAt: '2026-10-01T17:00',
   done: false,

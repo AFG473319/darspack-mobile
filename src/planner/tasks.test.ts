@@ -128,12 +128,12 @@ describe('groupTasks', () => {
     const sections = groupTasks(tasks, TODAY);
     expect(sections.map((s) => s.id)).toEqual(['overdue', 'today', 'tomorrow', 'upcoming', 'nodate', 'done']);
     expect(sections.map((s) => s.title)).toEqual([
-      'عقب\u200Cافتاده',
+      'عقب‌افتاده',
       'امروز',
       'فردا',
       'آینده',
       'بدون تاریخ',
-      'انجام\u200Cشده',
+      'انجام‌شده',
     ]);
   });
 
@@ -159,7 +159,7 @@ describe('groupTasks', () => {
 describe('searchTasks', () => {
   const tasks = [
     makeTask({ id: 1, title: 'مرور فصل ۲ ریاضی', note: 'تمرین آخر فصل' }),
-    makeTask({ id: 2, title: 'حل نمونه\u200Cسوال علوم', note: '' }),
+    makeTask({ id: 2, title: 'حل نمونه‌سوال علوم', note: '' }),
     makeTask({ id: 3, title: 'خرید دفتر', note: 'ریاضی و فیزیک' }),
   ];
 
