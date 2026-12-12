@@ -16,6 +16,8 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import type { JSX } from 'react';
 import {
   ActivityIndicator,
+  Animated,
+  Easing,
   Keyboard,
   KeyboardAvoidingView,
   Platform,
@@ -48,7 +50,7 @@ import type { AiAccessTier, AiChat, AiChatMessage, AiSettings } from '../ai/type
 import type { PickedSource } from '../library/files';
 import { pickFiles } from '../library/files';
 import { alignFor, ltr } from './bidi';
-import { FadeRise } from './motion';
+import { FadeRise, usePop, useReducedMotion } from './motion';
 import { TIER_META, TIER_ORDER } from './tierMeta';
 import { useTheme } from './ThemeContext';
 import type { ThemeTokens } from './theme';
@@ -131,6 +133,33 @@ function buildTurns(messages: readonly AiChatMessage[]): Turn[] {
   return turns;
 }
 
+/** Three softly pulsing dots shown while the assistant is thinking. */
+function ThinkingDots({ color }: { color: string }): JSX.Element {
+  const reduced = useReducedMotion();
+  const values = useRef([new Animated.Value(0.25), new Animated.Value(0.25), new Animated.Value(0.25)]).current;
+  useEffect(() => {
+    if (reduced) return;
+    const loops = values.map((value, i) =>
+      Animated.loop(
+        Animated.sequence([
+          Animated.delay(i * 180),
+          Animated.timing(value, { toValue: 1, duration: 220, useNativeDriver: true }),
+          Animated.timing(value, { toValue: 0.25, duration: 220, useNativeDriver: true }),
+        ]),
+      ),
+    );
+    loops.forEach((loop) => loop.start());
+    return () => loops.forEach((loop) => loop.stop());
+  }, [reduced, values]);
+  return (
+    <View style={styles.dotsRow}>
+      {values.map((value, i) => (
+        <Animated.View key={i} style={[styles.dot, { backgroundColor: color, opacity: value }]} />
+      ))}
+    </View>
+  );
+}
+
 function TierIcon({ tier, size, color }: { tier: AiAccessTier; size: number; color: string }): JSX.Element {
   const Icon = tier === 'strict' ? ShieldCheck : tier === 'auto' ? Bot : Zap;
   return <Icon size={size} color={color} strokeWidth={2} />;
@@ -158,6 +187,18 @@ export function AiChatScreen(props: AiChatScreenProps): JSX.Element {
   const [tierMenuOpen, setTierMenuOpen] = useState(false);
   const [sendError, setSendError] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
+
+  const sendPop = usePop(draft.trim().length > 0 || staged.length > 0);
+  const attachPop = usePop(staged.length > 0);
+  const chevAnim = useRef(new Animated.Value(0)).current;
+  useEffect(() => {
+    Animated.timing(chevAnim, {
+      toValue: tierMenuOpen ? 1 : 0,
+      duration: 180,
+      easing: Easing.out(Easing.cubic),
+      useNativeDriver: true,
+    }).start();
+  }, [tierMenuOpen, chevAnim]);
 
   const scrollRef = useRef<ScrollViewInstance | null>(null);
   const turns = useMemo(() => buildTurns(chat.messages), [chat.messages]);
@@ -329,7 +370,7 @@ export function AiChatScreen(props: AiChatScreenProps): JSX.Element {
 
       <View style={styles.composerWrap}>
         {tierMenuOpen ? (
-          <View style={styles.tierMenu}>
+          <FadeRise rise={14} scaleFrom={0.95} style={styles.tierMenu}>
             {TIER_ORDER.map((tier) => {
               const meta = TIER_META[tier];
               const active = props.tier === tier;
@@ -355,13 +396,14 @@ export function AiChatScreen(props: AiChatScreenProps): JSX.Element {
                 </Pressable>
               );
             })}
-          </View>
+          </FadeRise>
         ) : null}
 
         {staged.length > 0 ? (
           <View style={styles.stagedRow}>
             {staged.map((file) => (
-              <View key={file.uri} style={styles.stagedChip}>
+              <FadeRise key={file.uri} rise={6} scaleFrom={0.9}>
+                <View style={styles.stagedChip}>
                 <Text style={styles.stagedName} numberOfLines={1}>{ltr(file.name)}</Text>
                 <Pressable
                   accessibilityLabel="حذف پیوست"
@@ -371,20 +413,29 @@ export function AiChatScreen(props: AiChatScreenProps): JSX.Element {
                 >
                   <X size={13} color={theme.muted} strokeWidth={2.4} />
                 </Pressable>
-              </View>
+                </View>
+              </FadeRise>
             ))}
           </View>
         ) : null}
 
         <View style={styles.composerRow}>
-          <Pressable
-            accessibilityLabel="پیوست کردن فایل"
-            disabled={props.running || sending}
-            onPress={() => void attach()}
-            style={[styles.composerIconButton, staged.length > 0 ? styles.composerIconButtonActive : null]}
-          >
-            <Paperclip size={19} color={staged.length > 0 ? theme.accent : theme.muted} strokeWidth={2} />
-          </Pressable>
+          {props.running ? (
+            <Pressable accessibilityLabel="توقف دستیار" onPress={props.onStop} style={[styles.sendButton, styles.stopButton]}>
+              <Square size={16} color={theme.danger} strokeWidth={2.2} />
+            </Pressable>
+          ) : (
+            <Animated.View style={sendPop}>
+              <Pressable
+                accessibilityLabel="ارسال"
+                disabled={(!draft.trim() && staged.length === 0) || sending}
+                onPress={() => void send()}
+                style={[styles.sendButton, !draft.trim() && staged.length === 0 ? styles.sendButtonDisabled : null]}
+              >
+                <Send size={17} color={theme.onAccent} strokeWidth={2.2} />
+              </Pressable>
+            </Animated.View>
+          )}
           <TextInput
             value={draft}
             onChangeText={setDraft}
@@ -404,22 +455,31 @@ export function AiChatScreen(props: AiChatScreenProps): JSX.Element {
           >
             <TierIcon tier={props.tier} size={16} color={tierColor(props.tier, theme)} />
             <Text style={styles.tierButtonText}>{tierMeta.label}</Text>
-            <ChevronUp size={14} color={theme.muted} strokeWidth={2.2} />
-          </Pressable>
-          {props.running ? (
-            <Pressable accessibilityLabel="توقف دستیار" onPress={props.onStop} style={[styles.sendButton, styles.stopButton]}>
-              <Square size={16} color={theme.danger} strokeWidth={2.2} />
-            </Pressable>
-          ) : (
-            <Pressable
-              accessibilityLabel="ارسال"
-              disabled={(!draft.trim() && staged.length === 0) || sending}
-              onPress={() => void send()}
-              style={[styles.sendButton, !draft.trim() && staged.length === 0 ? styles.sendButtonDisabled : null]}
+            <Animated.View
+              style={{
+                transform: [
+                  {
+                    rotate: chevAnim.interpolate({
+                      inputRange: [0, 1],
+                      outputRange: ['0deg', '180deg'],
+                    }),
+                  },
+                ],
+              }}
             >
-              <Send size={17} color={theme.onAccent} strokeWidth={2.2} />
+              <ChevronUp size={14} color={theme.muted} strokeWidth={2.2} />
+            </Animated.View>
+          </Pressable>
+          <Animated.View style={attachPop}>
+            <Pressable
+              accessibilityLabel="پیوست کردن فایل"
+              disabled={props.running || sending}
+              onPress={() => void attach()}
+              style={[styles.composerIconButton, staged.length > 0 ? styles.composerIconButtonActive : null]}
+            >
+              <Paperclip size={19} color={staged.length > 0 ? theme.accent : theme.muted} strokeWidth={2} />
             </Pressable>
-          )}
+          </Animated.View>
         </View>
       </View>
     </KeyboardAvoidingView>
@@ -453,14 +513,15 @@ function AssistantTurnView({
         ))}
         {thinking ? (
           <View style={styles.stepRow}>
-            <ActivityIndicator size="small" color={theme.accent} />
+            <ThinkingDots color={theme.accent} />
             <Text style={styles.stepLabel}>دستیار در حال فکر کردن است</Text>
           </View>
         ) : null}
         {hasSteps ? (
           <View style={styles.steps}>
-            {steps.map((step) => (
-              <View key={step.id} style={styles.stepRow}>
+            {steps.map((step, stepIndex) => (
+              <FadeRise key={step.id} delay={Math.min(stepIndex * 50, 250)} rise={8}>
+              <View style={styles.stepRow}>
                 {step.summary.isError ? (
                   <X size={15} color={theme.danger} strokeWidth={2.4} />
                 ) : (
@@ -491,6 +552,7 @@ function AssistantTurnView({
                   ))}
                 </View>
               </View>
+              </FadeRise>
             ))}
             {liveSteps.map((step) => (
               <View key={step.id} style={styles.stepRow}>
@@ -615,6 +677,13 @@ function createStyles(theme: ThemeTokens) {
       paddingTop: theme.spacing.sm,
       gap: theme.spacing.sm,
     },
+    dotsRow: {
+      flexDirection: 'row-reverse',
+      alignItems: 'center',
+      gap: 4,
+      paddingVertical: 6,
+    },
+    dot: { width: 7, height: 7, borderRadius: 4 },
     stepRow: {
       flexDirection: 'row-reverse',
       alignItems: 'flex-start',
