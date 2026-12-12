@@ -30,7 +30,8 @@ import type { Catalog } from './library/catalog';
 import { canonicalSubject, subjectChoices, hintTokensFor } from './library/classify';
 import type { BulkApplyValues, ClassifyValues } from './library/classify';
 import { buildBackupZip, parseBackupZip } from './library/backup';
-import { baseName, stemOf, storedNameFor } from './library/filenames';
+import { bytesToBase64 } from './ai/base64';
+import { baseName, mimeTypeOf, stemOf, storedNameFor } from './library/filenames';
 import type { PickedSource } from './library/files';
 import {
   IMPORT_CANCELLED,
@@ -1292,9 +1293,16 @@ function AppShell(): JSX.Element {
   };
 
   const appendAiMessages = (chatId: string, incoming: readonly AiChatMessage[]): void => {
+    // Raw file bytes (filePart) are transient to the live run; the
+    // persisted history keeps only the fileRefId reference.
+    const clean = incoming.map((msg) => {
+      if (!msg.filePart) return msg;
+      const { filePart: _dropped, ...rest } = msg;
+      return rest;
+    });
     const next = aiChatsRef.current.map((chat) => {
       if (chat.id !== chatId) return chat;
-      const messages = [...chat.messages, ...incoming];
+      const messages = [...chat.messages, ...clean];
       const firstUser = messages.find((m) => m.role === 'user');
       const title =
         chat.title === 'گفتگوی تازه' && firstUser?.content ? autoTitle(firstUser.content) : chat.title;
@@ -1438,6 +1446,15 @@ function AppShell(): JSX.Element {
         tier,
         signal: controller.signal,
         executeTool: (call) => createLibraryToolExecutor(ctxOf())(call),
+        resolveFilePart: async (fileId) => {
+          const file = catalogRef.current.files.find((f) => f.id === fileId);
+          if (!file) return null;
+          try {
+            return await ctxOf().readStoredFilePart(file);
+          } catch {
+            return null;
+          }
+        },
         authorize: (call) =>
           new Promise<boolean>((resolve) => {
             aiConfirmResolveRef.current = resolve;
@@ -1699,6 +1716,25 @@ function AppShell(): JSX.Element {
       } finally {
         setLibraryBusy(null);
       }
+    },
+    readStoredFilePart: async (file) => {
+      const mime =
+        mimeTypeOf(file.name) ||
+        mimeTypeOf(file.originalName ?? '') ||
+        mimeTypeOf(file.storedName ?? '') ||
+        storedFileFor(file).type ||
+        '';
+      const supported =
+        mime === 'application/pdf' || mime.startsWith('image/') || mime.startsWith('text/');
+      if (!supported) {
+        throw new Error('این نوع فایل برای ارسال مستقیم به مدل پشتیبانی نمی‌شود؛ از read_file_text استفاده کنید.');
+      }
+      if (file.size > 18 * 1024 * 1024) {
+        throw new Error('فایل برای ارسال مستقیم بزرگ است (بیش از ۱۸ مگابایت).');
+      }
+      const bytes = await readStoredBytes(file);
+      if (!bytes) throw new Error('فایل روی گوشی پیدا نشد.');
+      return { name: file.name, mimeType: mime, dataBase64: bytesToBase64(bytes) };
     },
   });
 

@@ -14,7 +14,7 @@
  */
 import { sendAiTurn, type ProviderTurnResult } from './providers';
 import { needsConfirmation, TOOL_MAP } from './tools';
-import type { AiAccessTier, AiChatMessage, AiProviderId, ToolCall } from './types';
+import type { AiAccessTier, AiChatMessage, AiProviderId, ResolvedFilePart, ToolCall } from './types';
 import { newAiId } from './types';
 
 export const MAX_TOOL_ROUNDS = 12;
@@ -33,6 +33,8 @@ export interface AgentDeps {
   tier: AiAccessTier;
   signal?: AbortSignal;
   executeTool: (call: ToolCall) => Promise<unknown>;
+  /** Re-resolve raw file bytes for read_file_content replays (later turns). */
+  resolveFilePart?: (fileId: number) => Promise<ResolvedFilePart | null>;
   /** Ask the user to approve one tool call (confirm card in chat). */
   authorize: (call: ToolCall) => Promise<boolean>;
   onTextDelta?: (delta: string) => void;
@@ -63,9 +65,19 @@ function resultSummary(result: unknown): string {
 }
 
 function toolMessage(call: ToolCall, result: unknown): AiChatMessage {
+  // read_file_content returns {filePart, ...summary}: the raw bytes
+  // ride along transiently for the live request; the stored content
+  // is only the small summary plus a persisted file reference.
+  let filePart: AiChatMessage['filePart'];
+  let stored: unknown = result;
+  if (result && typeof result === 'object' && 'filePart' in (result as Record<string, unknown>)) {
+    const { filePart: fp, ...rest } = result as Record<string, unknown> & { filePart: AiChatMessage['filePart'] };
+    filePart = fp;
+    stored = rest;
+  }
   let content: string;
   try {
-    content = JSON.stringify(result) ?? 'null';
+    content = JSON.stringify(stored) ?? 'null';
   } catch {
     content = JSON.stringify({ error: 'نتیجهٔ ابزار قابل خواندن نبود.' });
   }
@@ -75,6 +87,7 @@ function toolMessage(call: ToolCall, result: unknown): AiChatMessage {
     toolCallId: call.id,
     name: call.name,
     content: capResultText(content),
+    ...(filePart ? { filePart, fileRefId: filePart.fileId } : {}),
     ts: Date.now(),
   };
 }
@@ -144,6 +157,7 @@ export async function runAgentTurn(
         toolsEnabled: true,
         signal: deps.signal,
         onTextDelta: deps.onTextDelta,
+        resolveFilePart: deps.resolveFilePart,
       });
     } catch (e) {
       if (isAbort(e)) {
@@ -214,6 +228,7 @@ export async function runAgentTurn(
         toolsEnabled: false,
         signal: deps.signal,
         onTextDelta: deps.onTextDelta,
+        resolveFilePart: deps.resolveFilePart,
       });
       push(assistantMessage({ ...turn, toolCalls: [] }));
     } catch (e) {

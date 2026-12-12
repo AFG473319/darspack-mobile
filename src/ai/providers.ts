@@ -11,7 +11,7 @@
  * accumulated and delivered whole.
  */
 import { toGeminiDeclarations, toOpenAiTools } from './tools';
-import type { AiChatMessage, AiModelOption, AiProviderId, ToolCall } from './types';
+import type { AiChatMessage, AiModelOption, AiProviderId, ResolvedFilePart, ToolCall } from './types';
 
 export const SYSTEM_PROMPT = [
   'You are the built-in assistant of DarsPack Mobile, a Persian-first school-file library app on the user’s phone.',
@@ -37,6 +37,35 @@ export interface SendTurnOptions {
   toolsEnabled: boolean;
   signal?: AbortSignal;
   onTextDelta?: (delta: string) => void;
+  /** Re-resolve raw bytes for fileRefId replays (read_file_content). */
+  resolveFilePart?: (fileId: number) => Promise<ResolvedFilePart | null>;
+}
+
+/**
+ * Collect the raw file parts referenced by history: transient parts
+ * from the live run win; persisted fileRefIds are re-resolved through
+ * the caller’s resolver so later turns replay the same attachment.
+ */
+async function preloadFileParts(
+  messages: readonly AiChatMessage[],
+  resolver?: SendTurnOptions['resolveFilePart'],
+): Promise<Map<number, ResolvedFilePart>> {
+  const out = new Map<number, ResolvedFilePart>();
+  for (const msg of messages) {
+    if (msg.filePart) {
+      out.set(msg.filePart.fileId, msg.filePart);
+      continue;
+    }
+    if (typeof msg.fileRefId === 'number' && resolver && !out.has(msg.fileRefId)) {
+      try {
+        const resolved = await resolver(msg.fileRefId);
+        if (resolved) out.set(msg.fileRefId, resolved);
+      } catch {
+        // Unresolvable part: the turn replays without the attachment.
+      }
+    }
+  }
+  return out;
 }
 
 export class ProviderError extends Error {
@@ -145,7 +174,10 @@ interface OpenAiToolState {
   argsText: string;
 }
 
-export function toOpenRouterMessages(messages: readonly AiChatMessage[]): unknown[] {
+export function toOpenRouterMessages(
+  messages: readonly AiChatMessage[],
+  fileParts: ReadonlyMap<number, ResolvedFilePart> = new Map(),
+): unknown[] {
   const out: unknown[] = [{ role: 'system', content: SYSTEM_PROMPT }];
   for (const msg of messages) {
     if (msg.role === 'user') {
@@ -162,6 +194,20 @@ export function toOpenRouterMessages(messages: readonly AiChatMessage[]): unknow
       out.push(entry);
     } else {
       out.push({ role: 'tool', tool_call_id: msg.toolCallId ?? '', content: msg.content ?? '' });
+      const resolved = typeof msg.fileRefId === 'number' ? fileParts.get(msg.fileRefId) : undefined;
+      if (resolved) {
+        const dataUri = `data:${resolved.mimeType};base64,${resolved.dataBase64}`;
+        const part = resolved.mimeType.startsWith('image/')
+          ? { type: 'image_url', image_url: { url: dataUri } }
+          : { type: 'file', file: { filename: resolved.name, file_data: dataUri } };
+        out.push({
+          role: 'user',
+          content: [
+            { type: 'text', text: `The file "${resolved.name}" requested by read_file_content is attached below.` },
+            part,
+          ],
+        });
+      }
     }
   }
   return out;
@@ -188,7 +234,7 @@ async function sendOpenRouterTurn(opts: SendTurnOptions): Promise<ProviderTurnRe
   const stream = Boolean(opts.onTextDelta);
   const body: Record<string, unknown> = {
     model: opts.model,
-    messages: toOpenRouterMessages(opts.messages),
+    messages: toOpenRouterMessages(opts.messages, await preloadFileParts(opts.messages, opts.resolveFilePart)),
     stream,
   };
   if (opts.toolsEnabled) {
@@ -284,13 +330,27 @@ async function sendOpenRouterTurn(opts: SendTurnOptions): Promise<ProviderTurnRe
 
 // --- Gemini ---------------------------------------------------------------
 
-export function toGeminiContents(messages: readonly AiChatMessage[]): unknown[] {
+export function toGeminiContents(
+  messages: readonly AiChatMessage[],
+  fileParts: ReadonlyMap<number, ResolvedFilePart> = new Map(),
+): unknown[] {
   const out: unknown[] = [];
   let pendingToolParts: unknown[] = [];
+  let pendingFiles: ResolvedFilePart[] = [];
   const flushTools = (): void => {
-    if (pendingToolParts.length === 0) return;
-    out.push({ role: 'user', parts: pendingToolParts });
+    if (pendingToolParts.length === 0 && pendingFiles.length === 0) return;
+    if (pendingToolParts.length > 0) out.push({ role: 'user', parts: pendingToolParts });
+    if (pendingFiles.length > 0) {
+      out.push({
+        role: 'user',
+        parts: [
+          { text: 'The file(s) requested by read_file_content are attached below.' },
+          ...pendingFiles.map((f) => ({ inlineData: { mimeType: f.mimeType, data: f.dataBase64 } })),
+        ],
+      });
+    }
     pendingToolParts = [];
+    pendingFiles = [];
   };
   for (const msg of messages) {
     if (msg.role === 'user') {
@@ -322,6 +382,8 @@ export function toGeminiContents(messages: readonly AiChatMessage[]): unknown[] 
           response: { result: parsed },
         },
       });
+      const resolved = typeof msg.fileRefId === 'number' ? fileParts.get(msg.fileRefId) : undefined;
+      if (resolved) pendingFiles.push(resolved);
     }
   }
   flushTools();
@@ -353,7 +415,7 @@ function geminiTurnParts(candidate: Record<string, unknown>): { text: string; to
 async function sendGeminiTurn(opts: SendTurnOptions): Promise<ProviderTurnResult> {
   const stream = Boolean(opts.onTextDelta);
   const body: Record<string, unknown> = {
-    contents: toGeminiContents(opts.messages),
+    contents: toGeminiContents(opts.messages, await preloadFileParts(opts.messages, opts.resolveFilePart)),
     systemInstruction: { parts: [{ text: SYSTEM_PROMPT }] },
   };
   if (opts.toolsEnabled) {
@@ -409,9 +471,10 @@ async function sendGeminiTurn(opts: SendTurnOptions): Promise<ProviderTurnResult
       const first = isRecord(json.candidates[0]) ? json.candidates[0] : {};
       const turn = geminiTurnParts(first);
       if (turn.text) {
-        const fresh = turn.text.startsWith(text) ? turn.text.slice(text.length) : turn.text;
-        text = turn.text;
-        if (fresh) opts.onTextDelta?.(fresh);
+        // Streamed chunks are incremental deltas, not cumulative text:
+        // append each chunk (replacing used to keep only the last one).
+        text += turn.text;
+        opts.onTextDelta?.(turn.text);
       }
       // Accumulate raw functionCall parts (with any thoughtSignature)
       // across chunks; text is rebuilt whole below so chunked text

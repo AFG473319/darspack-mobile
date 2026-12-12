@@ -114,6 +114,29 @@ describe('runAgentTurn', () => {
     expect(toolMsg?.content).toContain('no library file with id 99');
   });
 
+  it('read_file_content carries bytes transiently and stores only the summary + reference', async () => {
+    mockSend
+      .mockResolvedValueOnce(turn('', [{ id: 'c1', name: 'read_file_content', args: { id: 7 } }]))
+      .mockResolvedValueOnce(turn('خواندم'));
+    const result = await runAgentTurn([userMsg], {
+      provider: 'google',
+      model: 'm',
+      apiKey: 'k',
+      tier: 'full',
+      executeTool: vi.fn(async () => ({
+        filePart: { fileId: 7, name: 'x.pdf', mimeType: 'application/pdf', dataBase64: 'QUJD' },
+        id: 7,
+        sentToModel: true,
+      })),
+      authorize: vi.fn(async () => true),
+    });
+    const toolMsg = result.appended.find((m) => m.role === 'tool');
+    expect(toolMsg?.content).not.toContain('QUJD');
+    expect(toolMsg?.content).toContain('sentToModel');
+    expect(toolMsg?.fileRefId).toBe(7);
+    expect(toolMsg?.filePart?.dataBase64).toBe('QUJD');
+  });
+
   it('abort settles pending calls with cancelled results', async () => {
     mockSend.mockResolvedValueOnce(
       turn('', [{ id: 'c1', name: 'search_files', args: {} }]),

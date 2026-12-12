@@ -133,6 +133,12 @@ export function summarizeToolResult(name: string, content: string | undefined): 
         isError: false,
       };
     }
+    case 'read_file_content':
+      return {
+        headline: typeof result.name === 'string' ? `«${result.name}» برای مدل ارسال شد` : 'فایل برای مدل ارسال شد',
+        lines: [],
+        isError: false,
+      };
     case 'update_file': {
       const updated = result.updated as Record<string, unknown> | undefined;
       const changed = Array.isArray(result.changed) ? result.changed.filter((c): c is string => typeof c === 'string') : [];

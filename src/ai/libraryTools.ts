@@ -50,6 +50,8 @@ export interface AiToolContext {
   executeSync: (planId: string) => Promise<Record<string, unknown>>;
   describeSyncPlan: (planId: string) => string[] | null;
   moveLibrary: (destination: 'picked' | 'internal') => Promise<{ location: string }>;
+  /** Raw bytes (base64) of a stored file for read_file_content / replay. */
+  readStoredFilePart: (file: LibraryFile) => Promise<{ name: string; mimeType: string; dataBase64: string }>;
 }
 
 export function summarizeFile(file: LibraryFile): Record<string, unknown> {
@@ -164,6 +166,18 @@ export function createLibraryToolExecutor(
         if (!recordExists(file)) throw new Error(`stored copy of file ${file.id} is not on the phone`);
         const extracted = await extractTextDeep(storedFileFor(file), file.name, optInt(args, 'maxChars'));
         return { id: file.id, name: file.name, text: extracted.text, truncated: extracted.truncated };
+      }
+      case 'read_file_content': {
+        const file = mustFind(ctx, reqInt(args, 'id'));
+        if (!recordExists(file)) throw new Error(`stored copy of file ${file.id} is not on the phone`);
+        const part = await ctx.readStoredFilePart(file);
+        return {
+          filePart: { fileId: file.id, name: part.name, mimeType: part.mimeType, dataBase64: part.dataBase64 },
+          id: file.id,
+          name: part.name,
+          mimeType: part.mimeType,
+          sentToModel: true,
+        };
       }
       case 'update_file': {
         const id = reqInt(args, 'id');

@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   fetchGoogleModels,
   fetchOpenRouterModels,
+  sendAiTurn,
   sseDataPayloads,
   toGeminiContents,
   toOpenRouterMessages,
@@ -75,9 +76,122 @@ describe('toGeminiContents', () => {
   });
 });
 
+describe('file parts (read_file_content)', () => {
+  const parts = new Map([[7, { name: 'x.pdf', mimeType: 'application/pdf', dataBase64: 'QUJD' }]]);
+  const history: AiChatMessage[] = [
+    msg({ content: 'بخوان' }),
+    msg({
+      role: 'assistant',
+      content: '',
+      toolCalls: [{ id: 'c1', name: 'read_file_content', args: { id: 7 } }],
+    }),
+    msg({
+      role: 'tool',
+      toolCallId: 'c1',
+      name: 'read_file_content',
+      content: '{"id":7,"sentToModel":true}',
+      fileRefId: 7,
+    }),
+  ];
+
+  it('Gemini attaches inlineData in the turn after functionResponse', () => {
+    const out = toGeminiContents(history, parts) as Array<Record<string, any>>;
+    const fileTurn = out.find((t) => Array.isArray(t.parts) && t.parts.some((p: any) => p.inlineData));
+    expect(fileTurn).toBeTruthy();
+    expect(fileTurn.parts[1].inlineData).toEqual({ mimeType: 'application/pdf', data: 'QUJD' });
+  });
+
+  it('OpenRouter attaches a file part after the tool result', () => {
+    const out = toOpenRouterMessages(history, parts) as Array<Record<string, any>>;
+    const attach = out.find(
+      (m) => m.role === 'user' && Array.isArray(m.content) && m.content.some((p: any) => p.type === 'file'),
+    );
+    expect(attach).toBeTruthy();
+    const filePart = attach.content.find((p: any) => p.type === 'file');
+    expect(filePart.file.filename).toBe('x.pdf');
+    expect(filePart.file.file_data).toBe('data:application/pdf;base64,QUJD');
+  });
+
+  it('OpenRouter uses image_url parts for images', () => {
+    const imgParts = new Map([[9, { name: 'y.png', mimeType: 'image/png', dataBase64: 'QUJD' }]]);
+    const out = toOpenRouterMessages(
+      [msg({ role: 'tool', toolCallId: 'c1', name: 'read_file_content', content: '{}', fileRefId: 9 })],
+      imgParts,
+    ) as Array<Record<string, any>>;
+    const attach = out.find((m) => Array.isArray(m.content));
+    expect(attach.content[1].type).toBe('image_url');
+  });
+});
+
 describe('sseDataPayloads', () => {
   it('extracts data lines', () => {
     expect(sseDataPayloads('data: {"a":1}\r\nevent: x\ndata: [DONE]')).toEqual(['{"a":1}', '[DONE]']);
+  });
+});
+
+describe('streaming turns', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  const sseResponse = (payloads: string[]): unknown => ({
+    ok: true,
+    status: 200,
+    text: async () => payloads.map((p) => `data: ${p}\n\n`).join(''),
+  });
+
+  it('Gemini streamed chunks append into the full text', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => sseResponse([
+        JSON.stringify({ candidates: [{ content: { parts: [{ text: 'این فایل' }] } }] }),
+        JSON.stringify({ candidates: [{ content: { parts: [{ text: ' فصل ۳' }] } }] }),
+        JSON.stringify({ candidates: [{ content: { parts: [{ text: ' است.' }] } }] }),
+      ])),
+    );
+    const deltas: string[] = [];
+    const turn = await sendAiTurn('google', {
+      model: 'gemini-x',
+      apiKey: 'k',
+      messages: [msg({ content: 'hi' })],
+      toolsEnabled: true,
+      onTextDelta: (d) => deltas.push(d),
+    });
+    expect(turn.text).toBe('این فایل فصل ۳ است.');
+    expect(deltas.join('')).toBe('این فایل فصل ۳ است.');
+  });
+
+  it('OpenRouter streamed deltas append text and assemble tool calls', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => sseResponse([
+        JSON.stringify({ choices: [{ delta: { content: 'سلام' } }] }),
+        JSON.stringify({
+          choices: [
+            {
+              delta: {
+                tool_calls: [
+                  { index: 0, id: 'c1', function: { name: 'search_files', arguments: '{"query":"ریا' } },
+                ],
+              },
+            },
+          ],
+        }),
+        JSON.stringify({
+          choices: [{ delta: { tool_calls: [{ index: 0, function: { arguments: 'ضی"}' } }] } }],
+        }),
+        '[DONE]',
+      ])),
+    );
+    const turn = await sendAiTurn('openrouter', {
+      model: 'm',
+      apiKey: 'k',
+      messages: [msg({ content: 'hi' })],
+      toolsEnabled: true,
+      onTextDelta: () => undefined,
+    });
+    expect(turn.text).toBe('سلام');
+    expect(turn.toolCalls).toEqual([{ id: 'c1', name: 'search_files', args: { query: 'ریاضی' } }]);
   });
 });
 

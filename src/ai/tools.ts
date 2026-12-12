@@ -110,6 +110,14 @@ export const TOOL_DEFS: readonly ToolDef[] = [
     ),
   },
   {
+    name: 'read_file_content',
+    labelFa: 'ارسال فایل برای خواندن مستقیم',
+    category: 'read',
+    description:
+      'Send the actual file (PDF or image) to the model as native file/vision input, for models that support it. Use this when read_file_text returned empty (scanned pages), or when layout, figures or handwriting matter. The file itself is attached to the conversation — it is not text extraction. Only use it on models with file/vision support; large files cost more.',
+    parameters: obj({ id: int('Library file id.') }, ['id']),
+  },
+  {
     name: 'update_file',
     labelFa: 'ویرایش فایل',
     category: 'write',

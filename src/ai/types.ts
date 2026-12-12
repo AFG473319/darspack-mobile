@@ -34,6 +34,27 @@ export interface ToolCall {
   args: Record<string, unknown>;
 }
 
+/**
+ * A raw file handed to the model as a native content part
+ * (read_file_content). `dataBase64` is transient — it lives only in
+ * the running loop's in-memory messages, never in persisted chat
+ * JSON; `fileRefId` is the persisted reference used to re-resolve
+ * the bytes from the library copy on later turns.
+ */
+export interface ToolFilePart {
+  fileId: number;
+  name: string;
+  mimeType: string;
+  dataBase64: string;
+}
+
+/** Resolved file bytes for provider replay (see ToolFilePart). */
+export interface ResolvedFilePart {
+  name: string;
+  mimeType: string;
+  dataBase64: string;
+}
+
 export interface AiChatMessage {
   id: string;
   role: 'user' | 'assistant' | 'tool';
@@ -45,6 +66,10 @@ export interface AiChatMessage {
   name?: string;
   /** Raw Gemini content parts of a model turn, replayed verbatim. */
   geminiParts?: unknown;
+  /** Persisted reference to a file sent via read_file_content. */
+  fileRefId?: number;
+  /** Transient raw bytes for the live run only (stripped before save). */
+  filePart?: ToolFilePart;
   ts: number;
 }
 

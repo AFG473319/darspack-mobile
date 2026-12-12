@@ -101,7 +101,16 @@ export async function loadAiChats(): Promise<AiChat[]> {
 
 export async function saveAiChats(chats: readonly AiChat[]): Promise<void> {
   try {
-    await AsyncStorage.setItem(CHATS_KEY, JSON.stringify({ chats }));
+    // Transient file bytes never persist; only fileRefId references do.
+    const clean = chats.map((chat) => ({
+      ...chat,
+      messages: chat.messages.map((msg) => {
+        if (!msg.filePart) return msg;
+        const { filePart: _dropped, ...rest } = msg;
+        return rest;
+      }),
+    }));
+    await AsyncStorage.setItem(CHATS_KEY, JSON.stringify({ chats: clean }));
   } catch {
     // Best-effort: the in-memory list stays authoritative for the session.
   }
