@@ -30,6 +30,7 @@ import type { FileIssue } from '../core/dedupe';
 import { CheckCheck, ChevronLeft, FileUp, FolderOpen, Pencil, Plus, Search, Settings as SettingsIcon, SlidersHorizontal, Trash2, X } from 'lucide-react-native';
 import { FileRow } from './FileRow';
 import { AnimatedPressable, FadeRise } from './motion';
+import { SectionSwitch } from './SectionSwitch';
 import { SelectionDock } from './SelectionDock';
 import { FilterSheet } from './FilterSheet';
 import type { SubjectFilter } from './FilterSheet';
@@ -45,6 +46,9 @@ export interface LibraryScreenProps {
   onAddFolder: () => void;
   onOpenTrash: () => void;
   onOpenSettings: () => void;
+  onOpenPlanner: () => void;
+  /** Overdue + due-today tasks, shown as the planner switch badge. */
+  plannerBadge: number;
   onSelectFile: (file: LibraryFile) => void;
   onRevalidate: () => void;
   onBulkEdit: (ids: number[]) => void;
@@ -116,6 +120,8 @@ export function LibraryScreen({
   onAddFolder,
   onOpenTrash,
   onOpenSettings,
+  onOpenPlanner,
+  plannerBadge,
   onSelectFile,
   onRevalidate,
   onBulkEdit,
@@ -429,6 +435,14 @@ export function LibraryScreen({
           <Text style={styles.addText}>فایل</Text>
         </AnimatedPressable>
       </View>
+
+      <FadeRise delay={30} style={styles.switchMount}>
+        <SectionSwitch
+          active="library"
+          onSelect={(section) => { if (section === 'planner') onOpenPlanner(); }}
+          plannerBadge={plannerBadge}
+        />
+      </FadeRise>
 
       {addPanelMounted ? (
         <Animated.View
@@ -774,6 +788,10 @@ function createStyles(theme: ThemeTokens) {
     },
     listWrap: {
       flex: 1,
+    },
+    switchMount: {
+      marginHorizontal: theme.spacing.lg,
+      marginTop: theme.spacing.sm,
     },
     searchMount: {
       marginHorizontal: theme.spacing.lg,
