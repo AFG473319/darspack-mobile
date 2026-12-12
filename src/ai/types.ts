@@ -55,8 +55,6 @@ export interface AiChat {
   updatedAt: number;
   /** Per-chat tier override; null = the global default tier. */
   tier: AiAccessTier | null;
-  /** SAF tree URI of the folder granted in this chat, when picked. */
-  externalDirUri: string | null;
   messages: AiChatMessage[];
 }
 

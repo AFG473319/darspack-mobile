@@ -67,7 +67,6 @@ function coerceChat(raw: unknown): AiChat | null {
     createdAt,
     updatedAt: typeof raw.updatedAt === 'number' ? raw.updatedAt : createdAt,
     tier,
-    externalDirUri: typeof raw.externalDirUri === 'string' ? raw.externalDirUri : null,
     messages: messages.slice(-MAX_MESSAGES_PER_CHAT),
   };
 }
@@ -106,6 +105,52 @@ export async function saveAiChats(chats: readonly AiChat[]): Promise<void> {
   } catch {
     // Best-effort: the in-memory list stays authoritative for the session.
   }
+}
+
+/**
+ * Close out any assistant toolCalls turn that never got its results
+ * (app killed mid-run, run stopped while the chat screen was gone).
+ * Without this the stored history would be unreplayable: providers
+ * require a result for every call. Returns the same array when
+ * nothing dangles.
+ */
+export function settleDanglingToolCalls(chats: readonly AiChat[]): AiChat[] {
+  let changed = false;
+  const settled = chats.map((chat) => {
+    const answered = new Set(
+      chat.messages.filter((m) => m.role === 'tool' && m.toolCallId).map((m) => m.toolCallId as string),
+    );
+    const missing: AiChatMessage[] = [];
+    for (const msg of chat.messages) {
+      if (msg.role !== 'assistant' || !msg.toolCalls) continue;
+      for (const call of msg.toolCalls) {
+        if (!answered.has(call.id)) {
+          missing.push({
+            id: `settled-${call.id}`,
+            role: 'tool',
+            toolCallId: call.id,
+            name: call.name,
+            content: JSON.stringify({ error: 'interrupted: the app was closed before this finished' }),
+            ts: msg.ts,
+          });
+        }
+      }
+    }
+    if (missing.length === 0) return chat;
+    changed = true;
+    // Insert each missing result right after its assistant turn.
+    const messages: AiChatMessage[] = [];
+    for (const msg of chat.messages) {
+      messages.push(msg);
+      if (msg.role === 'assistant' && msg.toolCalls) {
+        for (const extra of missing.filter((m) => msg.toolCalls?.some((c) => c.id === m.toolCallId))) {
+          messages.push(extra);
+        }
+      }
+    }
+    return { ...chat, messages };
+  });
+  return changed ? settled : (chats as AiChat[]);
 }
 
 /** First user message, trimmed to a title-sized snippet (Persian-safe). */

@@ -5,26 +5,20 @@
  * navigation: the chat stays on screen while tools run, so mutations
  * go through the context's navigation-free variants.
  *
- * External-folder tools only ever address the one SAF tree the user
- * granted in this chat (see files.ts); paths are sanitized
- * root-relative segments. The sync PIN never passes through here as a
- * tool argument — prepare_sync obtains it from the user via the
- * context's PIN prompt and keeps it in app memory until execute_sync.
+ * New files enter the library through chat attachments (imported by
+ * App before the message is sent), never through a folder grant. The
+ * sync PIN never passes through here as a tool argument —
+ * prepare_sync obtains it from the user via the context's PIN prompt
+ * and keeps it in app memory until execute_sync.
  */
 import { resolveKind, ALLOWED_KINDS, type LibraryFile } from '../core/types';
 import { searchFiles } from '../core/search';
 import { countBySubject, unclassifiedCount } from '../core/search';
 import type { BulkApplyValues, ClassifyValues } from '../library/classify';
 import { draftFromFile, parseChapterLesson, parseTags } from '../library/classify';
-import { Directory } from 'expo-file-system';
 import {
   extractTextDeep,
-  externalFileAt,
-  externalRootName,
-  listExternalDir,
-  pickFiles,
   recordExists,
-  searchExternalFiles,
   storedFileFor,
   type PickedSource,
 } from '../library/files';
@@ -41,7 +35,7 @@ export interface AiToolContext {
   restoreFile: (id: number) => void;
   eraseFile: (id: number) => void;
   eraseAllTrash: () => number;
-  /** Copy picked/external sources into the library (unclassified). */
+  /** Copy chat-attachment sources into the library (unclassified). */
   importSources: (sources: readonly PickedSource[]) => Promise<LibraryFile[]>;
   openFile: (file: LibraryFile) => Promise<void>;
   shareFile: (file: LibraryFile) => Promise<void>;
@@ -56,8 +50,6 @@ export interface AiToolContext {
   executeSync: (planId: string) => Promise<Record<string, unknown>>;
   describeSyncPlan: (planId: string) => string[] | null;
   moveLibrary: (destination: 'picked' | 'internal') => Promise<{ location: string }>;
-  getExternalDirUri: () => string | null;
-  setExternalDirUri: (uri: string | null) => void;
 }
 
 export function summarizeFile(file: LibraryFile): Record<string, unknown> {
@@ -117,21 +109,6 @@ function mustFind(ctx: AiToolContext, id: number): LibraryFile {
   return file;
 }
 
-function externalUri(ctx: AiToolContext): string {
-  const uri = ctx.getExternalDirUri();
-  if (!uri) {
-    throw new Error('no folder has been granted in this chat yet; call request_folder_access first');
-  }
-  return uri;
-}
-
-function grantLost(e: unknown): Error {
-  const message = e instanceof Error ? e.message : String(e);
-  return new Error(
-    `the granted folder is no longer readable (${message.slice(0, 160)}); call request_folder_access so the user can grant it again`,
-  );
-}
-
 export function createLibraryToolExecutor(
   ctx: AiToolContext,
 ): (call: ToolCall) => Promise<unknown> {
@@ -187,70 +164,6 @@ export function createLibraryToolExecutor(
         if (!recordExists(file)) throw new Error(`stored copy of file ${file.id} is not on the phone`);
         const extracted = await extractTextDeep(storedFileFor(file), file.name, optInt(args, 'maxChars'));
         return { id: file.id, name: file.name, text: extracted.text, truncated: extracted.truncated };
-      }
-      case 'request_folder_access': {
-        const dir = await Directory.pickDirectoryAsync();
-        if (!dir) return { granted: false, cancelled: true };
-        const uri = dir.uri;
-        let entries;
-        try {
-          entries = listExternalDir(uri, '');
-        } catch (e) {
-          throw grantLost(e);
-        }
-        ctx.setExternalDirUri(uri);
-        return {
-          granted: true,
-          root: externalRootName(uri),
-          entries: entries.slice(0, 200),
-          truncated: entries.length > 200,
-        };
-      }
-      case 'list_external_folder': {
-        const uri = externalUri(ctx);
-        try {
-          const entries = listExternalDir(uri, typeof args.path === 'string' ? args.path : '');
-          return { entries: entries.slice(0, 200), truncated: entries.length > 200 };
-        } catch (e) {
-          throw grantLost(e);
-        }
-      }
-      case 'search_external_files': {
-        const uri = externalUri(ctx);
-        const found = searchExternalFiles(uri, reqString(args, 'query'), optInt(args, 'maxResults') ?? 100);
-        return { count: found.entries.length, capped: found.capped, entries: found.entries };
-      }
-      case 'read_external_file': {
-        const uri = externalUri(ctx);
-        const path = reqString(args, 'path');
-        const file = externalFileAt(uri, path);
-        if (!file) throw new Error(`invalid path inside the granted folder: ${path}`);
-        if (!file.exists) throw new Error(`no file at ${path} inside the granted folder`);
-        const extracted = await extractTextDeep(file, file.name || path, optInt(args, 'maxChars'));
-        return { path, name: file.name, text: extracted.text, truncated: extracted.truncated };
-      }
-      case 'import_external_files': {
-        const uri = externalUri(ctx);
-        const paths = Array.isArray(args.paths) ? args.paths.filter((p): p is string => typeof p === 'string') : [];
-        if (paths.length === 0) throw new Error('argument "paths" must be a non-empty array');
-        const sources: PickedSource[] = [];
-        const failed: string[] = [];
-        for (const path of paths) {
-          const file = externalFileAt(uri, path);
-          if (!file || !file.exists) {
-            failed.push(path);
-            continue;
-          }
-          sources.push({ uri: file.uri, name: file.name || path.split('/').pop() || path });
-        }
-        const imported = sources.length > 0 ? await ctx.importSources(sources) : [];
-        return { imported: imported.map(summarizeFile), failed };
-      }
-      case 'import_picked_files': {
-        const picked = await pickFiles();
-        if (!picked || picked.length === 0) return { imported: [], cancelled: true };
-        const imported = await ctx.importSources(picked);
-        return { imported: imported.map(summarizeFile) };
       }
       case 'update_file': {
         const id = reqInt(args, 'id');
@@ -442,10 +355,6 @@ export function describeToolAction(ctx: AiToolContext, call: ToolCall): string[]
         `${trashed.length} فایل در سطل زباله است`,
         ...trashed.slice(0, 5).map((f) => `«${f.name}»`),
       ];
-    }
-    case 'import_external_files': {
-      const paths = Array.isArray(args.paths) ? args.paths.filter((p): p is string => typeof p === 'string') : [];
-      return paths.length > 0 ? paths : null;
     }
     case 'execute_sync':
       return typeof args.planId === 'string' ? ctx.describeSyncPlan(args.planId) : null;
