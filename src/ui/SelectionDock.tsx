@@ -4,7 +4,8 @@
  * Replaces the old bar/card that pushed the list down when selection
  * began: the dock springs up over the bottom of the list instead, the
  * files stay where they were, and the count badge pops each time the
- * selection changes. Long labels are avoided — icon over a short word.
+ * selection changes. Long labels are avoided — icon over a short word,
+ * so every action keeps its full tap target and its label never clips.
  */
 import { useEffect, useMemo, useRef } from 'react';
 import type { JSX } from 'react';
@@ -17,7 +18,10 @@ import type { ThemeTokens } from './theme';
 
 export interface DockAction {
   key: string;
+  /** Short visible label (icon over word); keep it to one short word. */
   label: string;
+  /** Full spoken label when it is longer than the visible one. */
+  accessibilityLabel?: string;
   Icon: typeof X;
   danger?: boolean;
   disabled?: boolean;
@@ -60,30 +64,32 @@ export function SelectionDock({ count, actions, onClose }: SelectionDockProps): 
         accessibilityRole="button"
         accessibilityLabel="لغو انتخاب"
         onPress={onClose}
-        style={({ pressed }) => [styles.closeButton, pressed ? styles.pressed : null]}
+        style={({ pressed }) => [styles.closeButton, pressed ? styles.closePressed : null]}
       >
-        <X size={19} color={theme.muted} strokeWidth={2.2} />
+        <X size={18} color={theme.muted} strokeWidth={2.2} />
       </Pressable>
       <Animated.View style={[styles.countBadge, { transform: [{ scale: badgeScale }] }]}>
         <Text style={styles.countBadgeText}>{persianDigits(String(count))}</Text>
       </Animated.View>
       <Text style={styles.countLabel}>انتخاب شده</Text>
-      <View style={styles.spacer} />
+      <View style={styles.divider} />
       {actions.map((action) => (
         <Pressable
           key={action.key}
           accessibilityRole="button"
-          accessibilityLabel={action.label}
+          accessibilityLabel={action.accessibilityLabel ?? action.label}
+          accessibilityState={{ disabled: Boolean(action.disabled) }}
           disabled={action.disabled}
           onPress={action.onPress}
           style={({ pressed }) => [
             styles.action,
+            action.danger ? styles.actionDanger : null,
             action.disabled ? styles.actionDisabled : null,
-            pressed ? styles.pressed : null,
+            pressed ? (action.danger ? styles.actionDangerPressed : styles.pressed) : null,
           ]}
         >
           <action.Icon
-            size={19}
+            size={20}
             color={action.danger ? theme.danger : theme.text}
             strokeWidth={2}
           />
@@ -114,7 +120,7 @@ function createStyles(theme: ThemeTokens) {
       borderColor: theme.border,
       borderWidth: 1,
       borderRadius: theme.radius.lg + 4,
-      paddingHorizontal: theme.spacing.md,
+      paddingHorizontal: theme.spacing.sm,
       paddingVertical: theme.spacing.sm,
       shadowColor: '#000000',
       shadowOpacity: 0.22,
@@ -124,10 +130,14 @@ function createStyles(theme: ThemeTokens) {
     },
     closeButton: {
       width: 44,
-      height: 52,
+      height: 44,
       alignItems: 'center',
       justifyContent: 'center',
-      borderRadius: theme.radius.md,
+      borderRadius: theme.radius.pill,
+      backgroundColor: theme.surface2,
+    },
+    closePressed: {
+      opacity: 0.7,
     },
     pressed: {
       backgroundColor: theme.surface2,
@@ -154,12 +164,15 @@ function createStyles(theme: ThemeTokens) {
       lineHeight: 22,
       marginStart: theme.spacing.xs,
     },
-    spacer: {
-      flex: 1,
+    divider: {
+      width: 1,
+      height: 36,
+      backgroundColor: theme.borderSoft,
+      marginHorizontal: theme.spacing.xs,
     },
     action: {
-      // Share the dock width evenly instead of overflowing on
-      // narrow screens.
+      // Actions share all of the width left by the count cluster —
+      // no spacer inflating the middle and squeezing them narrow.
       flex: 1,
       minWidth: 0,
       minHeight: 52,
@@ -167,7 +180,13 @@ function createStyles(theme: ThemeTokens) {
       justifyContent: 'center',
       gap: 3,
       borderRadius: theme.radius.md,
-      paddingHorizontal: theme.spacing.xs,
+      paddingHorizontal: 2,
+    },
+    actionDanger: {
+      backgroundColor: theme.dangerBg,
+    },
+    actionDangerPressed: {
+      opacity: 0.75,
     },
     actionDisabled: {
       opacity: 0.45,
@@ -175,11 +194,13 @@ function createStyles(theme: ThemeTokens) {
     actionLabel: {
       color: theme.text,
       fontFamily: theme.font.medium,
-      fontSize: 11,
+      fontSize: 11.5,
       lineHeight: 18,
+      textAlign: 'center',
     },
     actionLabelDanger: {
       color: theme.danger,
+      fontFamily: theme.font.semiBold,
     },
   });
 }

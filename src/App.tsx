@@ -17,6 +17,7 @@ import { StatusBar } from 'expo-status-bar';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import * as Sharing from 'expo-sharing';
 import { Directory, File, Paths } from 'expo-file-system';
+import { X } from 'lucide-react-native';
 import { flagFileIssues } from './core/dedupe';
 import { detectFromText } from './core/detect';
 import type { DetectionResult } from './core/detect';
@@ -157,6 +158,7 @@ function AppShell(): JSX.Element {
   const [screen, setScreen] = useState<Screen>({ name: 'home' });
   const [busy, setBusy] = useState<string | null>(null);
   const [importProgress, setImportProgress] = useState<{ done: number; total: number; name: string } | null>(null);
+  const [importCancelling, setImportCancelling] = useState(false);
   const [detectEnabled, setDetectEnabled] = useState(false);
   const [libraryUri, setLibraryUriState] = useState<string | null>(null);
   const [downloadsUri, setDownloadsUriState] = useState<string | null>(null);
@@ -268,6 +270,7 @@ function AppShell(): JSX.Element {
     const token = { cancelled: false };
     importTokenRef.current = token;
     let cancelled = false;
+    setImportCancelling(false);
     setBusy('در حال افزودن فایل‌ها…');
     const total = sources.length;
     let doneCount = 0;
@@ -389,6 +392,7 @@ function AppShell(): JSX.Element {
       if (importTokenRef.current === token) importTokenRef.current = null;
       setBusy(null);
       setImportProgress(null);
+      setImportCancelling(false);
     }
 
     const added = slots.filter((slot): slot is LibraryFile => slot !== null);
@@ -400,7 +404,36 @@ function AppShell(): JSX.Element {
       if (foundDetections.size > 0) {
         setDetections((prev) => new Map([...prev, ...foundDetections]));
       }
-      setScreen({ name: 'import', ids: added.map((file) => file.id) });
+      if (cancelled) {
+        // Files that finished before the cancel stay in the library;
+        // say so instead of silently landing on the review screen, so
+        // the cancel reads as having worked.
+        const addedIds = added.map((file) => file.id);
+        Alert.alert(
+          'افزودن لغو شد',
+          `${persianDigits(String(added.length))} فایل کامل افزوده شده بود و در کتابخانه ماند؛ بقیهٔ فایل‌ها افزوده نشدند.`,
+          [
+            {
+              text: 'مشاهده و دسته‌بندی',
+              onPress: () => setScreen({ name: 'import', ids: addedIds }),
+            },
+            { text: 'بعداً', style: 'cancel' },
+          ],
+        );
+      } else {
+        setScreen({ name: 'import', ids: added.map((file) => file.id) });
+      }
+    } else {
+      // Burn this batch's ids even when nothing landed (cancelled or
+      // failed copies): a native copy orphaned by a cancel may still
+      // be writing its stored name in the background, and the next
+      // import must never reuse it.
+      if (nextId !== catalogRef.current.nextId) {
+        persist({ files: catalogRef.current.files, nextId });
+      }
+      if (cancelled) {
+        Alert.alert('افزودن لغو شد', 'هیچ فایلی افزوده نشد.');
+      }
     }
     if (failed > 0 && !cancelled) {
       const summary =
@@ -579,7 +612,10 @@ function AppShell(): JSX.Element {
   };
 
   const handleCancelImport = (): void => {
-    if (importTokenRef.current) importTokenRef.current.cancelled = true;
+    if (importTokenRef.current && !importTokenRef.current.cancelled) {
+      importTokenRef.current.cancelled = true;
+      setImportCancelling(true);
+    }
   };
 
   const handleCancelOperation = (): void => {
@@ -1197,6 +1233,12 @@ function AppShell(): JSX.Element {
         finishOnboarding();
         return true;
       }
+      // Back during an import cancels the import instead of exiting
+      // the app or leaving the screen under the running copy.
+      if (importTokenRef.current) {
+        handleCancelImport();
+        return true;
+      }
       if (screen.name === 'home') return false; // the one place back may exit
       goBack();
       return true;
@@ -1333,31 +1375,44 @@ function AppShell(): JSX.Element {
             onBulkEdit={(ids) => setScreen({ name: 'bulkEdit', ids })}
             onBulkTrash={handleBulkTrash}
             onCancelImport={handleCancelImport}
+            importCancelling={importCancelling}
           />
         )}
         </Animated.View>
         {importProgress ? (
           <View style={styles.importOverlay} pointerEvents="box-none">
             <FadeRise rise={16} scaleFrom={0.98} style={styles.importCard}>
-              <ActivityIndicator color={theme.accent} />
-              <View style={styles.importCardText}>
-                <Text style={styles.importTitle}>در حال افزودن فایل‌ها…</Text>
-                <Text style={styles.importMeta}>
-                  {persianDigits(String(importProgress.done))} از {persianDigits(String(importProgress.total))} فایل
-                </Text>
-                <Text style={styles.importName} numberOfLines={1}>
-                  {importProgress.name}
-                </Text>
-                <View style={styles.importTrack}>
-                  <Animated.View style={[styles.importFill, { width: importBarWidth }]} />
+              <View style={styles.importTopRow}>
+                <ActivityIndicator color={theme.accent} />
+                <View style={styles.importCardText}>
+                  <Text style={styles.importTitle}>در حال افزودن فایل‌ها…</Text>
+                  <Text style={styles.importMeta}>
+                    {persianDigits(String(importProgress.done))} از {persianDigits(String(importProgress.total))} فایل
+                  </Text>
+                  <Text style={styles.importName} numberOfLines={1}>
+                    {importProgress.name}
+                  </Text>
+                  <View style={styles.importTrack}>
+                    <Animated.View style={[styles.importFill, { width: importBarWidth }]} />
+                  </View>
                 </View>
               </View>
               <Pressable
                 accessibilityRole="button"
+                accessibilityLabel="لغو افزودن فایل‌ها"
+                accessibilityState={{ disabled: importCancelling }}
+                disabled={importCancelling}
                 onPress={handleCancelImport}
-                style={({ pressed }) => [styles.importCancel, pressed ? styles.importCancelPressed : null]}
+                style={({ pressed }) => [
+                  styles.importCancel,
+                  importCancelling ? styles.importCancelDisabled : null,
+                  pressed ? styles.importCancelPressed : null,
+                ]}
               >
-                <Text style={styles.importCancelText}>لغو</Text>
+                <X size={17} color={theme.danger} strokeWidth={2.2} />
+                <Text style={styles.importCancelText}>
+                  {importCancelling ? 'در حال لغو…' : 'لغو افزودن'}
+                </Text>
               </Pressable>
             </FadeRise>
           </View>
@@ -1411,7 +1466,11 @@ function createStyles(theme: ThemeTokens) {
     textAlign: 'right',
   },
   importOverlay: {
+    // Above every screen (and the selection dock): the cancel action
+    // must never be hidden behind the screen that is showing.
     position: 'absolute',
+    zIndex: 50,
+    elevation: 50,
     left: 0,
     right: 0,
     bottom: 0,
@@ -1419,8 +1478,7 @@ function createStyles(theme: ThemeTokens) {
     paddingBottom: theme.spacing.lg,
   },
   importCard: {
-    flexDirection: 'row-reverse',
-    alignItems: 'center',
+    flexDirection: 'column',
     gap: theme.spacing.md,
     backgroundColor: theme.surface,
     borderColor: theme.border,
@@ -1432,6 +1490,11 @@ function createStyles(theme: ThemeTokens) {
     shadowRadius: 14,
     shadowOffset: { width: 0, height: 6 },
     elevation: 8,
+  },
+  importTopRow: {
+    flexDirection: 'row-reverse',
+    alignItems: 'center',
+    gap: theme.spacing.md,
   },
   importTrack: {
     height: 3,
@@ -1470,18 +1533,24 @@ function createStyles(theme: ThemeTokens) {
     textAlign: 'right',
   },
   importCancel: {
-    borderRadius: theme.radius.sm,
-    minHeight: 44,
+    flexDirection: 'row-reverse',
+    alignItems: 'center',
     justifyContent: 'center',
-    paddingHorizontal: theme.spacing.sm,
+    gap: theme.spacing.sm,
+    borderRadius: theme.radius.sm,
+    backgroundColor: theme.dangerBg,
+    minHeight: 48,
   },
   importCancelPressed: {
-    backgroundColor: theme.dangerBg,
+    opacity: 0.75,
+  },
+  importCancelDisabled: {
+    opacity: 0.55,
   },
   importCancelText: {
     color: theme.danger,
-    fontFamily: theme.font.medium,
-    fontSize: 13.5,
+    fontFamily: theme.font.semiBold,
+    fontSize: 14,
     lineHeight: 23,
   },
   });
