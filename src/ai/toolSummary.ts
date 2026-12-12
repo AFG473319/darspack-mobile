@@ -185,7 +185,9 @@ export function summarizeToolResult(name: string, content: string | undefined): 
     case 'prepare_backup_restore':
       return {
         headline: `${fa(typeof result.files === 'number' ? result.files : 0)} رکورد در پشتیبان`,
-        lines: fileNamesOf(result.sampleNames ? result.sampleNames.map((n) => ({ name: n })) : []).slice(0, 5),
+        lines: (Array.isArray(result.sampleNames) ? result.sampleNames : [])
+          .filter((n): n is string => typeof n === 'string')
+          .slice(0, 5),
         isError: false,
       };
     case 'execute_backup_restore':
