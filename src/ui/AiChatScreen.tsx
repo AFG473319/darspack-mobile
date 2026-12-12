@@ -1,16 +1,22 @@
 /**
- * AI chat screen (صفحهٔ گفتگو با دستیار): one conversation with the
- * in-app assistant. The agent loop runs here with injected tool
- * execution (App-owned) and confirmation/PIN UI owned by this screen:
- * confirmations render as cards above the composer, and the sync PIN
- * is typed into a sheet that hands it straight to the executor —
- * it never enters chat history or model context. Text streams into
- * an ephemeral bubble; persisted messages come from App state.
+ * AI chat screen (صفحهٔ گفتگو با دستیار): one conversation, presented
+ * as turns. A user turn is one bubble; an assistant turn is one block
+ * (spine at the start edge) holding its text and a quiet timeline of
+ * tool steps — tool calls are never separate messages and results are
+ * human summaries, never raw JSON. Latin runs (file names, model ids)
+ * align left and are isolated so mixed Persian/Latin lines stay clean.
+ *
+ * The agent loop itself lives in App (it must survive leaving this
+ * screen); this screen only sends text/attachments, shows streaming
+ * text and live steps, and offers Stop. The access tier is chosen
+ * from the composer's upward menu; files are attached with the
+ * paperclip and imported by App before the message is sent.
  */
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { JSX } from 'react';
 import {
   ActivityIndicator,
+  Keyboard,
   KeyboardAvoidingView,
   Platform,
   Pressable,
@@ -22,67 +28,119 @@ import {
   View,
 } from 'react-native';
 import {
+  Bot,
   Check,
   ChevronRight,
+  ChevronUp,
   History,
-  KeyRound,
+  Paperclip,
   Plus,
   Send,
-  Settings as SettingsIcon,
+  ShieldCheck,
   Sparkles,
   Square,
-  Wrench,
   X,
+  Zap,
 } from 'lucide-react-native';
-import { runAgentTurn, type AgentEvent } from '../ai/agent';
+import { summarizeToolResult, type ToolResultSummary } from '../ai/toolSummary';
 import { TOOL_MAP } from '../ai/tools';
-import { needsConfirmation } from '../ai/tools';
-import type { AiAccessTier, AiChat, AiChatMessage, AiSettings, ToolCall } from '../ai/types';
-import { newAiId } from '../ai/types';
-import { persianDigits } from '../core/normalize';
-import { AnimatedPressable, FadeRise } from './motion';
+import type { AiAccessTier, AiChat, AiChatMessage, AiSettings } from '../ai/types';
+import type { PickedSource } from '../library/files';
+import { pickFiles } from '../library/files';
+import { alignFor, ltr } from './bidi';
+import { FadeRise } from './motion';
+import { TIER_META, TIER_ORDER } from './tierMeta';
 import { useTheme } from './ThemeContext';
 import type { ThemeTokens } from './theme';
+
+export interface AiLiveTool {
+  id: string;
+  name: string;
+  status: 'running' | 'error';
+}
 
 export interface AiChatScreenProps {
   chat: AiChat;
   settings: AiSettings;
-  /** Effective tier for this chat (per-chat override or the default). */
   tier: AiAccessTier;
   onTierChange: (tier: AiAccessTier | null) => void;
   onBack: () => void;
   onOpenHistory: () => void;
   onNewChat: () => void;
   onOpenSettings: () => void;
-  /** Provider key for the active provider (secure store), or null. */
-  getApiKey: () => Promise<string | null>;
-  /** Run one tool through the App-owned library executor (bound to this chat). */
-  executeTool: (call: ToolCall) => Promise<unknown>;
-  /** Persian summary lines for a confirmation card, when known. */
-  describeTool: (call: ToolCall) => string[] | null;
-  /** App calls this to register the sync-PIN prompt used by prepare_sync. */
-  onRegisterPinRequester: (fn: (() => Promise<string | null>) | null) => void;
-  /** Persist newly appended messages (App merges into chat state). */
-  onMessagesAppended: (chatId: string, messages: readonly AiChatMessage[]) => void;
+  /** A run for this chat is active (owned by App; survives navigation). */
+  running: boolean;
+  streamingText: string;
+  liveTools: readonly AiLiveTool[];
+  /** Import attachments, append the user message and start the run (App). */
+  onSend: (text: string, attachments: readonly PickedSource[]) => Promise<void>;
+  onStop: () => void;
 }
 
-interface PendingConfirm {
-  call: ToolCall;
-  lines: string[] | null;
-  resolve: (allowed: boolean) => void;
+interface Step {
+  id: string;
+  name: string;
+  summary: ToolResultSummary;
 }
 
-interface LiveTool {
-  call: ToolCall;
-  status: 'running' | 'error';
-  summary?: string;
+interface AssistantTurn {
+  kind: 'assistant';
+  key: string;
+  texts: string[];
+  steps: Step[];
 }
 
-const TIER_CHIPS: Array<{ tier: AiAccessTier; label: string }> = [
-  { tier: 'strict', label: 'سخت‌گیر' },
-  { tier: 'auto', label: 'خودکار' },
-  { tier: 'full', label: 'دسترسی کامل' },
-];
+interface UserTurn {
+  kind: 'user';
+  key: string;
+  msg: AiChatMessage;
+}
+
+type Turn = UserTurn | AssistantTurn;
+
+/** Group consecutive assistant/tool messages into single assistant turns. */
+function buildTurns(messages: readonly AiChatMessage[]): Turn[] {
+  const toolByCallId = new Map<string, AiChatMessage>();
+  for (const msg of messages) {
+    if (msg.role === 'tool' && msg.toolCallId) toolByCallId.set(msg.toolCallId, msg);
+  }
+  const turns: Turn[] = [];
+  let current: AssistantTurn | null = null;
+  for (const msg of messages) {
+    if (msg.role === 'user') {
+      turns.push({ kind: 'user', key: msg.id, msg });
+      current = null;
+      continue;
+    }
+    if (msg.role === 'assistant') {
+      if (!current) {
+        current = { kind: 'assistant', key: msg.id, texts: [], steps: [] };
+        turns.push(current);
+      }
+      if (msg.content && msg.content.trim()) current.texts.push(msg.content);
+      for (const call of msg.toolCalls ?? []) {
+        const toolMsg = toolByCallId.get(call.id);
+        current.steps.push({
+          id: call.id,
+          name: call.name,
+          summary: summarizeToolResult(call.name, toolMsg?.content),
+        });
+      }
+    }
+  }
+  return turns;
+}
+
+function TierIcon({ tier, size, color }: { tier: AiAccessTier; size: number; color: string }): JSX.Element {
+  const Icon = tier === 'strict' ? ShieldCheck : tier === 'auto' ? Bot : Zap;
+  return <Icon size={size} color={color} strokeWidth={2} />;
+}
+
+function tierColor(tier: AiAccessTier, theme: ThemeTokens): string {
+  if (tier === 'strict') return theme.muted;
+  if (tier === 'auto') return theme.accent;
+  return theme.warning;
+}
 
 const SUGGESTIONS: readonly string[] = [
   'کتابخانه‌ام را خلاصه کن؛ چند فایل و چند درس دارم؟',
@@ -90,262 +148,88 @@ const SUGGESTIONS: readonly string[] = [
   'جزوه‌های فصل ۳ ریاضی را پیدا کن و سرفصل‌هایشان را بگو.',
 ];
 
-function toolLabel(name: string): string {
-  return TOOL_MAP.get(name)?.labelFa ?? name;
-}
-
-function clip(text: string, max = 220): string {
-  const chars = Array.from(text);
-  return chars.length > max ? `${chars.slice(0, max).join('')}…` : text;
-}
-
-/** Short human summary of a stored tool result for the activity row. */
-function toolResultSummary(content: string | undefined): { text: string; isError: boolean } {
-  if (!content) return { text: '', isError: false };
-  try {
-    const parsed: unknown = JSON.parse(content);
-    if (parsed && typeof parsed === 'object' && 'error' in (parsed as Record<string, unknown>)) {
-      const err = (parsed as Record<string, unknown>).error;
-      return { text: clip(typeof err === 'string' ? err : JSON.stringify(err)), isError: true };
-    }
-    return { text: clip(content), isError: false };
-  } catch {
-    return { text: clip(content), isError: false };
-  }
-}
-
 export function AiChatScreen(props: AiChatScreenProps): JSX.Element {
   const { theme } = useTheme();
   const styles = useMemo(() => createStyles(theme), [theme]);
   const { chat, settings } = props;
 
   const [draft, setDraft] = useState('');
-  const [running, setRunning] = useState(false);
-  const [streamText, setStreamText] = useState('');
-  const [liveTools, setLiveTools] = useState<LiveTool[]>([]);
-  const [pendingConfirm, setPendingConfirm] = useState<PendingConfirm | null>(null);
-  const [pinText, setPinText] = useState('');
-  const [pinOpen, setPinOpen] = useState(false);
+  const [staged, setStaged] = useState<PickedSource[]>([]);
+  const [tierMenuOpen, setTierMenuOpen] = useState(false);
   const [sendError, setSendError] = useState<string | null>(null);
-  const [expandedTools, setExpandedTools] = useState<ReadonlySet<string>>(new Set());
+  const [sending, setSending] = useState(false);
 
   const scrollRef = useRef<ScrollViewInstance | null>(null);
-  const abortRef = useRef<AbortController | null>(null);
-  const historyRef = useRef<AiChatMessage[]>(chat.messages);
-  const streamRef = useRef('');
-  const confirmResolveRef = useRef<((allowed: boolean) => void) | null>(null);
-  const pinResolveRef = useRef<((pin: string | null) => void) | null>(null);
-  const propsRef = useRef(props);
-  propsRef.current = props;
-  const chatIdRef = useRef(chat.id);
-  chatIdRef.current = chat.id;
-
-  // Keep the local history mirror aligned when idle (chat switches,
-  // renames, external appends from a completed turn).
-  useEffect(() => {
-    if (!abortRef.current) historyRef.current = chat.messages;
-  }, [chat.id, chat.messages]);
+  const turns = useMemo(() => buildTurns(chat.messages), [chat.messages]);
+  const showTrailing = props.running || Boolean(props.streamingText);
+  const modelLabel = settings.provider === 'openrouter' ? settings.openrouterModel : settings.googleModel;
+  const providerLabel = settings.provider === 'openrouter' ? 'OpenRouter' : 'Google AI Studio';
 
   useEffect(() => {
     scrollRef.current?.scrollToEnd({ animated: true });
-  }, [chat.messages.length, streamText, pendingConfirm, liveTools.length, pinOpen]);
+  }, [chat.messages.length, props.streamingText, props.liveTools.length]);
 
-  // Register the PIN prompt for the executor's prepare_sync.
+  // Keep the latest messages visible when the keyboard opens.
   useEffect(() => {
-    const requester = (): Promise<string | null> =>
-      new Promise((resolve) => {
-        pinResolveRef.current = resolve;
-        setPinText('');
-        setPinOpen(true);
-      });
-    propsRef.current.onRegisterPinRequester(requester);
-    return () => {
-      pinResolveRef.current?.(null);
-      pinResolveRef.current = null;
-      setPinOpen(false);
-      propsRef.current.onRegisterPinRequester(null);
-    };
+    const sub = Keyboard.addListener('keyboardDidShow', () => {
+      setTimeout(() => scrollRef.current?.scrollToEnd({ animated: true }), 60);
+    });
+    return () => sub.remove();
   }, []);
 
-  const answerConfirm = (allowed: boolean): void => {
-    const resolve = confirmResolveRef.current;
-    confirmResolveRef.current = null;
-    setPendingConfirm(null);
-    resolve?.(allowed);
-  };
-
-  const answerPin = (pin: string | null): void => {
-    const resolve = pinResolveRef.current;
-    pinResolveRef.current = null;
-    setPinOpen(false);
-    setPinText('');
-    resolve?.(pin && pin.trim() ? pin.trim() : null);
-  };
-
-  const stopRun = (): void => {
-    abortRef.current?.abort();
-    answerConfirm(false);
-    if (pinResolveRef.current) answerPin(null);
-  };
-
-  const appendLocal = (msgs: readonly AiChatMessage[]): void => {
-    historyRef.current = [...historyRef.current, ...msgs];
-    propsRef.current.onMessagesAppended(chatIdRef.current, msgs);
-  };
-
-  const handleEvent = (event: AgentEvent): void => {
-    if (event.type === 'tool-start') {
-      streamRef.current = '';
-      setStreamText('');
-      setLiveTools((prev) => [...prev.filter((t) => t.call.id !== event.call.id), { call: event.call, status: 'running' }]);
-    } else if (event.type === 'tool-done') {
-      setLiveTools((prev) =>
-        prev.map((t) => (t.call.id === event.call.id ? { ...t, status: event.ok ? 'running' : 'error', summary: event.summary } : t)),
-      );
-      if (!event.ok) {
-        setTimeout(() => setLiveTools((prev) => prev.filter((t) => t.call.id !== event.call.id)), 4000);
-      }
-    } else {
-      setLiveTools((prev) => prev.filter((t) => t.call.id !== event.call.id));
-    }
-  };
-
-  const send = async (rawText: string): Promise<void> => {
-    const text = rawText.trim();
-    if (!text || running) return;
-    const model = settings.provider === 'openrouter' ? settings.openrouterModel : settings.googleModel;
-    if (!model) {
-      setSendError('مدلی انتخاب نشده است. از تنظیمات، مدل را انتخاب کنید.');
-      return;
-    }
-    const apiKey = await propsRef.current.getApiKey();
-    if (!apiKey) {
-      setSendError('کلید API وارد نشده است. از تنظیمات کلید ارائه‌دهنده را وارد کنید.');
-      return;
-    }
-    setSendError(null);
-    setDraft('');
-    const controller = new AbortController();
-    abortRef.current = controller;
-    setRunning(true);
-    streamRef.current = '';
-    setStreamText('');
-    setLiveTools([]);
-
-    const userMsg: AiChatMessage = { id: newAiId('msg'), role: 'user', content: text, ts: Date.now() };
-    appendLocal([userMsg]);
-
-    const authorize = (call: ToolCall): Promise<boolean> => {
-      const def = TOOL_MAP.get(call.name);
-      if (!def || !needsConfirmation(propsRef.current.tier, def.category)) {
-        return Promise.resolve(true);
-      }
-      return new Promise<boolean>((resolve) => {
-        confirmResolveRef.current = resolve;
-        let lines: string[] | null = null;
-        try {
-          lines = propsRef.current.describeTool(call);
-        } catch {
-          lines = null;
-        }
-        setPendingConfirm({ call, lines, resolve });
-      });
-    };
-
+  const attach = async (): Promise<void> => {
     try {
-      await runAgentTurn(historyRef.current, {
-        provider: settings.provider,
-        model,
-        apiKey,
-        tier: propsRef.current.tier,
-        signal: controller.signal,
-        executeTool: (call) => propsRef.current.executeTool(call),
-        authorize,
-        onTextDelta: (delta) => {
-          streamRef.current += delta;
-          setStreamText(streamRef.current);
-        },
-        onEvent: handleEvent,
-        onAppend: (msg) => {
-          if (msg.role === 'assistant') {
-            streamRef.current = '';
-            setStreamText('');
-          }
-          appendLocal([msg]);
-        },
+      const picked = await pickFiles();
+      if (!picked || picked.length === 0) return;
+      setStaged((prev) => {
+        const seen = new Set(prev.map((p) => p.uri));
+        return [...prev, ...picked.filter((p) => !seen.has(p.uri))];
       });
-    } catch (e) {
-      const message = e instanceof Error ? e.message : String(e);
-      appendLocal([
-        {
-          id: newAiId('msg'),
-          role: 'assistant',
-          content: `ارسال پیام ناموفق بود.\n\n${message}`,
-          ts: Date.now(),
-        },
-      ]);
-    } finally {
-      abortRef.current = null;
-      setRunning(false);
-      setLiveTools([]);
-      setPendingConfirm(null);
-      confirmResolveRef.current = null;
+      setSendError(null);
+    } catch {
+      setSendError('انتخاب فایل ناموفق بود؛ دوباره تلاش کنید.');
     }
   };
 
-  const modelLabel =
-    settings.provider === 'openrouter' ? settings.openrouterModel : settings.googleModel;
-  const providerLabel = settings.provider === 'openrouter' ? 'OpenRouter' : 'Google AI Studio';
-  const confirmDef = pendingConfirm ? TOOL_MAP.get(pendingConfirm.call.name) : undefined;
+  const send = async (): Promise<void> => {
+    const text = draft.trim();
+    if ((!text && staged.length === 0) || sending || props.running) return;
+    setSending(true);
+    setSendError(null);
+    try {
+      await props.onSend(text, staged);
+      setDraft('');
+      setStaged([]);
+    } catch (e) {
+      setSendError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setSending(false);
+    }
+  };
+
+  const tierMeta = TIER_META[props.tier];
 
   return (
     <KeyboardAvoidingView
       style={styles.root}
-      behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+      behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
     >
       <View style={styles.header}>
-        <AnimatedPressable accessibilityLabel="بازگشت" onPress={props.onBack} style={styles.headerButton}>
+        <Pressable accessibilityLabel="بازگشت" onPress={props.onBack} style={styles.headerButton}>
           <ChevronRight size={22} color={theme.text} strokeWidth={2.2} />
-        </AnimatedPressable>
+        </Pressable>
         <View style={styles.headerTextWrap}>
           <Text style={styles.headerTitle} numberOfLines={1}>{chat.title}</Text>
           <Text style={styles.headerSub} numberOfLines={1}>
-            {providerLabel}
-            {modelLabel ? ` · ${modelLabel}` : ' · مدلی انتخاب نشده'}
+            {`${providerLabel} · ${modelLabel ? ltr(modelLabel) : 'مدلی انتخاب نشده است'}`}
           </Text>
         </View>
-        <AnimatedPressable accessibilityLabel="گفتگوهای قبلی" onPress={props.onOpenHistory} style={styles.headerButton}>
+        <Pressable accessibilityLabel="گفتگوهای قبلی" onPress={props.onOpenHistory} style={styles.headerButton}>
           <History size={19} color={theme.text} strokeWidth={2} />
-        </AnimatedPressable>
-        <AnimatedPressable accessibilityLabel="گفتگوی تازه" onPress={props.onNewChat} style={styles.headerButton}>
+        </Pressable>
+        <Pressable accessibilityLabel="گفتگوی تازه" onPress={props.onNewChat} style={styles.headerButton}>
           <Plus size={20} color={theme.text} strokeWidth={2.2} />
-        </AnimatedPressable>
-      </View>
-
-      <View style={styles.tierRow}>
-        <Text style={styles.tierLabel}>سطح دسترسی:</Text>
-        {TIER_CHIPS.map((chip) => {
-          const active = props.tier === chip.tier;
-          const isOverride = chat.tier !== null && chat.tier === chip.tier;
-          const isDefault = chat.tier === null && settings.defaultTier === chip.tier;
-          return (
-            <Pressable
-              key={chip.tier}
-              accessibilityRole="button"
-              accessibilityState={{ selected: active }}
-              onPress={() => props.onTierChange(isDefault ? props.tier : chip.tier)}
-              style={[styles.tierChip, active ? styles.tierChipActive : null]}
-            >
-              <Text style={[styles.tierChipText, active ? styles.tierChipTextActive : null]}>
-                {chip.label}
-                {isOverride ? ' *' : ''}
-              </Text>
-            </Pressable>
-          );
-        })}
-        <AnimatedPressable accessibilityLabel="تنظیمات دستیار" onPress={props.onOpenSettings} style={styles.headerButtonSmall}>
-          <SettingsIcon size={17} color={theme.muted} strokeWidth={2} />
-        </AnimatedPressable>
+        </Pressable>
       </View>
 
       <ScrollView
@@ -353,24 +237,31 @@ export function AiChatScreen(props: AiChatScreenProps): JSX.Element {
         contentContainerStyle={styles.messages}
         showsVerticalScrollIndicator={false}
         keyboardShouldPersistTaps="handled"
+        onContentSizeChange={() => {
+          if (props.running) scrollRef.current?.scrollToEnd({ animated: false });
+        }}
       >
-        {chat.messages.length === 0 && !streamText ? (
+        {turns.length === 0 && !showTrailing ? (
           <FadeRise>
-            <View style={styles.emptyCard}>
-              <Sparkles size={28} color={theme.accent} strokeWidth={1.8} />
+            <View style={styles.empty}>
+              <View style={styles.emptyRule} />
+              <Sparkles size={26} color={theme.accent} strokeWidth={1.8} />
               <Text style={styles.emptyTitle}>دستیار کتابخانهٔ درس‌پک</Text>
               <Text style={styles.emptyHint}>
-                کتابخانه‌ات را جست‌وجو می‌کند، متن فایل‌ها را می‌خواند، دسته‌بندی و ویرایش می‌کند و با
-                اجازهٔ تو از پوشه‌های گوشی هم فایل می‌آورد. سطح «سخت‌گیر» یعنی هر ویرایشی اول از تو
-                تأیید می‌گیرد.
+                کتابخانه‌ات را جست‌وجو می‌کند، متن فایل‌ها را می‌خواند و دسته‌بندی‌شان می‌کند. با
+                گیرهٔ کاغذ می‌توانی فایل تازه پیوست کنی تا به کتابخانه افزوده شود؛ سطح دسترسی را هم از
+                نوار نوشتن می‌شود عوض کرد.
               </Text>
               <View style={styles.suggestionWrap}>
                 {SUGGESTIONS.map((s) => (
                   <Pressable
                     key={s}
                     accessibilityRole="button"
-                    onPress={() => void send(s)}
-                    style={styles.suggestionChip}
+                    disabled={props.running}
+                    onPress={() => void props.onSend(s, []).catch((e: unknown) => {
+                      setSendError(e instanceof Error ? e.message : String(e));
+                    })}
+                    style={styles.suggestionRow}
                   >
                     <Text style={styles.suggestionText}>{s}</Text>
                   </Pressable>
@@ -380,83 +271,45 @@ export function AiChatScreen(props: AiChatScreenProps): JSX.Element {
           </FadeRise>
         ) : null}
 
-        {chat.messages.map((msg) => {
-          if (msg.role === 'tool') {
-            const summary = toolResultSummary(msg.content);
-            const expanded = expandedTools.has(msg.id);
-            return (
-              <FadeRise key={msg.id} rise={8}>
-                <Pressable
-                  accessibilityRole="button"
-                  onPress={() =>
-                    setExpandedTools((prev) => {
-                      const next = new Set(prev);
-                      if (next.has(msg.id)) next.delete(msg.id);
-                      else next.add(msg.id);
-                      return next;
-                    })
-                  }
-                  style={[styles.toolRow, summary.isError ? styles.toolRowError : null]}
-                >
-                  <Wrench size={14} color={summary.isError ? theme.danger : theme.muted} strokeWidth={2} />
-                  <View style={styles.toolTextWrap}>
-                    <Text style={styles.toolTitle}>{toolLabel(msg.name ?? '')}</Text>
-                    {summary.text ? (
-                      <Text style={styles.toolSummary} numberOfLines={expanded ? undefined : 2}>
-                        {summary.text}
-                      </Text>
-                    ) : null}
-                    {expanded && msg.content ? (
-                      <Text selectable style={styles.toolFull}>{msg.content}</Text>
-                    ) : null}
-                  </View>
-                </Pressable>
-              </FadeRise>
-            );
-          }
-          const isUser = msg.role === 'user';
-          return (
-            <FadeRise key={msg.id} rise={8}>
-              <View style={[styles.bubbleRow, isUser ? styles.bubbleRowUser : styles.bubbleRowAssistant]}>
-                <View style={[styles.bubble, isUser ? styles.bubbleUser : styles.bubbleAssistant]}>
-                  <Text selectable style={[styles.bubbleText, isUser ? styles.bubbleTextUser : null]}>
-                    {msg.content ?? ''}
+        {turns.map((turn) =>
+          turn.kind === 'user' ? (
+            <FadeRise key={turn.key} rise={8}>
+              <View style={styles.userRow}>
+                <View style={styles.userBubble}>
+                  <Text selectable style={[styles.userText, { textAlign: alignFor(turn.msg.content ?? '') }]}>
+                    {turn.msg.content ?? ''}
                   </Text>
                 </View>
               </View>
             </FadeRise>
-          );
-        })}
+          ) : (
+            <FadeRise key={turn.key} rise={8}>
+              <AssistantTurnView
+                texts={turn.texts}
+                steps={turn.steps}
+                liveSteps={[]}
+                theme={theme}
+                styles={styles}
+              />
+            </FadeRise>
+          ),
+        )}
 
-        {streamText ? (
-          <View style={[styles.bubbleRow, styles.bubbleRowAssistant]}>
-            <View style={[styles.bubble, styles.bubbleAssistant]}>
-              <Text selectable style={styles.bubbleText}>{streamText}</Text>
-            </View>
-          </View>
-        ) : null}
-
-        {liveTools.map((tool) => (
-          <View key={tool.call.id} style={styles.liveToolRow}>
-            <ActivityIndicator size="small" color={theme.accent} />
-            <Text style={styles.liveToolText}>
-              {toolLabel(tool.call.name)}
-              {tool.summary ? ` — ${tool.summary}` : '…'}
-            </Text>
-          </View>
-        ))}
-
-        {running && !pendingConfirm && !pinOpen && liveTools.length === 0 && !streamText ? (
-          <View style={styles.liveToolRow}>
-            <ActivityIndicator size="small" color={theme.accent} />
-            <Text style={styles.liveToolText}>دستیار در حال فکر کردن است…</Text>
-          </View>
+        {showTrailing ? (
+          <AssistantTurnView
+            texts={props.streamingText ? [props.streamingText] : []}
+            steps={[]}
+            liveSteps={props.liveTools}
+            thinking={props.liveTools.length === 0 && !props.streamingText}
+            theme={theme}
+            styles={styles}
+          />
         ) : null}
       </ScrollView>
 
       {sendError ? (
         <View style={styles.errorBar}>
-          <Text style={styles.errorBarText}>{sendError}</Text>
+          <Text style={[styles.errorBarText, { textAlign: alignFor(sendError) }]}>{sendError}</Text>
           <Pressable accessibilityRole="button" onPress={props.onOpenSettings} style={styles.errorBarButton}>
             <Text style={styles.errorBarButtonText}>تنظیمات</Text>
           </Pressable>
@@ -466,123 +319,195 @@ export function AiChatScreen(props: AiChatScreenProps): JSX.Element {
         </View>
       ) : null}
 
-      {pendingConfirm ? (
-        <FadeRise rise={10}>
-          <View style={styles.confirmCard}>
-            <Text style={styles.confirmTitle}>
-              تأیید: {confirmDef?.labelFa ?? toolLabel(pendingConfirm.call.name)}
-            </Text>
-            {pendingConfirm.lines && pendingConfirm.lines.length > 0 ? (
-              pendingConfirm.lines.map((line, i) => (
-                <Text key={i} style={styles.confirmLine} numberOfLines={4}>{line}</Text>
-              ))
-            ) : (
-              <Text style={styles.confirmLine} numberOfLines={6}>
-                {clip(JSON.stringify(pendingConfirm.call.args ?? {}, null, 1), 500)}
-              </Text>
-            )}
-            <View style={styles.confirmButtons}>
-              <Pressable
-                accessibilityRole="button"
-                onPress={() => answerConfirm(true)}
-                style={[styles.confirmButton, styles.confirmButtonYes]}
-              >
-                <Check size={16} color={theme.onAccent} strokeWidth={2.4} />
-                <Text style={styles.confirmButtonYesText}>انجام بده</Text>
-              </Pressable>
-              <Pressable
-                accessibilityRole="button"
-                onPress={() => answerConfirm(false)}
-                style={[styles.confirmButton, styles.confirmButtonNo]}
-              >
-                <X size={16} color={theme.danger} strokeWidth={2.4} />
-                <Text style={styles.confirmButtonNoText}>نه، انجام نده</Text>
-              </Pressable>
-            </View>
-          </View>
-        </FadeRise>
-      ) : null}
-
-      {pinOpen ? (
-        <FadeRise rise={10}>
-          <View style={styles.confirmCard}>
-            <View style={styles.pinTitleRow}>
-              <KeyRound size={17} color={theme.accent} strokeWidth={2} />
-              <Text style={styles.confirmTitle}>پین همگام‌سازی</Text>
-            </View>
-            <Text style={styles.confirmLine}>
-              پین پنجرهٔ اشتراک‌گذاری رایانه را اینجا وارد کنید. پین فقط برای همین همگام‌سازی استفاده
-              می‌شود، ذخیره نمی‌شود و به مدل هم نشان داده نمی‌شود.
-            </Text>
-            <TextInput
-              value={pinText}
-              onChangeText={setPinText}
-              placeholder="پین رایانه…"
-              placeholderTextColor={theme.faint}
-              secureTextEntry
-              keyboardType="number-pad"
-              autoCapitalize="none"
-              autoCorrect={false}
-              textAlign="center"
-              style={styles.pinInput}
-            />
-            <View style={styles.confirmButtons}>
-              <Pressable
-                accessibilityRole="button"
-                disabled={!pinText.trim()}
-                onPress={() => answerPin(pinText)}
-                style={[styles.confirmButton, styles.confirmButtonYes, !pinText.trim() ? styles.confirmButtonDisabled : null]}
-              >
-                <Check size={16} color={theme.onAccent} strokeWidth={2.4} />
-                <Text style={styles.confirmButtonYesText}>ادامه</Text>
-              </Pressable>
-              <Pressable
-                accessibilityRole="button"
-                onPress={() => answerPin(null)}
-                style={[styles.confirmButton, styles.confirmButtonNo]}
-              >
-                <X size={16} color={theme.danger} strokeWidth={2.4} />
-                <Text style={styles.confirmButtonNoText}>لغو همگام‌سازی</Text>
-              </Pressable>
-            </View>
-          </View>
-        </FadeRise>
-      ) : null}
-
-      <View style={styles.composerRow}>
-        <TextInput
-          value={draft}
-          onChangeText={setDraft}
-          placeholder="از دستیار بپرسید… مثلاً فایل‌های فصل ۳ ریاضی را پیدا کن"
-          placeholderTextColor={theme.faint}
-          multiline
-          textAlign="right"
-          editable={!running}
-          style={styles.composerInput}
-          onSubmitEditing={() => void send(draft)}
+      {tierMenuOpen ? (
+        <Pressable
+          accessibilityLabel="بستن منوی سطح دسترسی"
+          onPress={() => setTierMenuOpen(false)}
+          style={styles.menuBackdrop}
         />
-        {running ? (
-          <Pressable accessibilityLabel="توقف" onPress={stopRun} style={[styles.sendButton, styles.stopButton]}>
-            <Square size={17} color={theme.danger} strokeWidth={2.2} />
-          </Pressable>
-        ) : (
-          <Pressable
-            accessibilityLabel="ارسال"
-            disabled={!draft.trim()}
-            onPress={() => void send(draft)}
-            style={[styles.sendButton, !draft.trim() ? styles.sendButtonDisabled : null]}
-          >
-            <Send size={18} color={theme.onAccent} strokeWidth={2.2} />
-          </Pressable>
-        )}
-      </View>
-      {running ? (
-        <Text style={styles.runningHint}>دستیار در حال کار است — با دکمهٔ توقف می‌شود متوقفش کرد.</Text>
       ) : null}
-      <Text style={styles.footerMeta}>
-        {persianDigits(String(chat.messages.length))} پیام در این گفتگو
-      </Text>
+
+      <View style={styles.composerWrap}>
+        {tierMenuOpen ? (
+          <View style={styles.tierMenu}>
+            {TIER_ORDER.map((tier) => {
+              const meta = TIER_META[tier];
+              const active = props.tier === tier;
+              return (
+                <Pressable
+                  key={tier}
+                  accessibilityRole="radio"
+                  accessibilityState={{ selected: active }}
+                  onPress={() => {
+                    props.onTierChange(tier);
+                    setTierMenuOpen(false);
+                  }}
+                  style={[styles.tierMenuRow, active ? styles.tierMenuRowActive : null]}
+                >
+                  <View style={[styles.tierMenuIcon, { backgroundColor: active ? theme.accentDim : theme.surface2 }]}>
+                    <TierIcon tier={tier} size={17} color={tierColor(tier, theme)} />
+                  </View>
+                  <View style={styles.tierMenuTextWrap}>
+                    <Text style={styles.tierMenuLabel}>{meta.label}</Text>
+                    <Text style={styles.tierMenuHint}>{meta.hint}</Text>
+                  </View>
+                  {active ? <Check size={17} color={theme.accent} strokeWidth={2.4} /> : null}
+                </Pressable>
+              );
+            })}
+          </View>
+        ) : null}
+
+        {staged.length > 0 ? (
+          <View style={styles.stagedRow}>
+            {staged.map((file) => (
+              <View key={file.uri} style={styles.stagedChip}>
+                <Text style={styles.stagedName} numberOfLines={1}>{ltr(file.name)}</Text>
+                <Pressable
+                  accessibilityLabel="حذف پیوست"
+                  disabled={props.running}
+                  onPress={() => setStaged((prev) => prev.filter((p) => p.uri !== file.uri))}
+                  style={styles.stagedRemove}
+                >
+                  <X size={13} color={theme.muted} strokeWidth={2.4} />
+                </Pressable>
+              </View>
+            ))}
+          </View>
+        ) : null}
+
+        <View style={styles.composerRow}>
+          <Pressable
+            accessibilityLabel="پیوست کردن فایل"
+            disabled={props.running || sending}
+            onPress={() => void attach()}
+            style={[styles.composerIconButton, staged.length > 0 ? styles.composerIconButtonActive : null]}
+          >
+            <Paperclip size={19} color={staged.length > 0 ? theme.accent : theme.muted} strokeWidth={2} />
+          </Pressable>
+          <TextInput
+            value={draft}
+            onChangeText={setDraft}
+            placeholder="از دستیار بپرسید…"
+            placeholderTextColor={theme.faint}
+            multiline
+            textAlign="right"
+            editable={!props.running}
+            style={styles.composerInput}
+            onSubmitEditing={() => void send()}
+          />
+          <Pressable
+            accessibilityLabel={`سطح دسترسی: ${tierMeta.label}`}
+            accessibilityState={{ expanded: tierMenuOpen }}
+            onPress={() => setTierMenuOpen((open) => !open)}
+            style={styles.tierButton}
+          >
+            <TierIcon tier={props.tier} size={16} color={tierColor(props.tier, theme)} />
+            <Text style={styles.tierButtonText}>{tierMeta.label}</Text>
+            <ChevronUp size={14} color={theme.muted} strokeWidth={2.2} />
+          </Pressable>
+          {props.running ? (
+            <Pressable accessibilityLabel="توقف دستیار" onPress={props.onStop} style={[styles.sendButton, styles.stopButton]}>
+              <Square size={16} color={theme.danger} strokeWidth={2.2} />
+            </Pressable>
+          ) : (
+            <Pressable
+              accessibilityLabel="ارسال"
+              disabled={(!draft.trim() && staged.length === 0) || sending}
+              onPress={() => void send()}
+              style={[styles.sendButton, !draft.trim() && staged.length === 0 ? styles.sendButtonDisabled : null]}
+            >
+              <Send size={17} color={theme.onAccent} strokeWidth={2.2} />
+            </Pressable>
+          )}
+        </View>
+      </View>
     </KeyboardAvoidingView>
+  );
+}
+
+function AssistantTurnView({
+  texts,
+  steps,
+  liveSteps,
+  thinking,
+  theme,
+  styles,
+}: {
+  texts: readonly string[];
+  steps: readonly Step[];
+  liveSteps: readonly AiLiveTool[];
+  thinking?: boolean;
+  theme: ThemeTokens;
+  styles: ReturnType<typeof createStyles>;
+}): JSX.Element {
+  const hasSteps = steps.length > 0 || liveSteps.length > 0;
+  return (
+    <View style={styles.turnRow}>
+      <View style={styles.turnSpine} />
+      <View style={styles.turnBody}>
+        {texts.map((text, i) => (
+          <Text key={i} selectable style={[styles.assistantText, { textAlign: alignFor(text) }]}>
+            {text}
+          </Text>
+        ))}
+        {thinking ? (
+          <View style={styles.stepRow}>
+            <ActivityIndicator size="small" color={theme.accent} />
+            <Text style={styles.stepLabel}>دستیار در حال فکر کردن است</Text>
+          </View>
+        ) : null}
+        {hasSteps ? (
+          <View style={styles.steps}>
+            {steps.map((step) => (
+              <View key={step.id} style={styles.stepRow}>
+                {step.summary.isError ? (
+                  <X size={15} color={theme.danger} strokeWidth={2.4} />
+                ) : (
+                  <Check size={15} color={theme.success} strokeWidth={2.4} />
+                )}
+                <View style={styles.stepTextWrap}>
+                  <Text style={styles.stepLabel}>{TOOL_MAP.get(step.name)?.labelFa ?? step.name}</Text>
+                  {step.summary.headline ? (
+                    <Text
+                      selectable
+                      style={[
+                        styles.stepHeadline,
+                        { textAlign: alignFor(step.summary.headline) },
+                      ]}
+                    >
+                      {step.summary.headline}
+                    </Text>
+                  ) : null}
+                  {step.summary.lines.map((line, i) => (
+                    <Text
+                      key={i}
+                      selectable
+                      numberOfLines={3}
+                      style={[styles.stepLine, { textAlign: alignFor(line) }]}
+                    >
+                      {/^[A-Za-z0-9_]/.test(line) ? ltr(line) : line}
+                    </Text>
+                  ))}
+                </View>
+              </View>
+            ))}
+            {liveSteps.map((step) => (
+              <View key={step.id} style={styles.stepRow}>
+                {step.status === 'error' ? (
+                  <X size={15} color={theme.danger} strokeWidth={2.4} />
+                ) : (
+                  <ActivityIndicator size="small" color={theme.accent} />
+                )}
+                <View style={styles.stepTextWrap}>
+                  <Text style={styles.stepLabel}>{TOOL_MAP.get(step.name)?.labelFa ?? step.name}</Text>
+                </View>
+              </View>
+            ))}
+          </View>
+        ) : null}
+      </View>
+    </View>
   );
 }
 
@@ -598,7 +523,6 @@ function createStyles(theme: ThemeTokens) {
       borderBottomWidth: 1,
     },
     headerButton: { width: 42, height: 42, alignItems: 'center', justifyContent: 'center' },
-    headerButtonSmall: { padding: theme.spacing.xs },
     headerTextWrap: { flex: 1, paddingHorizontal: theme.spacing.sm },
     headerTitle: {
       color: theme.text,
@@ -612,53 +536,23 @@ function createStyles(theme: ThemeTokens) {
       fontSize: 11,
       textAlign: 'right',
     },
-    tierRow: {
-      flexDirection: 'row-reverse',
-      alignItems: 'center',
-      gap: theme.spacing.xs,
-      paddingHorizontal: theme.spacing.md,
-      paddingVertical: theme.spacing.sm,
-      borderBottomColor: theme.borderSoft,
-      borderBottomWidth: 1,
-    },
-    tierLabel: {
-      color: theme.muted,
-      fontFamily: theme.font.regular,
-      fontSize: 12,
-      textAlign: 'right',
-    },
-    tierChip: {
-      minHeight: 34,
-      justifyContent: 'center',
-      paddingHorizontal: theme.spacing.sm,
-      borderRadius: theme.radius.pill,
-      backgroundColor: theme.surface2,
-    },
-    tierChipActive: { backgroundColor: theme.accentDim },
-    tierChipText: {
-      color: theme.muted,
-      fontFamily: theme.font.medium,
-      fontSize: 12,
-    },
-    tierChipTextActive: { color: theme.text },
     messages: {
       paddingHorizontal: theme.spacing.md,
       paddingVertical: theme.spacing.md,
-      gap: theme.spacing.sm,
+      gap: theme.spacing.md,
       paddingBottom: theme.spacing.lg,
     },
-    emptyCard: {
-      backgroundColor: theme.surface,
-      borderRadius: theme.radius.lg,
-      padding: theme.spacing.lg,
+    empty: {
       alignItems: 'center',
       gap: theme.spacing.sm,
-      marginTop: theme.spacing.md,
+      paddingTop: theme.spacing.xl,
+      paddingHorizontal: theme.spacing.sm,
     },
+    emptyRule: { width: 36, height: 3, borderRadius: 2, backgroundColor: theme.accent },
     emptyTitle: {
       color: theme.text,
       fontFamily: theme.font.semiBold,
-      fontSize: 16,
+      fontSize: 17,
       textAlign: 'center',
     },
     emptyHint: {
@@ -668,9 +562,9 @@ function createStyles(theme: ThemeTokens) {
       lineHeight: 23,
       textAlign: 'center',
     },
-    suggestionWrap: { alignSelf: 'stretch', gap: theme.spacing.xs, marginTop: theme.spacing.sm },
-    suggestionChip: {
-      backgroundColor: theme.surface2,
+    suggestionWrap: { alignSelf: 'stretch', gap: theme.spacing.xs, marginTop: theme.spacing.md },
+    suggestionRow: {
+      backgroundColor: theme.surface,
       borderRadius: theme.radius.md,
       paddingHorizontal: theme.spacing.md,
       paddingVertical: theme.spacing.sm,
@@ -682,71 +576,70 @@ function createStyles(theme: ThemeTokens) {
       lineHeight: 22,
       textAlign: 'right',
     },
-    bubbleRow: { flexDirection: 'row' },
-    bubbleRowUser: { justifyContent: 'flex-start', flexDirection: 'row-reverse' },
-    bubbleRowAssistant: { justifyContent: 'flex-start' },
-    bubble: {
-      maxWidth: '88%',
+    userRow: { flexDirection: 'row-reverse', justifyContent: 'flex-start' },
+    userBubble: {
+      maxWidth: '86%',
+      backgroundColor: theme.primary,
       borderRadius: theme.radius.lg,
+      borderBottomLeftRadius: theme.radius.sm,
       paddingHorizontal: theme.spacing.md,
       paddingVertical: theme.spacing.sm,
     },
-    bubbleUser: { backgroundColor: theme.primary, borderBottomLeftRadius: theme.radius.sm },
-    bubbleAssistant: { backgroundColor: theme.surface2, borderBottomRightRadius: theme.radius.sm },
-    bubbleText: {
+    userText: {
       color: theme.text,
       fontFamily: theme.font.regular,
       fontSize: 14,
       lineHeight: 24,
-      textAlign: 'left',
     },
-    bubbleTextUser: { color: theme.text, textAlign: 'right' },
-    toolRow: {
+    turnRow: {
+      flexDirection: 'row-reverse',
+      alignItems: 'stretch',
+      gap: theme.spacing.sm,
+    },
+    turnSpine: {
+      width: 3,
+      borderRadius: 2,
+      backgroundColor: theme.accentDim,
+    },
+    turnBody: { flex: 1, gap: theme.spacing.xs },
+    assistantText: {
+      color: theme.text,
+      fontFamily: theme.font.regular,
+      fontSize: 14.5,
+      lineHeight: 25,
+    },
+    steps: {
+      borderTopColor: theme.borderSoft,
+      borderTopWidth: 1,
+      marginTop: theme.spacing.xs,
+      paddingTop: theme.spacing.sm,
+      gap: theme.spacing.sm,
+    },
+    stepRow: {
       flexDirection: 'row-reverse',
       alignItems: 'flex-start',
       gap: theme.spacing.sm,
-      backgroundColor: theme.surface,
-      borderRadius: theme.radius.md,
-      paddingHorizontal: theme.spacing.md,
-      paddingVertical: theme.spacing.sm,
-      borderWidth: 1,
-      borderColor: theme.borderSoft,
     },
-    toolRowError: { borderColor: theme.danger },
-    toolTextWrap: { flex: 1 },
-    toolTitle: {
+    stepTextWrap: { flex: 1 },
+    stepLabel: {
       color: theme.muted,
       fontFamily: theme.font.medium,
       fontSize: 12,
       textAlign: 'right',
     },
-    toolSummary: {
-      color: theme.muted,
+    stepHeadline: {
+      color: theme.text,
       fontFamily: theme.font.regular,
-      fontSize: 12,
-      lineHeight: 20,
-      textAlign: 'left',
-      marginTop: 2,
+      fontSize: 13.5,
+      lineHeight: 22,
+      marginTop: 1,
     },
-    toolFull: {
-      color: theme.faint,
-      fontFamily: theme.font.regular,
-      fontSize: 11,
-      lineHeight: 18,
-      textAlign: 'left',
-      marginTop: theme.spacing.xs,
-    },
-    liveToolRow: {
-      flexDirection: 'row-reverse',
-      alignItems: 'center',
-      gap: theme.spacing.sm,
-      paddingHorizontal: theme.spacing.xs,
-    },
-    liveToolText: {
+    stepLine: {
       color: theme.muted,
       fontFamily: theme.font.regular,
       fontSize: 12.5,
-      textAlign: 'right',
+      lineHeight: 20,
+      marginTop: 1,
     },
     errorBar: {
       flexDirection: 'row-reverse',
@@ -765,98 +658,121 @@ function createStyles(theme: ThemeTokens) {
       fontFamily: theme.font.regular,
       fontSize: 12.5,
       lineHeight: 20,
-      textAlign: 'right',
     },
-    errorBarButton: {
-      minHeight: 36,
-      justifyContent: 'center',
-      paddingHorizontal: theme.spacing.sm,
-    },
+    errorBarButton: { minHeight: 36, justifyContent: 'center', paddingHorizontal: theme.spacing.sm },
     errorBarButtonText: {
       color: theme.danger,
       fontFamily: theme.font.semiBold,
       fontSize: 13,
     },
     smallIconButton: { padding: theme.spacing.xs },
-    confirmCard: {
-      marginHorizontal: theme.spacing.md,
-      marginBottom: theme.spacing.sm,
+    menuBackdrop: {
+      position: 'absolute',
+      top: 0,
+      left: 0,
+      right: 0,
+      bottom: 0,
+      zIndex: 20,
+    },
+    composerWrap: {
+      position: 'relative',
+      borderTopColor: theme.borderSoft,
+      borderTopWidth: 1,
+      paddingHorizontal: theme.spacing.md,
+      paddingTop: theme.spacing.sm,
+      paddingBottom: theme.spacing.sm,
+      backgroundColor: theme.background,
+      zIndex: 21,
+    },
+    tierMenu: {
+      position: 'absolute',
+      bottom: 84,
+      right: theme.spacing.md,
+      minWidth: 270,
+      maxWidth: 330,
       backgroundColor: theme.surface,
       borderRadius: theme.radius.lg,
       borderWidth: 1,
-      borderColor: theme.accent,
-      padding: theme.spacing.md,
+      borderColor: theme.border,
+      padding: theme.spacing.xs,
+      shadowColor: theme.text,
+      shadowOpacity: 0.2,
+      shadowRadius: 14,
+      shadowOffset: { width: 0, height: 6 },
+      elevation: 10,
+      zIndex: 30,
     },
-    confirmTitle: {
-      color: theme.text,
-      fontFamily: theme.font.semiBold,
-      fontSize: 14.5,
-      textAlign: 'right',
-      marginBottom: theme.spacing.xs,
-    },
-    pinTitleRow: {
+    tierMenuRow: {
       flexDirection: 'row-reverse',
       alignItems: 'center',
-      gap: theme.spacing.xs,
-      marginBottom: theme.spacing.xs,
-    },
-    confirmLine: {
-      color: theme.muted,
-      fontFamily: theme.font.regular,
-      fontSize: 13,
-      lineHeight: 22,
-      textAlign: 'right',
-      marginTop: 2,
-    },
-    pinInput: {
-      minHeight: 50,
-      backgroundColor: theme.surface2,
-      borderRadius: theme.radius.md,
-      color: theme.text,
-      fontFamily: theme.font.semiBold,
-      fontSize: 17,
-      letterSpacing: 2,
-      marginTop: theme.spacing.sm,
-      paddingHorizontal: theme.spacing.md,
-    },
-    confirmButtons: {
-      flexDirection: 'row-reverse',
       gap: theme.spacing.sm,
-      marginTop: theme.spacing.md,
+      paddingVertical: theme.spacing.sm,
+      paddingHorizontal: theme.spacing.sm,
+      borderRadius: theme.radius.md,
     },
-    confirmButton: {
-      flexDirection: 'row-reverse',
+    tierMenuRowActive: { backgroundColor: theme.surface2 },
+    tierMenuIcon: {
+      width: 36,
+      height: 36,
+      borderRadius: theme.radius.pill,
       alignItems: 'center',
       justifyContent: 'center',
-      gap: theme.spacing.xs,
-      minHeight: 46,
-      paddingHorizontal: theme.spacing.md,
-      borderRadius: theme.radius.md,
     },
-    confirmButtonYes: { backgroundColor: theme.accent },
-    confirmButtonYesText: {
-      color: theme.onAccent,
+    tierMenuTextWrap: { flex: 1 },
+    tierMenuLabel: {
+      color: theme.text,
       fontFamily: theme.font.semiBold,
       fontSize: 13.5,
+      textAlign: 'right',
     },
-    confirmButtonNo: { backgroundColor: theme.surface2 },
-    confirmButtonNoText: {
-      color: theme.danger,
-      fontFamily: theme.font.medium,
-      fontSize: 13.5,
+    tierMenuHint: {
+      color: theme.muted,
+      fontFamily: theme.font.regular,
+      fontSize: 11.5,
+      lineHeight: 18,
+      textAlign: 'right',
+      marginTop: 1,
     },
-    confirmButtonDisabled: { opacity: 0.45 },
+    stagedRow: {
+      flexDirection: 'row-reverse',
+      flexWrap: 'wrap',
+      gap: theme.spacing.xs,
+      marginBottom: theme.spacing.xs,
+    },
+    stagedChip: {
+      flexDirection: 'row-reverse',
+      alignItems: 'center',
+      gap: 2,
+      backgroundColor: theme.surface2,
+      borderRadius: theme.radius.pill,
+      paddingHorizontal: theme.spacing.sm,
+      paddingVertical: 4,
+      maxWidth: '100%',
+    },
+    stagedName: {
+      color: theme.text,
+      fontFamily: theme.font.regular,
+      fontSize: 12,
+      maxWidth: 180,
+    },
+    stagedRemove: { padding: 3 },
     composerRow: {
       flexDirection: 'row-reverse',
       alignItems: 'flex-end',
-      gap: theme.spacing.sm,
-      paddingHorizontal: theme.spacing.md,
-      paddingTop: theme.spacing.sm,
+      gap: theme.spacing.xs,
     },
+    composerIconButton: {
+      width: 44,
+      height: 44,
+      borderRadius: theme.radius.pill,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    composerIconButtonActive: { backgroundColor: theme.accentDim },
     composerInput: {
       flex: 1,
-      minHeight: 50,
-      maxHeight: 130,
+      minHeight: 44,
+      maxHeight: 120,
       backgroundColor: theme.surface,
       borderRadius: theme.radius.lg,
       paddingHorizontal: theme.spacing.md,
@@ -867,9 +783,23 @@ function createStyles(theme: ThemeTokens) {
       lineHeight: 22,
       textAlign: 'right',
     },
+    tierButton: {
+      flexDirection: 'row-reverse',
+      alignItems: 'center',
+      gap: 4,
+      minHeight: 44,
+      paddingHorizontal: theme.spacing.sm,
+      borderRadius: theme.radius.pill,
+      backgroundColor: theme.surface2,
+    },
+    tierButtonText: {
+      color: theme.text,
+      fontFamily: theme.font.medium,
+      fontSize: 12,
+    },
     sendButton: {
-      width: 50,
-      height: 50,
+      width: 44,
+      height: 44,
       borderRadius: theme.radius.pill,
       backgroundColor: theme.accent,
       alignItems: 'center',
@@ -877,22 +807,5 @@ function createStyles(theme: ThemeTokens) {
     },
     sendButtonDisabled: { opacity: 0.4 },
     stopButton: { backgroundColor: theme.dangerBg },
-    runningHint: {
-      color: theme.muted,
-      fontFamily: theme.font.regular,
-      fontSize: 11.5,
-      textAlign: 'right',
-      paddingHorizontal: theme.spacing.md,
-      marginTop: theme.spacing.xs,
-    },
-    footerMeta: {
-      color: theme.faint,
-      fontFamily: theme.font.regular,
-      fontSize: 11,
-      textAlign: 'right',
-      paddingHorizontal: theme.spacing.md,
-      paddingBottom: theme.spacing.sm,
-      marginTop: 2,
-    },
   });
 }

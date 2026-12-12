@@ -17,7 +17,7 @@ import { StatusBar } from 'expo-status-bar';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import * as Sharing from 'expo-sharing';
 import { Directory, File, Paths } from 'expo-file-system';
-import { X } from 'lucide-react-native';
+import { Sparkles, X } from 'lucide-react-native';
 import { flagFileIssues } from './core/dedupe';
 import { detectFromText } from './core/detect';
 import type { DetectionResult } from './core/detect';
@@ -88,14 +88,17 @@ import {
   saveSyncAddress,
 } from './settings/appSettings';
 import { loadAiSettings, saveAiDefaultTier, saveAiModel, saveAiProvider } from './ai/aiSettings';
-import { loadAiChats, saveAiChats, autoTitle } from './ai/chatStore';
+import { runAgentTurn, type AgentEvent } from './ai/agent';
+import { loadAiChats, saveAiChats, autoTitle, settleDanglingToolCalls } from './ai/chatStore';
 import { loadApiKey, saveApiKey } from './ai/keyStore';
 import { createLibraryToolExecutor, describeToolAction, type AiToolContext } from './ai/libraryTools';
-import type { AiAccessTier, AiChat, AiChatMessage, AiProviderId, AiSettings } from './ai/types';
+import { TOOL_MAP } from './ai/tools';
+import type { AiAccessTier, AiChat, AiChatMessage, AiProviderId, AiSettings, ToolCall } from './ai/types';
 import { DEFAULT_AI_SETTINGS, newAiId } from './ai/types';
 import type { ParsedBackup } from './library/backup';
 import { AiChatListScreen } from './ui/AiChatListScreen';
-import { AiChatScreen } from './ui/AiChatScreen';
+import { AiChatScreen, type AiLiveTool } from './ui/AiChatScreen';
+import { AiConfirmCard, AiPinCard, confirmFallbackText } from './ui/AiConfirmCard';
 import { BulkEditScreen } from './ui/BulkEditScreen';
 import { EditScreen } from './ui/EditScreen';
 import { SettingsScreen } from './ui/SettingsScreen';
@@ -184,7 +187,23 @@ function AppShell(): JSX.Element {
   const [aiChats, setAiChats] = useState<AiChat[]>([]);
   const aiChatsRef = useRef<AiChat[]>([]);
   const [currentAiChatId, setCurrentAiChatId] = useState<string | null>(null);
-  const pinRequesterRef = useRef<(() => Promise<string | null>) | null>(null);
+  // Agent runs live at App level so leaving the chat screen never
+  // stops them; streaming/live/confirm state is keyed by chat id.
+  const aiRunsRef = useRef<Map<string, { controller: AbortController }>>(new Map());
+  const [aiRunningByChat, setAiRunningByChat] = useState<Record<string, boolean>>({});
+  const [aiStreamingByChat, setAiStreamingByChat] = useState<Record<string, string>>({});
+  const [aiLiveByChat, setAiLiveByChat] = useState<Record<string, AiLiveTool[]>>({});
+  const [pendingAiConfirm, setPendingAiConfirm] = useState<{
+    chatId: string;
+    call: ToolCall;
+    lines: string[] | null;
+  } | null>(null);
+  const aiConfirmResolveRef = useRef<((allowed: boolean) => void) | null>(null);
+  const [aiPinOpen, setAiPinOpen] = useState(false);
+  const aiPinResolveRef = useRef<((pin: string | null) => void) | null>(null);
+  const [aiNotice, setAiNotice] = useState<{ chatId: string } | null>(null);
+  const screenRef = useRef<Screen>({ name: 'home' });
+  screenRef.current = screen;
   const pendingSyncRef = useRef<{
     planId: string;
     plan: SyncPlan;
@@ -263,8 +282,10 @@ function AppShell(): JSX.Element {
         setHintVotes(votes);
         setAiSettings(ai);
         setAiKeyPresent({ openrouter: Boolean(openRouterKey), google: Boolean(googleKey) });
-        aiChatsRef.current = chats;
-        setAiChats(chats);
+        const settledChats = settleDanglingToolCalls(chats);
+        aiChatsRef.current = settledChats;
+        setAiChats(settledChats);
+        if (settledChats !== chats) saveAiChats(settledChats);
         const files = saved.files.map((file) => ({
           ...file,
           available: recordExists(file),
@@ -1263,7 +1284,6 @@ function AppShell(): JSX.Element {
       createdAt: now,
       updatedAt: now,
       tier: null,
-      externalDirUri: null,
       messages: [],
     };
     persistAiChats([chat, ...aiChatsRef.current]);
@@ -1332,6 +1352,162 @@ function AppShell(): JSX.Element {
     } finally {
       importingRef.current = false;
       setBusy(null);
+    }
+  };
+
+  /** App-level sync PIN prompt: resolves when the PIN card is answered. */
+  const requestAiPin = (): Promise<string | null> =>
+    new Promise((resolve) => {
+      aiPinResolveRef.current = resolve;
+      setAiPinOpen(true);
+    });
+
+  const answerAiPin = (pin: string | null): void => {
+    const resolve = aiPinResolveRef.current;
+    aiPinResolveRef.current = null;
+    setAiPinOpen(false);
+    resolve?.(pin && pin.trim() ? pin.trim() : null);
+  };
+
+  const answerAiConfirm = (allowed: boolean): void => {
+    const resolve = aiConfirmResolveRef.current;
+    aiConfirmResolveRef.current = null;
+    setPendingAiConfirm(null);
+    resolve?.(allowed);
+  };
+
+  const stopAiRun = (chatId: string): void => {
+    aiRunsRef.current.get(chatId)?.controller.abort();
+    if (pendingAiConfirm?.chatId === chatId) answerAiConfirm(false);
+    if (aiPinOpen) answerAiPin(null);
+  };
+
+  /**
+   * Start one assistant turn for a chat. Runs at App level: the user
+   * can leave the chat screen (or browse the library) and the loop
+   * keeps going; confirmations and the sync PIN appear as App-level
+   * overlays, and a finished run noticed elsewhere leaves a notice
+   * bar. Attachments are imported first and listed in the user
+   * message so the model knows their ids.
+   */
+  const startAiRun = async (
+    chatId: string,
+    text: string,
+    attachments: readonly PickedSource[],
+  ): Promise<void> => {
+    if (aiRunsRef.current.has(chatId)) throw new Error('دستیار برای این گفتگو در حال انجام است.');
+    const provider = aiSettings.provider;
+    const model = provider === 'openrouter' ? aiSettings.openrouterModel : aiSettings.googleModel;
+    if (!model) throw new Error('مدلی انتخاب نشده است. از تنظیمات، مدل را انتخاب کنید.');
+    const apiKey = await loadApiKey(provider);
+    if (!apiKey) throw new Error('کلید API وارد نشده است. از تنظیمات کلید ارائه‌دهنده را وارد کنید.');
+
+    let importedNote = '';
+    if (attachments.length > 0) {
+      const imported = await importSourcesForAi(attachments);
+      if (imported.length === 0) {
+        throw new Error('هیچ‌کدام از فایل‌های پیوست‌شده به کتابخانه افزوده نشدند.');
+      }
+      importedNote = `فایل‌های پیوست‌شده که به کتابخانه افزوده شدند: ${imported
+        .map((f) => `«${f.name}» (شناسهٔ ${f.id})`)
+        .join('، ')}`;
+    }
+    const content = [text, importedNote].filter(Boolean).join('\n\n');
+    if (!content.trim()) throw new Error('پیام خالی است.');
+    const chatNow = aiChatsRef.current.find((c) => c.id === chatId);
+    if (!chatNow) throw new Error('گفتگو پیدا نشد.');
+    appendAiMessages(chatId, [
+      { id: newAiId('msg'), role: 'user', content, ts: Date.now() },
+    ]);
+    const history = aiChatsRef.current.find((c) => c.id === chatId)?.messages ?? [];
+    const tier = chatNow.tier ?? aiSettings.defaultTier;
+    const controller = new AbortController();
+    aiRunsRef.current.set(chatId, { controller });
+    setAiRunningByChat((prev) => ({ ...prev, [chatId]: true }));
+    setAiStreamingByChat((prev) => ({ ...prev, [chatId]: '' }));
+    setAiLiveByChat((prev) => ({ ...prev, [chatId]: [] }));
+    setAiNotice((prev) => (prev?.chatId === chatId ? null : prev));
+
+    const ctxOf = () => buildAiToolContext(chatId);
+    let stopReason: string = 'done';
+    try {
+      const result = await runAgentTurn(history, {
+        provider,
+        model,
+        apiKey,
+        tier,
+        signal: controller.signal,
+        executeTool: (call) => createLibraryToolExecutor(ctxOf())(call),
+        authorize: (call) =>
+          new Promise<boolean>((resolve) => {
+            aiConfirmResolveRef.current = resolve;
+            let lines: string[] | null = null;
+            try {
+              lines = describeToolAction(ctxOf(), call);
+            } catch {
+              lines = null;
+            }
+            setPendingAiConfirm({ chatId, call, lines });
+          }),
+        onTextDelta: (delta) => {
+          setAiStreamingByChat((prev) => ({ ...prev, [chatId]: (prev[chatId] ?? '') + delta }));
+        },
+        onEvent: (event: AgentEvent) => {
+          if (event.type === 'tool-start') {
+            setAiLiveByChat((prev) => ({
+              ...prev,
+              [chatId]: [
+                ...(prev[chatId] ?? []).filter((t) => t.id !== event.call.id),
+                { id: event.call.id, name: event.call.name, status: 'running' as const },
+              ],
+            }));
+          } else if (event.type === 'tool-done') {
+            setAiLiveByChat((prev) => {
+              const list = prev[chatId] ?? [];
+              if (event.ok) return { ...prev, [chatId]: list.filter((t) => t.id !== event.call.id) };
+              return {
+                ...prev,
+                [chatId]: list.map((t) => (t.id === event.call.id ? { ...t, status: 'error' as const } : t)),
+              };
+            });
+          } else {
+            setAiLiveByChat((prev) => ({
+              ...prev,
+              [chatId]: (prev[chatId] ?? []).filter((t) => t.id !== event.call.id),
+            }));
+          }
+        },
+        onAppend: (msg) => {
+          appendAiMessages(chatId, [msg]);
+          if (msg.role === 'assistant') {
+            setAiStreamingByChat((prev) => ({ ...prev, [chatId]: '' }));
+          }
+        },
+      });
+      stopReason = result.stopReason;
+    } catch (e) {
+      const message = e instanceof Error ? e.message : String(e);
+      appendAiMessages(chatId, [
+        {
+          id: newAiId('msg'),
+          role: 'assistant',
+          content: `ارسال پیام ناموفق بود.\n\n${message}`,
+          ts: Date.now(),
+        },
+      ]);
+      stopReason = 'error';
+    } finally {
+      aiRunsRef.current.delete(chatId);
+      setAiRunningByChat((prev) => ({ ...prev, [chatId]: false }));
+      setAiLiveByChat((prev) => ({ ...prev, [chatId]: [] }));
+      setAiStreamingByChat((prev) => ({ ...prev, [chatId]: '' }));
+      if (pendingAiConfirm?.chatId === chatId) setPendingAiConfirm(null);
+      aiConfirmResolveRef.current = null;
+      const stillThere = aiChatsRef.current.some((c) => c.id === chatId);
+      const viewing = screenRef.current.name === 'aiChat' && screenRef.current.id === chatId;
+      if (stillThere && !viewing && stopReason !== 'cancelled') {
+        setAiNotice({ chatId });
+      }
     }
   };
 
@@ -1440,7 +1616,7 @@ function AppShell(): JSX.Element {
     prepareSync: async (address) => {
       const target = (address && address.trim()) || syncAddress;
       if (!target) throw new Error('نشانی رایانه ثبت نشده است؛ از کاربر نشانی desktop را بپرسید یا تنظیمات همگام‌سازی را باز کند.');
-      const pin = pinRequesterRef.current ? await pinRequesterRef.current() : null;
+      const pin = await requestAiPin();
       if (!pin) throw new Error('همگام‌سازی لغو شد؛ پین وارد نشد.');
       const plan = await handleSyncConnect(target, pin);
       const planId = newAiId('sync');
@@ -1524,9 +1700,6 @@ function AppShell(): JSX.Element {
         setLibraryBusy(null);
       }
     },
-    getExternalDirUri: () =>
-      aiChatsRef.current.find((c) => c.id === chatId)?.externalDirUri ?? null,
-    setExternalDirUri: (uri) => patchAiChat(chatId, { externalDirUri: uri }),
   });
 
   // ----- navigation / hardware back -----
@@ -1626,7 +1799,6 @@ function AppShell(): JSX.Element {
           (() => {
             const chat = aiChats.find((c) => c.id === screen.id);
             if (!chat) return <View style={styles.loading}><Text style={styles.loadingText}>گفتگو پیدا نشد.</Text></View>;
-            const ctxOf = () => buildAiToolContext(chat.id);
             return (
               <AiChatScreen
                 chat={chat}
@@ -1640,13 +1812,11 @@ function AppShell(): JSX.Element {
                 }}
                 onNewChat={createAiChat}
                 onOpenSettings={() => setScreen({ name: 'settings' })}
-                getApiKey={() => loadApiKey(aiSettings.provider)}
-                executeTool={(call) => createLibraryToolExecutor(ctxOf())(call)}
-                describeTool={(call) => describeToolAction(ctxOf(), call)}
-                onRegisterPinRequester={(fn) => {
-                  pinRequesterRef.current = fn;
-                }}
-                onMessagesAppended={(chatId, msgs) => appendAiMessages(chatId, msgs)}
+                running={Boolean(aiRunningByChat[chat.id])}
+                streamingText={aiStreamingByChat[chat.id] ?? ''}
+                liveTools={aiLiveByChat[chat.id] ?? []}
+                onSend={(text, attachments) => startAiRun(chat.id, text, attachments)}
+                onStop={() => stopAiRun(chat.id)}
               />
             );
           })()
@@ -1784,6 +1954,42 @@ function AppShell(): JSX.Element {
           />
         )}
         </Animated.View>
+        {aiPinOpen ? (
+          <View style={styles.aiOverlay}>
+            <AiPinCard onSubmit={(pin) => answerAiPin(pin)} onCancel={() => answerAiPin(null)} />
+          </View>
+        ) : pendingAiConfirm ? (
+          <View style={styles.aiOverlay}>
+            <AiConfirmCard
+              title={`تأیید: ${TOOL_MAP.get(pendingAiConfirm.call.name)?.labelFa ?? pendingAiConfirm.call.name}`}
+              lines={pendingAiConfirm.lines}
+              fallbackText={confirmFallbackText(pendingAiConfirm.call)}
+              onAccept={() => answerAiConfirm(true)}
+              onDecline={() => answerAiConfirm(false)}
+            />
+          </View>
+        ) : aiNotice && !(screen.name === 'aiChat' && screen.id === aiNotice.chatId) ? (
+          <Pressable
+            accessibilityRole="button"
+            onPress={() => {
+              const id = aiNotice.chatId;
+              setAiNotice(null);
+              setCurrentAiChatId(id);
+              setScreen({ name: 'aiChat', id });
+            }}
+            style={styles.aiNotice}
+          >
+            <Sparkles size={16} color={theme.accent} strokeWidth={2} />
+            <Text style={styles.aiNoticeText}>پاسخ دستیار آماده است</Text>
+            <Pressable
+              accessibilityLabel="بستن"
+              onPress={() => setAiNotice(null)}
+              style={styles.aiNoticeClose}
+            >
+              <X size={15} color={theme.muted} strokeWidth={2.2} />
+            </Pressable>
+          </Pressable>
+        ) : null}
         {importProgress ? (
           <View style={styles.importOverlay} pointerEvents="box-none">
             <FadeRise rise={16} scaleFrom={0.98} style={styles.importCard}>
@@ -1870,6 +2076,42 @@ function createStyles(theme: ThemeTokens) {
     lineHeight: 24,
     textAlign: 'right',
   },
+  aiOverlay: {
+    // Background-run prompts (confirm / PIN) above every screen.
+    position: 'absolute',
+    zIndex: 45,
+    elevation: 45,
+    left: 0,
+    right: 0,
+    bottom: 0,
+    paddingHorizontal: theme.spacing.md,
+    paddingBottom: theme.spacing.md,
+  },
+  aiNotice: {
+    position: 'absolute',
+    zIndex: 44,
+    elevation: 44,
+    left: theme.spacing.md,
+    right: theme.spacing.md,
+    bottom: theme.spacing.md,
+    flexDirection: 'row-reverse',
+    alignItems: 'center',
+    gap: theme.spacing.sm,
+    backgroundColor: theme.surface,
+    borderWidth: 1,
+    borderColor: theme.accent,
+    borderRadius: theme.radius.lg,
+    paddingHorizontal: theme.spacing.md,
+    paddingVertical: theme.spacing.sm,
+  },
+  aiNoticeText: {
+    flex: 1,
+    color: theme.text,
+    fontFamily: theme.font.medium,
+    fontSize: 13.5,
+    textAlign: 'right',
+  },
+  aiNoticeClose: { padding: theme.spacing.xs },
   importOverlay: {
     // Above every screen (and the selection dock): the cancel action
     // must never be hidden behind the screen that is showing.

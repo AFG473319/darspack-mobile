@@ -15,6 +15,7 @@ import { loadApiKey } from '../ai/keyStore';
 import { persianDigits } from '../core/normalize';
 import type { AiAccessTier, AiModelOption, AiProviderId, AiSettings } from '../ai/types';
 import { AnimatedPressable, FadeRise } from './motion';
+import { TIER_META } from './tierMeta';
 import { useTheme } from './ThemeContext';
 import type { ThemeTokens } from './theme';
 
@@ -33,11 +34,7 @@ const PROVIDER_LABELS: Record<AiProviderId, string> = {
   google: 'Google AI Studio',
 };
 
-const TIER_LABELS: Record<AiAccessTier, { label: string; hint: string }> = {
-  strict: { label: 'سخت‌گیر', hint: 'هر ویرایش و هر خروجی با تأیید شما' },
-  auto: { label: 'خودکار', hint: 'فقط وقتی مطمئن نیست می‌پرسد؛ حذف قطعی و ارسال همیشه با تأیید' },
-  full: { label: 'دسترسی کامل', hint: 'بدون پرسش؛ فقط پنجره‌های خود سیستم (انتخاب پوشه/اشتراک‌گذاری) می‌آیند' },
-};
+const TIER_LABELS = TIER_META;
 
 export function AiSettingsSection(props: AiSettingsSectionProps): JSX.Element {
   const { theme } = useTheme();
@@ -269,7 +266,7 @@ export function AiSettingsSection(props: AiSettingsSectionProps): JSX.Element {
         </View>
         <Text style={styles.rowHint}>{TIER_LABELS[settings.defaultTier].hint}</Text>
         <Text style={styles.rowHint}>
-          این سطح را می‌شود برای هر گفتگو از بالای صفحهٔ گفتگو عوض کرد. خواندن و جست‌وجو همیشه خودکار است؛ پنجرهٔ انتخاب پوشه و صفحهٔ اشتراک‌گذاریِ خود اندروید هم همیشه از کاربر می‌پرسند.
+          این سطح را می‌شود برای هر گفتگو از نوار نوشتن در صفحهٔ گفتگو عوض کرد. خواندن و جست‌وجو همیشه خودکار است؛ پنجره‌های خود اندروید (انتخاب فایل و اشتراک‌گذاری) هم همیشه از کاربر می‌پرسند.
         </Text>
       </View>
     </FadeRise>
