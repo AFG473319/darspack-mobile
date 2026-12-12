@@ -12,6 +12,7 @@
  */
 import { Directory, File, FileMode, Paths } from 'expo-file-system';
 import * as Sharing from 'expo-sharing';
+import { matchKey } from '../core/normalize';
 import type { LibraryFile } from '../core/types';
 import {
   decodeUtf8Lenient,
@@ -683,4 +684,198 @@ export async function sampleTextFor(file: File, name: string, token?: CancelToke
     return '';
   }
   return '';
+}
+
+// --- deeper extraction for the AI assistant ---------------------------------
+
+export interface ExtractedText {
+  text: string;
+  /** True when the source held more text than the budget returned. */
+  truncated: boolean;
+}
+
+export const AI_READ_DEFAULT_CHARS = 16000;
+const AI_READ_MAX_CHARS = 32000;
+const AI_TEXT_PREFIX_BYTES = 1024 * 1024;
+const AI_PDF_PREFIX_BYTES = 16 * 1024 * 1024;
+
+/** Clamp a caller-requested character budget to the supported range. */
+export function clampReadChars(maxChars: number | undefined): number {
+  if (typeof maxChars !== 'number' || !Number.isFinite(maxChars)) return AI_READ_DEFAULT_CHARS;
+  return Math.max(1000, Math.min(AI_READ_MAX_CHARS, Math.trunc(maxChars)));
+}
+
+/**
+ * A deeper text extraction than the import-time sample: larger PDF
+ * prefix, larger plain-text prefix, and the same selective Office
+ * parts with a bigger output budget. Bounded in every dimension;
+ * `truncated` tells the caller more text exists. '' text with
+ * truncated=false means no readable text layer (scans, images).
+ */
+export async function extractTextDeep(
+  file: File,
+  name: string,
+  maxChars: number = AI_READ_DEFAULT_CHARS,
+  token?: CancelToken,
+): Promise<ExtractedText> {
+  const budget = clampReadChars(maxChars);
+  const ext = extensionOf(name);
+  try {
+    if (TEXT_SUFFIXES.includes(ext)) {
+      const size = file.size;
+      const bytes = await readFileBytes(file, Math.min(size || AI_TEXT_PREFIX_BYTES, AI_TEXT_PREFIX_BYTES), token);
+      const decoded = decodeUtf8Lenient(bytes);
+      return {
+        text: decoded.slice(0, budget),
+        truncated: decoded.length > budget || size > bytes.length,
+      };
+    }
+    if (ext === '.pdf') {
+      const size = file.size;
+      const bytes = await readFileBytes(file, Math.min(size || AI_PDF_PREFIX_BYTES, AI_PDF_PREFIX_BYTES), token);
+      const text = pdfSampleText(bytes, budget);
+      return { text, truncated: text.length >= budget || size > bytes.length };
+    }
+    if (OFFICE_SUFFIXES.includes(ext)) {
+      const entries = await readOfficeParts(file, ext, token);
+      const text = officeTextFromEntries(entries, ext, budget);
+      return { text, truncated: text.length >= budget };
+    }
+  } catch (e) {
+    if (isImportCancelled(e)) throw e;
+    return { text: '', truncated: false };
+  }
+  return { text: '', truncated: false };
+}
+
+// --- granted-folder access (system picker trees) -----------------------------
+//
+// Android scoped storage never exposes ungranted folders: the only
+// entry point is the system picker (Directory.pickDirectoryAsync),
+// which grants exactly one tree. Everything below addresses paths
+// relative to that granted root, built segment-by-segment from the
+// root Directory, so no caller-supplied path can escape it. A lost
+// grant (reboot without a persistable grant, revoked in system
+// settings) surfaces as a thrown list/read — callers map that to a
+// re-pick request instead of retrying blindly.
+
+/**
+ * Split a model-supplied relative path into clean segments, or null
+ * when it tries to escape the granted root ('..', absolute paths,
+ * NUL bytes). Empty result = the root itself.
+ */
+export function sanitizeRelativePath(path: string): string[] | null {
+  if (typeof path !== 'string' || path.includes('\0')) return null;
+  const segments: string[] = [];
+  for (const segment of path.split(/[\\/]+/)) {
+    if (segment === '' || segment === '.') continue;
+    if (segment === '..') return null;
+    segments.push(segment);
+  }
+  return segments;
+}
+
+/** Directory at a granted-root-relative path (root when path is empty/invalid-free). */
+export function externalDirAt(rootUri: string, relPath: string): Directory | null {
+  const segments = sanitizeRelativePath(relPath);
+  if (segments === null) return null;
+  let dir = new Directory(rootUri);
+  for (const segment of segments) dir = new Directory(dir, segment);
+  return dir;
+}
+
+/** File at a granted-root-relative path; null for the root itself or an escaping path. */
+export function externalFileAt(rootUri: string, relPath: string): File | null {
+  const segments = sanitizeRelativePath(relPath);
+  if (segments === null || segments.length === 0) return null;
+  let dir = new Directory(rootUri);
+  for (const segment of segments.slice(0, -1)) dir = new Directory(dir, segment);
+  return new File(dir, segments[segments.length - 1] as string);
+}
+
+export interface ExternalEntry {
+  /** Path relative to the granted root ('/'-joined). */
+  path: string;
+  name: string;
+  type: 'file' | 'folder';
+  size: number;
+}
+
+const MAX_EXTERNAL_VISITED = 2000;
+const MAX_EXTERNAL_DEPTH = 4;
+
+/** One folder level inside the granted tree. Throws when the grant is gone. */
+export function listExternalDir(rootUri: string, relPath = ''): ExternalEntry[] {
+  const dir = externalDirAt(rootUri, relPath);
+  if (!dir) throw new Error('path escapes the granted folder');
+  const prefix = sanitizeRelativePath(relPath) ?? [];
+  const entries: ExternalEntry[] = [];
+  for (const item of dir.list()) {
+    const isFolder = item instanceof Directory;
+    const name = item.name;
+    const path = [...prefix, name].join('/');
+    entries.push({ path, name, type: isFolder ? 'folder' : 'file', size: isFolder ? 0 : (item as File).size });
+  }
+  entries.sort((a, b) =>
+    a.type === b.type ? a.name.localeCompare(b.name) : a.type === 'folder' ? -1 : 1,
+  );
+  return entries;
+}
+
+/**
+ * Bounded recursive name search inside the granted tree. Caps mirror
+ * the folder-import caps (depth and visited entries) so a huge tree
+ * cannot stall the chat; `capped` says the bounds were hit.
+ */
+export function searchExternalFiles(
+  rootUri: string,
+  query: string,
+  maxResults = 100,
+): { entries: ExternalEntry[]; capped: boolean } {
+  const needle = matchKey(query);
+  const limit = Math.max(1, Math.min(300, Math.trunc(maxResults) || 100));
+  const out: ExternalEntry[] = [];
+  let visited = 0;
+  let capped = false;
+  const walk = (dir: Directory, prefix: string[], depth: number): void => {
+    if (capped) return;
+    let items: (File | Directory)[];
+    try {
+      items = dir.list();
+    } catch {
+      capped = true; // grant lost mid-walk: report what we have
+      return;
+    }
+    for (const item of items) {
+      if (capped) return;
+      visited += 1;
+      if (visited > MAX_EXTERNAL_VISITED || out.length >= limit) {
+        capped = true;
+        return;
+      }
+      const path = [...prefix, item.name].join('/');
+      if (item instanceof Directory) {
+        if (matchKey(item.name).includes(needle)) {
+          out.push({ path, name: item.name, type: 'folder', size: 0 });
+        }
+        if (depth < MAX_EXTERNAL_DEPTH) walk(item, [...prefix, item.name], depth + 1);
+      } else if (matchKey(item.name).includes(needle)) {
+        out.push({ path, name: item.name, type: 'file', size: item.size });
+      }
+    }
+  };
+  walk(new Directory(rootUri), [], 0);
+  return { entries: out, capped };
+}
+
+/** Best-effort display name of a picker-granted root URI. */
+export function externalRootName(rootUri: string): string {
+  try {
+    const decoded = decodeURIComponent(rootUri);
+    const treePart = decoded.split('/tree/')[1] ?? decoded;
+    const last = treePart.split('/').filter(Boolean).pop() ?? treePart;
+    return last.includes(':') ? (last.split(':')[1] ?? last) : last;
+  } catch {
+    return 'پوشهٔ انتخاب‌شده';
+  }
 }

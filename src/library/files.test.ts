@@ -9,7 +9,13 @@ vi.mock('expo-file-system', () => ({
 
 vi.mock('expo-sharing', () => ({}));
 
-import { IMPORT_CANCELLED, raceWithCancellation } from './files';
+import {
+  IMPORT_CANCELLED,
+  clampReadChars,
+  externalFileAt,
+  raceWithCancellation,
+  sanitizeRelativePath,
+} from './files';
 
 /** A promise the test settles by hand. */
 function deferred<T>() {
@@ -57,5 +63,37 @@ describe('raceWithCancellation', () => {
     const cleanup = vi.fn();
     await expect(raceWithCancellation(Promise.resolve('ok'), token, cleanup)).resolves.toBe('ok');
     expect(cleanup).not.toHaveBeenCalled();
+  });
+});
+
+describe('sanitizeRelativePath', () => {
+  it('accepts nested relative paths and drops dot/empty segments', () => {
+    expect(sanitizeRelativePath('جزوه‌ها/ریاضی/فصل۱.pdf')).toEqual(['جزوه‌ها', 'ریاضی', 'فصل۱.pdf']);
+    expect(sanitizeRelativePath('./a//b/')).toEqual(['a', 'b']);
+    expect(sanitizeRelativePath('')).toEqual([]);
+    expect(sanitizeRelativePath('a\\b')).toEqual(['a', 'b']);
+  });
+
+  it('rejects escapes', () => {
+    expect(sanitizeRelativePath('../x')).toBeNull();
+    expect(sanitizeRelativePath('a/../../x')).toBeNull();
+    expect(sanitizeRelativePath('a\0b')).toBeNull();
+  });
+});
+
+describe('externalFileAt', () => {
+  it('rejects the root itself and escaping paths', () => {
+    expect(externalFileAt('content://tree/root', '')).toBeNull();
+    expect(externalFileAt('content://tree/root', '../secret')).toBeNull();
+  });
+});
+
+describe('clampReadChars', () => {
+  it('defaults and bounds the budget', () => {
+    expect(clampReadChars(undefined)).toBe(16000);
+    expect(clampReadChars(Number.NaN)).toBe(16000);
+    expect(clampReadChars(10)).toBe(1000);
+    expect(clampReadChars(999999)).toBe(32000);
+    expect(clampReadChars(5000)).toBe(5000);
   });
 });
