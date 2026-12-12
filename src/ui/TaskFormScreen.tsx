@@ -107,15 +107,15 @@ export function TaskFormScreen({ initial, onSave, onDelete, onBack, initialSheet
         </View>
 
         <View style={styles.field}>
-          <Text style={styles.label}>سررسید</Text>
+          <Text style={styles.label}>مهلت</Text>
           {pickerRow(
             values.dueDate ? formatJalaliDate(values.dueDate, true) : 'انتخاب تاریخ',
             values.dueDate !== null,
             () => setSheet('due'),
             () => patch({ dueDate: null }),
-            'پاک کردن سررسید',
+            'پاک کردن مهلت',
           )}
-          <Text style={styles.hint}>تاریخی که کار باید تا آن انجام شده باشد؛ خالی یعنی بدون سررسید.</Text>
+          <Text style={styles.hint}>تاریخی که کار باید تا آن انجام شده باشد؛ خالی یعنی بدون مهلت.</Text>
         </View>
 
         <View style={styles.field}>
@@ -129,7 +129,7 @@ export function TaskFormScreen({ initial, onSave, onDelete, onBack, initialSheet
             () => patch({ plannedAt: null }),
             'پاک کردن زمان انجام',
           )}
-          <Text style={styles.hint}>روزی که انجامش می‌دهی و ساعتش؛ خالی یعنی فقط سررسید.</Text>
+          <Text style={styles.hint}>روزی که انجامش می‌دهی و ساعتش؛ خالی یعنی فقط مهلت.</Text>
         </View>
 
         <View style={styles.field}>
@@ -201,9 +201,9 @@ export function TaskFormScreen({ initial, onSave, onDelete, onBack, initialSheet
 
       <DateTimeSheet
         visible={sheet === 'due'}
-        title="سررسید"
+        title="مهلت"
         mode="date"
-        clearLabel="بدون سررسید"
+        clearLabel="بدون مهلت"
         initialDateKey={values.dueDate}
         onConfirm={({ dateKey }) => patch({ dueDate: dateKey })}
         onClear={() => patch({ dueDate: null })}

@@ -174,6 +174,8 @@ function AppShell(): JSX.Element {
   const [taskStore, setTaskStore] = useState<TaskStore>({ tasks: [], nextId: 1 });
   const taskStoreRef = useRef<TaskStore>(taskStore);
   const [screen, setScreen] = useState<Screen>({ name: 'home' });
+  /** Which top-level section opened Settings, so Back returns there. */
+  const settingsOriginRef = useRef<'home' | 'planner'>('home');
   const [busy, setBusy] = useState<string | null>(null);
   const [importProgress, setImportProgress] = useState<{ done: number; total: number; name: string } | null>(null);
   const [importCancelling, setImportCancelling] = useState(false);
@@ -195,16 +197,35 @@ function AppShell(): JSX.Element {
 
   const learned = useMemo(() => loadHintsFromVotes(hintVotes), [hintVotes]);
 
-  // Screen transition: fade + slight rise on every screen change.
+  // Screen transition: fade + slight rise on every screen change;
+  // switching between the two home sections slides sideways instead
+  // (into the planner from the left, back to the library from the right).
   const screenAnim = useRef(new Animated.Value(1)).current;
+  const prevScreenNameRef = useRef<Screen['name']>(screen.name);
+  const [enterFrom, setEnterFrom] = useState({ x: 0, y: 12 });
+  const screenTranslateX = useMemo(
+    () => screenAnim.interpolate({ inputRange: [0, 1], outputRange: [enterFrom.x, 0] }),
+    [screenAnim, enterFrom.x],
+  );
   const screenTranslateY = useMemo(
-    () => screenAnim.interpolate({ inputRange: [0, 1], outputRange: [12, 0] }),
-    [screenAnim],
+    () => screenAnim.interpolate({ inputRange: [0, 1], outputRange: [enterFrom.y, 0] }),
+    [screenAnim, enterFrom.y],
   );
   const screenKey = `${screen.name}:${screen.name === 'detail' || screen.name === 'edit' ? screen.id : ''}:${screen.name === 'import' ? screen.ids.join(',') : ''}`;
   useEffect(() => {
+    const prev = prevScreenNameRef.current;
+    const cur = screen.name;
+    const isSectionSwitch =
+      (prev === 'home' && cur === 'planner') || (prev === 'planner' && cur === 'home');
+    const fromX = prev === 'home' && cur === 'planner' ? -56 : prev === 'planner' && cur === 'home' ? 56 : 0;
+    prevScreenNameRef.current = cur;
+    setEnterFrom({ x: fromX, y: isSectionSwitch ? 0 : 12 });
     screenAnim.setValue(0);
-    Animated.timing(screenAnim, { toValue: 1, duration: 220, useNativeDriver: true }).start();
+    Animated.timing(screenAnim, {
+      toValue: 1,
+      duration: isSectionSwitch ? 280 : 220,
+      useNativeDriver: true,
+    }).start();
   }, [screenKey, screenAnim]);
 
   // Import progress bar fill eases toward the latest done/total.
@@ -1308,10 +1329,11 @@ function AppShell(): JSX.Element {
           return findFile(current.id) ? { name: 'detail', id: current.id } : { name: 'home' };
         case 'import':
         case 'trash':
-        case 'settings':
         case 'bulkEdit':
         case 'planner':
           return { name: 'home' };
+        case 'settings':
+          return settingsOriginRef.current === 'planner' ? { name: 'planner' } : { name: 'home' };
         case 'taskNew':
         case 'taskEdit':
           return { name: 'planner' };
@@ -1368,7 +1390,7 @@ function AppShell(): JSX.Element {
           style={{
             flex: 1,
             opacity: screenAnim,
-            transform: [{ translateY: screenTranslateY }],
+            transform: [{ translateX: screenTranslateX }, { translateY: screenTranslateY }],
           }}
         >
         {!loaded ? (
@@ -1471,9 +1493,16 @@ function AppShell(): JSX.Element {
             todayKey={todayKey}
             plannerBadge={plannerBadge}
             onOpenLibrary={() => setScreen({ name: 'home' })}
+            onOpenTrash={() => setScreen({ name: 'trash' })}
+            onOpenSettings={() => {
+              settingsOriginRef.current = 'planner';
+              setScreen({ name: 'settings' });
+            }}
             onAddTask={() => setScreen({ name: 'taskNew' })}
             onEditTask={(task) => setScreen({ name: 'taskEdit', id: task.id })}
             onToggleTask={(task, done) => handleToggleTask(task.id, done)}
+            onDeleteTask={(task) => handleDeleteTask(task.id)}
+            trashCount={trashedFiles.length}
           />
         ) : screen.name === 'taskNew' ? (
           <TaskFormScreen
@@ -1497,7 +1526,10 @@ function AppShell(): JSX.Element {
             onAddFiles={handleAddFiles}
             onAddFolder={handleAddFolder}
             onOpenTrash={() => setScreen({ name: 'trash' })}
-            onOpenSettings={() => setScreen({ name: 'settings' })}
+            onOpenSettings={() => {
+              settingsOriginRef.current = 'home';
+              setScreen({ name: 'settings' });
+            }}
             onOpenPlanner={() => setScreen({ name: 'planner' })}
             plannerBadge={plannerBadge}
             onSelectFile={(file) => setScreen({ name: 'detail', id: file.id })}

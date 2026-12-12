@@ -403,21 +403,21 @@ export function DateTimeSheet({
                 <Text style={styles.timeLabel}>ساعت انجام</Text>
                 <View style={styles.timeRow}>
                   {timeUnit(
-                    'ساعت',
-                    hour,
-                    'یک ساعت بیشتر',
-                    'یک ساعت کمتر',
-                    () => setHour((h) => (h + 1) % 24),
-                    () => setHour((h) => (h + 23) % 24),
-                  )}
-                  <Text style={styles.timeSeparator}>:</Text>
-                  {timeUnit(
                     'دقیقه',
                     minute,
                     'یک دقیقه بیشتر',
                     'یک دقیقه کمتر',
                     () => setMinute((m) => (m + 1) % 60),
                     () => setMinute((m) => (m + 59) % 60),
+                  )}
+                  <Text style={styles.timeSeparator}>:</Text>
+                  {timeUnit(
+                    'ساعت',
+                    hour,
+                    'یک ساعت بیشتر',
+                    'یک ساعت کمتر',
+                    () => setHour((h) => (h + 1) % 24),
+                    () => setHour((h) => (h + 23) % 24),
                   )}
                 </View>
                 <View style={styles.quickRow}>

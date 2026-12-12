@@ -82,12 +82,12 @@ describe('describeTaskTiming', () => {
   });
 
   it('describes due dates and combinations', () => {
-    expect(describeTaskTiming(makeTask({ dueDate: '2026-10-01' }), TODAY)).toBe('سررسید: امروز');
+    expect(describeTaskTiming(makeTask({ dueDate: '2026-10-01' }), TODAY)).toBe('مهلت: امروز');
     const both = describeTaskTiming(
       makeTask({ dueDate: '2026-10-03', plannedAt: '2026-10-01T17:00' }),
       TODAY,
     );
-    expect(both.startsWith('امروز · ساعت ۱۷:۰۰ · سررسید: ')).toBe(true);
+    expect(both.startsWith('امروز · ساعت ۱۷:۰۰ · مهلت: ')).toBe(true);
     const sameDay = describeTaskTiming(
       makeTask({ dueDate: '2026-10-01', plannedAt: '2026-10-01T17:00' }),
       TODAY,

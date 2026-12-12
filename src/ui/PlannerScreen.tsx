@@ -3,13 +3,26 @@
  *
  * Tasks are grouped by day section (عقب‌افتاده / امروز / فردا /
  * آینده / بدون تاریخ / انجام‌شده). A row opens the task form; the
- * round checkbox toggles completion in place. Dates come from the
- * Jalali calendar helpers in their stored Gregorian-key form.
+ * round checkbox toggles completion in place. Swiping a row left
+ * toggles completion; swiping right asks to confirm deletion. Dates
+ * come from the Jalali calendar helpers in their stored
+ * Gregorian-key form.
  */
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import type { JSX } from 'react';
-import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
-import { Check, Plus, Search, X } from 'lucide-react-native';
+import {
+  Alert,
+  Animated,
+  Easing,
+  PanResponder,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TextInput,
+  View,
+} from 'react-native';
+import { Check, Plus, RotateCcw, Search, Settings as SettingsIcon, Trash2, X } from 'lucide-react-native';
 import { persianDigits } from '../core/normalize';
 import {
   describeTaskTiming,
@@ -18,7 +31,7 @@ import {
   searchTasks,
 } from '../planner/tasks';
 import type { PlannerTask, TaskSection } from '../planner/tasks';
-import { AnimatedPressable, FadeRise } from './motion';
+import { AnimatedPressable, FadeRise, useReducedMotion } from './motion';
 import { SectionSwitch } from './SectionSwitch';
 import { useTheme } from './ThemeContext';
 import type { ThemeTokens } from './theme';
@@ -28,16 +41,33 @@ export interface PlannerScreenProps {
   /** Gregorian `YYYY-MM-DD` key for today (injected for previews). */
   todayKey: string;
   plannerBadge: number;
+  trashCount: number;
   onOpenLibrary: () => void;
+  onOpenTrash: () => void;
+  onOpenSettings: () => void;
   onAddTask: () => void;
   onEditTask: (task: PlannerTask) => void;
   onToggleTask: (task: PlannerTask, done: boolean) => void;
+  onDeleteTask: (task: PlannerTask) => void;
   /** Optional starting query for preview harnesses; omitted in the app. */
   initialQuery?: string;
 }
 
 function fa(n: number): string {
   return persianDigits(String(n));
+}
+
+/** Horizontal drag distance (dp) that commits a swipe action. */
+const SWIPE_TRIGGER = 88;
+/** Hard drag limit before resistance takes over. */
+const SWIPE_LIMIT = 128;
+
+/** Drag distance with soft resistance past the limit. */
+function resistedSwipe(dx: number): number {
+  const abs = Math.abs(dx);
+  if (abs <= SWIPE_LIMIT) return dx;
+  const sign = dx < 0 ? -1 : 1;
+  return sign * Math.min(144, SWIPE_LIMIT + (abs - SWIPE_LIMIT) * 0.35);
 }
 
 function TaskRow({
@@ -47,6 +77,7 @@ function TaskRow({
   index,
   onEdit,
   onToggle,
+  onDeleteRequest,
   styles,
 }: {
   task: PlannerTask;
@@ -55,49 +86,153 @@ function TaskRow({
   index: number;
   onEdit: (task: PlannerTask) => void;
   onToggle: (task: PlannerTask, done: boolean) => void;
+  onDeleteRequest: (task: PlannerTask) => void;
   styles: ReturnType<typeof createStyles>;
 }): JSX.Element {
   const { theme } = useTheme();
+  const reduced = useReducedMotion();
   const timing = describeTaskTiming(task, todayKey);
   const overdue = sectionId === 'overdue' && !task.done;
+
+  const translateX = useRef(new Animated.Value(0)).current;
+  const propsRef = useRef({ task, onToggle, onDeleteRequest });
+  propsRef.current = { task, onToggle, onDeleteRequest };
+  const reducedRef = useRef(reduced);
+  reducedRef.current = reduced;
+
+  // Horizontal swipes only: the responder claims the gesture once the
+  // drag is clearly horizontal, so vertical list scrolling and row
+  // taps keep working untouched. Left completes/reopens, right asks
+  // to delete (the parent shows the confirmation).
+  const panResponder = useMemo(
+    () =>
+      PanResponder.create({
+        onMoveShouldSetPanResponderCapture: (_event, gesture) =>
+          Math.abs(gesture.dx) > 12 && Math.abs(gesture.dx) > Math.abs(gesture.dy) * 1.4,
+        onPanResponderTerminationRequest: () => false,
+        onPanResponderMove: (_event, gesture) => {
+          translateX.setValue(resistedSwipe(gesture.dx));
+        },
+        onPanResponderRelease: (_event, gesture) => {
+          const current = propsRef.current;
+          const springBack = (): void => {
+            if (reducedRef.current) {
+              translateX.setValue(0);
+              return;
+            }
+            Animated.spring(translateX, {
+              toValue: 0,
+              stiffness: 320,
+              damping: 26,
+              mass: 0.7,
+              useNativeDriver: true,
+            }).start();
+          };
+          if (gesture.dx <= -SWIPE_TRIGGER) {
+            if (reducedRef.current) {
+              current.onToggle(current.task, !current.task.done);
+              translateX.setValue(0);
+              return;
+            }
+            Animated.timing(translateX, {
+              toValue: -SWIPE_LIMIT,
+              duration: 170,
+              easing: Easing.out(Easing.cubic),
+              useNativeDriver: true,
+            }).start(({ finished }) => {
+              if (finished) {
+                current.onToggle(current.task, !current.task.done);
+                translateX.setValue(0);
+              }
+            });
+          } else if (gesture.dx >= SWIPE_TRIGGER) {
+            springBack();
+            current.onDeleteRequest(current.task);
+          } else {
+            springBack();
+          }
+        },
+        onPanResponderTerminate: () => {
+          if (reducedRef.current) {
+            translateX.setValue(0);
+          } else {
+            Animated.spring(translateX, {
+              toValue: 0,
+              stiffness: 320,
+              damping: 26,
+              mass: 0.7,
+              useNativeDriver: true,
+            }).start();
+          }
+        },
+      }),
+    [translateX],
+  );
+
+  const doneOpacity = translateX.interpolate({
+    inputRange: [-SWIPE_TRIGGER, 0],
+    outputRange: [1, 0],
+  });
+  const deleteOpacity = translateX.interpolate({
+    inputRange: [0, SWIPE_TRIGGER],
+    outputRange: [0, 1],
+  });
+  const DoneIcon = task.done ? RotateCcw : Check;
+
   return (
     <FadeRise delay={Math.min(index, 8) * 35} rise={8}>
-      <Pressable
-        accessibilityRole="button"
-        accessibilityLabel={task.title}
-        onPress={() => onEdit(task)}
-        style={({ pressed }) => [styles.row, pressed ? styles.rowPressed : null]}
-      >
-        <Pressable
-          accessibilityRole="checkbox"
-          accessibilityLabel={task.done ? 'باز کردن برنامه' : 'انجام شد'}
-          accessibilityState={{ checked: task.done }}
-          onPress={() => onToggle(task, !task.done)}
-          style={styles.checkboxHit}
+      <View style={styles.rowWrap}>
+        <Animated.View
+          pointerEvents="none"
+          style={[styles.swipeLayer, styles.swipeDoneLayer, { opacity: doneOpacity }]}
         >
-          <View style={[styles.checkbox, task.done ? styles.checkboxDone : null]}>
-            {task.done ? <Check size={16} color={theme.onAccent} strokeWidth={3} /> : null}
-          </View>
-        </Pressable>
-        <View style={styles.rowText}>
-          <Text
-            style={[styles.rowTitle, task.done ? styles.rowTitleDone : null]}
-            numberOfLines={2}
+          <DoneIcon size={22} color={theme.accent} strokeWidth={2.4} />
+        </Animated.View>
+        <Animated.View
+          pointerEvents="none"
+          style={[styles.swipeLayer, styles.swipeDeleteLayer, { opacity: deleteOpacity }]}
+        >
+          <Trash2 size={21} color={theme.danger} strokeWidth={2.1} />
+        </Animated.View>
+        <Animated.View style={[styles.rowAnimated, { transform: [{ translateX }] }]} {...panResponder.panHandlers}>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={task.title}
+            onPress={() => onEdit(task)}
+            style={({ pressed }) => [styles.row, pressed ? styles.rowPressed : null]}
           >
-            {task.title}
-          </Text>
-          {timing ? (
-            <Text style={[styles.rowMeta, overdue ? styles.rowMetaOverdue : null]} numberOfLines={1}>
-              {timing}
-            </Text>
-          ) : null}
-          {task.note ? (
-            <Text style={styles.rowNote} numberOfLines={1}>
-              {task.note}
-            </Text>
-          ) : null}
-        </View>
-      </Pressable>
+            <Pressable
+              accessibilityRole="checkbox"
+              accessibilityLabel={task.done ? 'باز کردن برنامه' : 'انجام شد'}
+              accessibilityState={{ checked: task.done }}
+              onPress={() => onToggle(task, !task.done)}
+              style={styles.checkboxHit}
+            >
+              <View style={[styles.checkbox, task.done ? styles.checkboxDone : null]}>
+                {task.done ? <Check size={16} color={theme.onAccent} strokeWidth={3} /> : null}
+              </View>
+            </Pressable>
+            <View style={styles.rowText}>
+              <Text
+                style={[styles.rowTitle, task.done ? styles.rowTitleDone : null]}
+                numberOfLines={2}
+              >
+                {task.title}
+              </Text>
+              {timing ? (
+                <Text style={[styles.rowMeta, overdue ? styles.rowMetaOverdue : null]} numberOfLines={1}>
+                  {timing}
+                </Text>
+              ) : null}
+              {task.note ? (
+                <Text style={styles.rowNote} numberOfLines={1}>
+                  {task.note}
+                </Text>
+              ) : null}
+            </View>
+          </Pressable>
+        </Animated.View>
+      </View>
     </FadeRise>
   );
 }
@@ -106,10 +241,14 @@ export function PlannerScreen({
   tasks,
   todayKey,
   plannerBadge,
+  trashCount,
   onOpenLibrary,
+  onOpenTrash,
+  onOpenSettings,
   onAddTask,
   onEditTask,
   onToggleTask,
+  onDeleteTask,
   initialQuery,
 }: PlannerScreenProps): JSX.Element {
   const { theme } = useTheme();
@@ -120,6 +259,13 @@ export function PlannerScreen({
   const sections = useMemo(() => groupTasks(visible, todayKey), [visible, todayKey]);
   const open = openTaskCount(tasks);
   const searching = query.trim().length > 0;
+
+  const confirmDeleteTask = (task: PlannerTask): void => {
+    Alert.alert('حذف برنامه', `«${task.title}» حذف شود؟`, [
+      { text: 'لغو', style: 'cancel' },
+      { text: 'حذف', style: 'destructive', onPress: () => onDeleteTask(task) },
+    ]);
+  };
 
   return (
     <View style={styles.root}>
@@ -136,6 +282,25 @@ export function PlannerScreen({
                 : 'فهرست کارهایت'}
           </Text>
         </View>
+        <AnimatedPressable
+          accessibilityLabel="سطل زباله"
+          onPress={onOpenTrash}
+          style={styles.iconButton}
+        >
+          <Trash2 size={20} color={theme.text} strokeWidth={1.9} />
+          {trashCount > 0 ? (
+            <View style={styles.trashBadge}>
+              <Text style={styles.trashBadgeText}>{fa(trashCount)}</Text>
+            </View>
+          ) : null}
+        </AnimatedPressable>
+        <AnimatedPressable
+          accessibilityLabel="تنظیمات"
+          onPress={onOpenSettings}
+          style={styles.iconButton}
+        >
+          <SettingsIcon size={20} color={theme.text} strokeWidth={1.9} />
+        </AnimatedPressable>
         <AnimatedPressable
           accessibilityLabel="کار تازه"
           onPress={onAddTask}
@@ -197,6 +362,7 @@ export function PlannerScreen({
                 index={index}
                 onEdit={onEditTask}
                 onToggle={onToggleTask}
+                onDeleteRequest={confirmDeleteTask}
                 styles={styles}
               />
             ))}
@@ -209,7 +375,7 @@ export function PlannerScreen({
               <>
                 <Text style={styles.emptyTitle}>هنوز برنامه‌ای نداری</Text>
                 <Text style={styles.emptyText}>
-                  کارت را بنویس، یک سررسید و ساعت انجام برایش بگذار و تیک بزن وقتی انجامش دادی.
+                  کارت را بنویس، یک مهلت و ساعت انجام برایش بگذار و تیک بزن وقتی انجامش دادی.
                 </Text>
                 <AnimatedPressable onPress={onAddTask} style={styles.emptyPrimary} innerStyle={styles.emptyPrimaryInner}>
                   <Text style={styles.emptyPrimaryText}>کار تازه</Text>
@@ -356,6 +522,54 @@ function createStyles(theme: ThemeTokens) {
       fontSize: 12,
       lineHeight: 20,
     },
+    iconButton: {
+      width: 44,
+      height: 44,
+      borderRadius: theme.radius.pill,
+    },
+    trashBadge: {
+      position: 'absolute',
+      top: 2,
+      end: 2,
+      minWidth: 18,
+      height: 18,
+      borderRadius: 999,
+      backgroundColor: theme.danger,
+      alignItems: 'center',
+      justifyContent: 'center',
+      paddingHorizontal: 4,
+    },
+    trashBadgeText: {
+      color: '#ffffff',
+      fontFamily: theme.font.bold,
+      fontSize: 10,
+      lineHeight: 14,
+      textAlign: 'center',
+    },
+    rowWrap: {
+      position: 'relative',
+      borderBottomColor: theme.borderSoft,
+      borderBottomWidth: 1,
+    },
+    rowAnimated: {
+      backgroundColor: theme.background,
+    },
+    swipeLayer: {
+      position: 'absolute',
+      top: 0,
+      bottom: 0,
+      width: 88,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    swipeDoneLayer: {
+      right: 0,
+      backgroundColor: theme.accentDim,
+    },
+    swipeDeleteLayer: {
+      left: 0,
+      backgroundColor: theme.dangerBg,
+    },
     row: {
       flexDirection: 'row-reverse',
       alignItems: 'flex-start',
@@ -363,8 +577,6 @@ function createStyles(theme: ThemeTokens) {
       minHeight: 56,
       paddingHorizontal: theme.spacing.lg,
       paddingVertical: theme.spacing.md,
-      borderBottomColor: theme.borderSoft,
-      borderBottomWidth: 1,
     },
     rowPressed: {
       backgroundColor: theme.surface2,

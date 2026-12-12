@@ -273,10 +273,14 @@ export function renderShotScene(id: ShotSceneId): JSX.Element {
           tasks={[]}
           todayKey={SHOT_TODAY_KEY}
           plannerBadge={0}
+          trashCount={SHOT_TRASHED.length}
           onOpenLibrary={noop}
+          onOpenTrash={noop}
+          onOpenSettings={noop}
           onAddTask={noop}
           onEditTask={noop}
           onToggleTask={noop}
+          onDeleteTask={noop}
         />
       );
     case 'planner-populated':
@@ -285,10 +289,14 @@ export function renderShotScene(id: ShotSceneId): JSX.Element {
           tasks={SHOT_TASKS}
           todayKey={SHOT_TODAY_KEY}
           plannerBadge={urgentTaskCount(SHOT_TASKS, SHOT_TODAY_KEY)}
+          trashCount={SHOT_TRASHED.length}
           onOpenLibrary={noop}
+          onOpenTrash={noop}
+          onOpenSettings={noop}
           onAddTask={noop}
           onEditTask={noop}
           onToggleTask={noop}
+          onDeleteTask={noop}
         />
       );
     case 'task-form':

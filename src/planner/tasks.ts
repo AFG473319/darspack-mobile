@@ -139,7 +139,7 @@ function dayLabel(dateKey: string, todayKey: string): string {
 
 /**
  * One-line timing summary for a task row, e.g. «امروز ساعت ۱۷:۰۰» or
- * «سررسید: ۱۲ دی ۱۴۰۳». Empty when the task has no date at all.
+ * «مهلت: ۱۲ دی ۱۴۰۳». Empty when the task has no date at all.
  */
 export function describeTaskTiming(task: PlannerTask, todayKey: string): string {
   const planned = parsePlannedAt(task.plannedAt);
@@ -151,7 +151,7 @@ export function describeTaskTiming(task: PlannerTask, todayKey: string): string 
     parts.push(time ? `${label} · ساعت ${time}` : label);
   }
   if (due && (!planned || planned.dateKey !== due)) {
-    parts.push(`سررسید: ${dayLabel(due, todayKey)}`);
+    parts.push(`مهلت: ${dayLabel(due, todayKey)}`);
   }
   return parts.join(' · ');
 }
