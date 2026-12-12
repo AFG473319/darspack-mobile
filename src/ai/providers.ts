@@ -510,8 +510,8 @@ const TITLE_INSTRUCTION = [
 export function cleanTitle(raw: string): string {
   const first = raw.trim().split(/\r?\n/).map((l) => l.trim()).filter(Boolean)[0] ?? '';
   const cleaned = first
-    .replace(/^["'«»`*#\s]+|["'«»`*#\s]+$/g, '')
-    .replace(/[.!?؟。،,]+$/g, '')
+    .replace(/^["'«»`*#\s]+/, '')
+    .replace(/["'«»`*#\s.!?؟。،,]+$/, '')
     .replace(/\s+/g, ' ');
   const chars = Array.from(cleaned);
   return chars.length > 60 ? `${chars.slice(0, 60).join('')}…` : cleaned;
