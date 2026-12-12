@@ -133,6 +133,16 @@ function buildTurns(messages: readonly AiChatMessage[]): Turn[] {
   return turns;
 }
 
+const dotsStyles = StyleSheet.create({
+  dotsRow: {
+    flexDirection: 'row-reverse',
+    alignItems: 'center',
+    gap: 4,
+    paddingVertical: 6,
+  },
+  dot: { width: 7, height: 7, borderRadius: 4 },
+});
+
 /** Three softly pulsing dots shown while the assistant is thinking. */
 function ThinkingDots({ color }: { color: string }): JSX.Element {
   const reduced = useReducedMotion();
@@ -152,9 +162,9 @@ function ThinkingDots({ color }: { color: string }): JSX.Element {
     return () => loops.forEach((loop) => loop.stop());
   }, [reduced, values]);
   return (
-    <View style={styles.dotsRow}>
+    <View style={dotsStyles.dotsRow}>
       {values.map((value, i) => (
-        <Animated.View key={i} style={[styles.dot, { backgroundColor: color, opacity: value }]} />
+        <Animated.View key={i} style={[dotsStyles.dot, { backgroundColor: color, opacity: value }]} />
       ))}
     </View>
   );
@@ -677,13 +687,6 @@ function createStyles(theme: ThemeTokens) {
       paddingTop: theme.spacing.sm,
       gap: theme.spacing.sm,
     },
-    dotsRow: {
-      flexDirection: 'row-reverse',
-      alignItems: 'center',
-      gap: 4,
-      paddingVertical: 6,
-    },
-    dot: { width: 7, height: 7, borderRadius: 4 },
     stepRow: {
       flexDirection: 'row-reverse',
       alignItems: 'flex-start',

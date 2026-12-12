@@ -96,7 +96,7 @@ describe('file parts (read_file_content)', () => {
 
   it('Gemini attaches inlineData in the turn after functionResponse', () => {
     const out = toGeminiContents(history, parts) as Array<Record<string, any>>;
-    const fileTurn = out.find((t) => Array.isArray(t.parts) && t.parts.some((p: any) => p.inlineData));
+    const fileTurn = out.find((t) => Array.isArray(t.parts) && t.parts.some((p: any) => p.inlineData)) as Record<string, any>;
     expect(fileTurn).toBeTruthy();
     expect(fileTurn.parts[1].inlineData).toEqual({ mimeType: 'application/pdf', data: 'QUJD' });
   });
@@ -105,7 +105,7 @@ describe('file parts (read_file_content)', () => {
     const out = toOpenRouterMessages(history, parts) as Array<Record<string, any>>;
     const attach = out.find(
       (m) => m.role === 'user' && Array.isArray(m.content) && m.content.some((p: any) => p.type === 'file'),
-    );
+    ) as Record<string, any>;
     expect(attach).toBeTruthy();
     const filePart = attach.content.find((p: any) => p.type === 'file');
     expect(filePart.file.filename).toBe('x.pdf');
@@ -118,7 +118,7 @@ describe('file parts (read_file_content)', () => {
       [msg({ role: 'tool', toolCallId: 'c1', name: 'read_file_content', content: '{}', fileRefId: 9 })],
       imgParts,
     ) as Array<Record<string, any>>;
-    const attach = out.find((m) => Array.isArray(m.content));
+    const attach = out.find((m) => Array.isArray(m.content)) as Record<string, any>;
     expect(attach.content[1].type).toBe('image_url');
   });
 });
