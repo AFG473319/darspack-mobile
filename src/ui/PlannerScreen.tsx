@@ -11,7 +11,6 @@
 import { useMemo, useRef, useState } from 'react';
 import type { JSX } from 'react';
 import {
-  Alert,
   Animated,
   Easing,
   PanResponder,
@@ -32,6 +31,7 @@ import {
 } from '../planner/tasks';
 import type { PlannerTask, TaskSection } from '../planner/tasks';
 import { AnimatedPressable, FadeRise, useReducedMotion } from './motion';
+import { ConfirmSheet } from './ConfirmSheet';
 import { SectionSwitch } from './SectionSwitch';
 import { useTheme } from './ThemeContext';
 import type { ThemeTokens } from './theme';
@@ -254,18 +254,14 @@ export function PlannerScreen({
   const { theme } = useTheme();
   const styles = useMemo(() => createStyles(theme), [theme]);
   const [query, setQuery] = useState(initialQuery ?? '');
+  const [pendingDelete, setPendingDelete] = useState<PlannerTask | null>(null);
 
   const visible = useMemo(() => searchTasks(tasks, query), [tasks, query]);
   const sections = useMemo(() => groupTasks(visible, todayKey), [visible, todayKey]);
   const open = openTaskCount(tasks);
   const searching = query.trim().length > 0;
 
-  const confirmDeleteTask = (task: PlannerTask): void => {
-    Alert.alert('حذف برنامه', `«${task.title}» حذف شود؟`, [
-      { text: 'لغو', style: 'cancel' },
-      { text: 'حذف', style: 'destructive', onPress: () => onDeleteTask(task) },
-    ]);
-  };
+  const confirmDeleteTask = (task: PlannerTask): void => setPendingDelete(task);
 
   return (
     <View style={styles.root}>
@@ -400,6 +396,18 @@ export function PlannerScreen({
           </Text>
         )}
       </ScrollView>
+
+      <ConfirmSheet
+        visible={pendingDelete !== null}
+        title="حذف برنامه"
+        message={pendingDelete ? `«${pendingDelete.title}» حذف شود؟` : ''}
+        confirmLabel="حذف"
+        onConfirm={() => {
+          if (pendingDelete) onDeleteTask(pendingDelete);
+          setPendingDelete(null);
+        }}
+        onClose={() => setPendingDelete(null)}
+      />
     </View>
   );
 }

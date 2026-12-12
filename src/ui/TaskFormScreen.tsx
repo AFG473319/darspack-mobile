@@ -11,6 +11,7 @@ import { formatJalaliDate, formatTimeFa } from '../core/jalali';
 import { parsePlannedAt } from '../planner/tasks';
 import type { TaskValues } from '../planner/tasks';
 import { BackBar } from './BackBar';
+import { ConfirmSheet } from './ConfirmSheet';
 import { DateTimeSheet } from './DateTimePicker';
 import { useFocusedInputScroll, useKeyboardHeight } from './keyboard';
 import type { MeasurableTarget } from './keyboard';
@@ -26,15 +27,17 @@ export interface TaskFormScreenProps {
   onBack: () => void;
   /** Optional starting picker sheet for preview harnesses; omitted in the app. */
   initialSheet?: 'due' | 'planned';
+  /** Optional starting confirmation state for preview harnesses; omitted in the app. */
+  initialConfirmDelete?: boolean;
 }
 
-export function TaskFormScreen({ initial, onSave, onDelete, onBack, initialSheet }: TaskFormScreenProps): JSX.Element {
+export function TaskFormScreen({ initial, onSave, onDelete, onBack, initialSheet, initialConfirmDelete }: TaskFormScreenProps): JSX.Element {
   const { theme } = useTheme();
   const styles = useMemo(() => createStyles(theme), [theme]);
   const [values, setValues] = useState<TaskValues>(initial);
   const [focus, setFocus] = useState<string | null>(null);
   const [sheet, setSheet] = useState<'due' | 'planned' | null>(initialSheet ?? null);
-  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState(initialConfirmDelete ?? false);
   const scrollRef = useRef<ComponentRef<typeof ScrollView>>(null);
   const keyboardHeight = useKeyboardHeight();
   const focusScroll = useFocusedInputScroll(scrollRef, keyboardHeight);
@@ -152,37 +155,15 @@ export function TaskFormScreen({ initial, onSave, onDelete, onBack, initialSheet
 
         {onDelete ? (
           <View style={styles.deleteWrap}>
-            {!confirmDelete ? (
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel="حذف این برنامه"
-                onPress={() => setConfirmDelete(true)}
-                style={({ pressed }) => [styles.deleteButton, pressed ? styles.deleteButtonPressed : null]}
-              >
-                <Trash2 size={18} color={theme.danger} strokeWidth={2} />
-                <Text style={styles.deleteText}>حذف این برنامه</Text>
-              </Pressable>
-            ) : (
-              <View style={styles.confirmRow}>
-                <Text style={styles.confirmText}>این برنامه حذف شود؟</Text>
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityLabel="لغو حذف"
-                  onPress={() => setConfirmDelete(false)}
-                  style={styles.confirmCancel}
-                >
-                  <Text style={styles.confirmCancelText}>لغو</Text>
-                </Pressable>
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityLabel="حذف قطعی"
-                  onPress={onDelete}
-                  style={styles.confirmDelete}
-                >
-                  <Text style={styles.confirmDeleteText}>حذف</Text>
-                </Pressable>
-              </View>
-            )}
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="حذف این برنامه"
+              onPress={() => setConfirmDelete(true)}
+              style={({ pressed }) => [styles.deleteButton, pressed ? styles.deleteButtonPressed : null]}
+            >
+              <Trash2 size={18} color={theme.danger} strokeWidth={2} />
+              <Text style={styles.deleteText}>حذف این برنامه</Text>
+            </Pressable>
           </View>
         ) : null}
       </ScrollView>
@@ -221,6 +202,17 @@ export function TaskFormScreen({ initial, onSave, onDelete, onBack, initialSheet
         }
         onClear={() => patch({ plannedAt: null })}
         onClose={() => setSheet(null)}
+      />
+      <ConfirmSheet
+        visible={confirmDelete && !!onDelete}
+        title="حذف برنامه"
+        message={`«${values.title.trim() || initial.title}» حذف شود؟`}
+        confirmLabel="حذف"
+        onConfirm={() => {
+          setConfirmDelete(false);
+          onDelete?.();
+        }}
+        onClose={() => setConfirmDelete(false)}
       />
     </View>
   );
@@ -324,44 +316,6 @@ function createStyles(theme: ThemeTokens) {
       fontFamily: theme.font.bold,
       fontSize: 14.5,
       lineHeight: 25,
-    },
-    confirmRow: {
-      flexDirection: 'row-reverse',
-      alignItems: 'center',
-      gap: theme.spacing.sm,
-      minHeight: 52,
-    },
-    confirmText: {
-      flex: 1,
-      color: theme.text,
-      fontFamily: theme.font.semiBold,
-      fontSize: 14,
-      lineHeight: 24,
-      textAlign: 'right',
-    },
-    confirmCancel: {
-      minHeight: 48,
-      justifyContent: 'center',
-      paddingHorizontal: theme.spacing.lg,
-    },
-    confirmCancelText: {
-      color: theme.muted,
-      fontFamily: theme.font.medium,
-      fontSize: 14,
-      lineHeight: 24,
-    },
-    confirmDelete: {
-      minHeight: 48,
-      justifyContent: 'center',
-      paddingHorizontal: theme.spacing.lg,
-      borderRadius: theme.radius.md,
-      backgroundColor: theme.dangerBg,
-    },
-    confirmDeleteText: {
-      color: theme.danger,
-      fontFamily: theme.font.bold,
-      fontSize: 14,
-      lineHeight: 24,
     },
     footer: {
       paddingHorizontal: theme.spacing.lg,

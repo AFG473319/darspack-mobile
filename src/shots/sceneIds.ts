@@ -49,6 +49,7 @@ export const SHOT_SCENE_IDS = [
   'planner-populated',
   'task-form',
   'task-form-datetime',
+  'task-form-delete-confirm',
 ] as const;
 
 export type ShotSceneId = (typeof SHOT_SCENE_IDS)[number];

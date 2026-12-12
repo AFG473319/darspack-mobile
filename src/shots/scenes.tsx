@@ -318,6 +318,16 @@ export function renderShotScene(id: ShotSceneId): JSX.Element {
           initialSheet="planned"
         />
       );
+    case 'task-form-delete-confirm':
+      return (
+        <TaskFormScreen
+          initial={taskValuesFromTask(SHOT_TASK_FORM)}
+          onSave={noop}
+          onDelete={noop}
+          onBack={noop}
+          initialConfirmDelete
+        />
+      );
   }
   return libraryScene();
 }
