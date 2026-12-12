@@ -1,6 +1,7 @@
 /**
- * Root component: fonts, the on-device catalog, and the screen state
- * machine (library ⇄ detail / edit / import review / trash / settings / sync).
+ * Root component: fonts, the on-device catalog and task store, and
+ * the screen state machine (library ⇄ planner ⇄ task form / detail /
+ * edit / import review / trash / settings / sync).
  *
  * Hardware back: sub-screens always return to their parent; only the
  * library (home) lets the system exit the app. The filter sheet closes
@@ -27,6 +28,16 @@ import type { HintVotes } from './core/suggest';
 import type { LibraryFile } from './core/types';
 import { loadCatalog, saveCatalog } from './library/catalogStorage';
 import type { Catalog } from './library/catalog';
+import { todayDateKey } from './core/jalali';
+import { loadTaskStore, saveTaskStore } from './planner/tasksStorage';
+import {
+  applyTaskValues,
+  normalizeTaskValues,
+  taskValuesFromTask,
+  urgentTaskCount,
+  withTaskDone,
+} from './planner/tasks';
+import type { PlannerTask, TaskStore, TaskValues } from './planner/tasks';
 import { canonicalSubject, subjectChoices, hintTokensFor } from './library/classify';
 import type { BulkApplyValues, ClassifyValues } from './library/classify';
 import { buildBackupZip, parseBackupZip } from './library/backup';
@@ -94,6 +105,8 @@ import { FileDetail } from './ui/FileDetail';
 import { ImportReviewScreen } from './ui/ImportReviewScreen';
 import { LibraryScreen } from './ui/LibraryScreen';
 import { OnboardingScreen } from './ui/OnboardingScreen';
+import { PlannerScreen } from './ui/PlannerScreen';
+import { TaskFormScreen } from './ui/TaskFormScreen';
 import { TrashScreen } from './ui/TrashScreen';
 import { FadeRise } from './ui/motion';
 import { ThemeProvider, useTheme } from './ui/ThemeContext';
@@ -102,6 +115,9 @@ import type { ThemeTokens } from './ui/theme';
 
 type Screen =
   | { name: 'home' }
+  | { name: 'planner' }
+  | { name: 'taskNew' }
+  | { name: 'taskEdit'; id: number }
   | { name: 'detail'; id: number }
   | { name: 'edit'; id: number }
   | { name: 'import'; ids: number[] }
@@ -155,6 +171,8 @@ function AppShell(): JSX.Element {
   const [showOnboarding, setShowOnboarding] = useState(false);
   const [catalog, setCatalog] = useState<Catalog>({ files: [], nextId: 1 });
   const catalogRef = useRef<Catalog>(catalog);
+  const [taskStore, setTaskStore] = useState<TaskStore>({ tasks: [], nextId: 1 });
+  const taskStoreRef = useRef<TaskStore>(taskStore);
   const [screen, setScreen] = useState<Screen>({ name: 'home' });
   const [busy, setBusy] = useState<string | null>(null);
   const [importProgress, setImportProgress] = useState<{ done: number; total: number; name: string } | null>(null);
@@ -211,11 +229,17 @@ function AppShell(): JSX.Element {
     saveCatalog(next);
   };
 
+  const persistTasks = (next: TaskStore): void => {
+    taskStoreRef.current = next;
+    setTaskStore(next);
+    saveTaskStore(next);
+  };
+
   // ----- load -----
   useEffect(() => {
     let cancelled = false;
-    Promise.all([loadCatalog(), loadAppSettings(), loadHintVotes()])
-      .then(([saved, settings, votes]) => {
+    Promise.all([loadCatalog(), loadAppSettings(), loadHintVotes(), loadTaskStore()])
+      .then(([saved, settings, votes, tasks]) => {
         if (cancelled) return;
         setLibraryRoot(settings.libraryUri);
         setLibraryUriState(settings.libraryUri);
@@ -232,6 +256,8 @@ function AppShell(): JSX.Element {
         const next: Catalog = { files, nextId: saved.nextId };
         catalogRef.current = next;
         setCatalog(next);
+        taskStoreRef.current = tasks;
+        setTaskStore(tasks);
       })
       .catch(() => undefined)
       .finally(() => {
@@ -256,6 +282,9 @@ function AppShell(): JSX.Element {
 
   const findFile = (id: number): LibraryFile | undefined =>
     catalog.files.find((file) => file.id === id);
+
+  const todayKey = todayDateKey();
+  const plannerBadge = urgentTaskCount(taskStore.tasks, todayKey);
 
   // ----- import -----
   // Sources are processed by a small worker pool. Per file: copy into
@@ -582,6 +611,46 @@ function AppShell(): JSX.Element {
     setScreen({ name: 'detail', id });
   };
 
+  // ----- planner -----
+  const handleCreateTask = (values: TaskValues): void => {
+    const clean = normalizeTaskValues(values);
+    if (!clean.title) return;
+    const id = taskStoreRef.current.nextId;
+    const task: PlannerTask = {
+      id,
+      title: clean.title,
+      dueDate: clean.dueDate,
+      plannedAt: clean.plannedAt,
+      done: false,
+      createdAt: new Date().toISOString(),
+    };
+    if (clean.note) task.note = clean.note;
+    persistTasks({ tasks: [...taskStoreRef.current.tasks, task], nextId: id + 1 });
+    setScreen({ name: 'planner' });
+  };
+
+  const handleSaveTask = (id: number, values: TaskValues): void => {
+    const tasks = taskStoreRef.current.tasks.map((task) =>
+      task.id === id ? applyTaskValues(task, values) : task,
+    );
+    persistTasks({ tasks, nextId: taskStoreRef.current.nextId });
+    setScreen({ name: 'planner' });
+  };
+
+  const handleToggleTask = (id: number, done: boolean): void => {
+    const stamp = new Date().toISOString();
+    const tasks = taskStoreRef.current.tasks.map((task) =>
+      task.id === id ? withTaskDone(task, done, stamp) : task,
+    );
+    persistTasks({ tasks, nextId: taskStoreRef.current.nextId });
+  };
+
+  const handleDeleteTask = (id: number): void => {
+    const tasks = taskStoreRef.current.tasks.filter((task) => task.id !== id);
+    persistTasks({ tasks, nextId: taskStoreRef.current.nextId });
+    setScreen({ name: 'planner' });
+  };
+
   // ----- trash -----
   const handleTrash = (id: number): void => {
     const file = findFile(id);
@@ -836,9 +905,9 @@ function AppShell(): JSX.Element {
 
   const handleExportBackup = (): void => {
     setLibraryBusy('در حال ساخت پشتیبان…');
-    buildBackupZip(catalogRef.current, readStoredBytes)
+    buildBackupZip(catalogRef.current, readStoredBytes, taskStoreRef.current)
       .then(async ({ bytes, included, missing }) => {
-        if (included === 0) {
+        if (included === 0 && taskStoreRef.current.tasks.length === 0) {
           Alert.alert('ساخت پشتیبان', 'فایلی برای پشتیبان‌گیری پیدا نشد.');
           return;
         }
@@ -855,11 +924,19 @@ function AppShell(): JSX.Element {
         const name = `darspack-backup-${stamp}.zip`;
         try {
           const dest = await writeBytesToDirectory(uri, name, bytes, 'application/zip');
+          const taskCount = taskStoreRef.current.tasks.length;
+          const includedParts = [
+            included > 0 ? `${persianDigits(String(included))} فایل` : null,
+            taskCount > 0 ? `${persianDigits(String(taskCount))} برنامه` : null,
+          ].filter(Boolean);
+          const includedText = includedParts.join(' و ');
           Alert.alert(
             'پشتیبان ساخته شد',
             missing > 0
-              ? `پشتیبان «${dest.name}» در پوشهٔ انتخاب‌شده ذخیره شد؛ ${persianDigits(String(included))} فایل در آن است و ${persianDigits(String(missing))} فایل روی گوشی پیدا نشد و در پشتیبان نیست.`
-              : `پشتیبان «${dest.name}» در پوشهٔ انتخاب‌شده ذخیره شد.`,
+              ? `پشتیبان «${dest.name}» در پوشهٔ انتخاب‌شده ذخیره شد؛ ${includedText} در آن است و ${persianDigits(String(missing))} فایل روی گوشی پیدا نشد و در پشتیبان نیست.`
+              : includedText
+                ? `پشتیبان «${dest.name}» در پوشهٔ انتخاب‌شده ذخیره شد؛ ${includedText} در آن است.`
+                : `پشتیبان «${dest.name}» در پوشهٔ انتخاب‌شده ذخیره شد.`,
           );
         } catch (e) {
           // The picked folder may have lost access; forget it so the
@@ -928,13 +1005,33 @@ function AppShell(): JSX.Element {
           if (restored.length > 0) {
             persist({ files: [...catalogRef.current.files, ...restored], nextId });
           }
+          // Tasks travel as one JSON entry; merge them atomically
+          // (fresh ids, existing tasks kept) once files are done.
+          let restoredTasks = 0;
+          if (!restoreCancelled && parsed.tasks && parsed.tasks.tasks.length > 0) {
+            let taskNextId = taskStoreRef.current.nextId;
+            const incoming = parsed.tasks.tasks.map((task) => {
+              const withId: PlannerTask = { ...task, id: taskNextId };
+              taskNextId += 1;
+              return withId;
+            });
+            restoredTasks = incoming.length;
+            persistTasks({
+              tasks: [...taskStoreRef.current.tasks, ...incoming],
+              nextId: taskNextId,
+            });
+          }
+          const taskSuffix =
+            restoredTasks > 0
+              ? `\n${persianDigits(String(restoredTasks))} برنامه هم بازیابی شد.`
+              : '';
           Alert.alert(
             'بازیابی پشتیبان',
             restoreCancelled
-              ? `بازیابی لغو شد؛ ${persianDigits(String(restored.length))} فایل تا اینجا بازیابی شده است.`
+              ? `بازیابی لغو شد؛ ${persianDigits(String(restored.length))} فایل تا اینجا بازیابی شده است.${taskSuffix}`
               : failed > 0
-                ? `${persianDigits(String(restored.length))} فایل بازیابی شد؛ ${persianDigits(String(failed))} فایل ناقص یا خراب بود و جا ماند.`
-                : `${persianDigits(String(restored.length))} فایل با موفقیت بازیابی شد.`,
+                ? `${persianDigits(String(restored.length))} فایل بازیابی شد؛ ${persianDigits(String(failed))} فایل ناقص یا خراب بود و جا ماند.${taskSuffix}`
+                : `${persianDigits(String(restored.length))} فایل با موفقیت بازیابی شد.${taskSuffix}`,
           );
         } catch (e) {
           const message = e instanceof Error ? e.message : String(e);
@@ -1213,7 +1310,11 @@ function AppShell(): JSX.Element {
         case 'trash':
         case 'settings':
         case 'bulkEdit':
+        case 'planner':
           return { name: 'home' };
+        case 'taskNew':
+        case 'taskEdit':
+          return { name: 'planner' };
         case 'sync':
           return { name: 'settings' };
         case 'home':
@@ -1249,6 +1350,10 @@ function AppShell(): JSX.Element {
   // ----- render -----
   const detailFile = screen.name === 'detail' ? findFile(screen.id) : undefined;
   const editFile = screen.name === 'edit' ? findFile(screen.id) : undefined;
+  const editTask =
+    screen.name === 'taskEdit'
+      ? taskStore.tasks.find((task) => task.id === screen.id)
+      : undefined;
   const importFiles =
     screen.name === 'import'
       ? screen.ids
@@ -1360,6 +1465,29 @@ function AppShell(): JSX.Element {
             onShare={handleShareFile}
             onSaveToDownloads={handleSaveToDownloads}
           />
+        ) : screen.name === 'planner' ? (
+          <PlannerScreen
+            tasks={taskStore.tasks}
+            todayKey={todayKey}
+            plannerBadge={plannerBadge}
+            onOpenLibrary={() => setScreen({ name: 'home' })}
+            onAddTask={() => setScreen({ name: 'taskNew' })}
+            onEditTask={(task) => setScreen({ name: 'taskEdit', id: task.id })}
+            onToggleTask={(task, done) => handleToggleTask(task.id, done)}
+          />
+        ) : screen.name === 'taskNew' ? (
+          <TaskFormScreen
+            initial={{ title: '', note: '', dueDate: null, plannedAt: null }}
+            onSave={handleCreateTask}
+            onBack={goBack}
+          />
+        ) : screen.name === 'taskEdit' && editTask ? (
+          <TaskFormScreen
+            initial={taskValuesFromTask(editTask)}
+            onSave={(values) => handleSaveTask(editTask.id, values)}
+            onDelete={() => handleDeleteTask(editTask.id)}
+            onBack={goBack}
+          />
         ) : (
           <LibraryScreen
             files={activeFiles}
@@ -1370,6 +1498,8 @@ function AppShell(): JSX.Element {
             onAddFolder={handleAddFolder}
             onOpenTrash={() => setScreen({ name: 'trash' })}
             onOpenSettings={() => setScreen({ name: 'settings' })}
+            onOpenPlanner={() => setScreen({ name: 'planner' })}
+            plannerBadge={plannerBadge}
             onSelectFile={(file) => setScreen({ name: 'detail', id: file.id })}
             onRevalidate={handleRevalidate}
             onBulkEdit={(ids) => setScreen({ name: 'bulkEdit', ids })}

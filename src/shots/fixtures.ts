@@ -18,6 +18,7 @@ import { stemOf } from '../library/filenames';
 import { planSync } from '../library/syncPlan';
 import type { RemoteManifest, SyncPlan, SyncProgress, SyncResult } from '../library/syncPlan';
 import { syncErrorFa } from '../library/syncClient';
+import type { PlannerTask } from '../planner/tasks';
 
 /** 64-char fake SHA-256 hex (deterministic, distinct per pair). */
 function fakeHash(pair: string): string {
@@ -483,3 +484,87 @@ export const SHOT_SYNC_RESULT_CANCELLED: SyncResult = {
   failed: [],
   cancelled: true,
 };
+
+// --- planner ------------------------------------------------------------------
+
+/** Fixed "today" for planner fixtures (Gregorian date key). */
+export const SHOT_TODAY_KEY = '2026-10-01';
+
+const taskOverdue: PlannerTask = {
+  id: 1,
+  title: 'مرور فصل ۲ ریاضی',
+  note: 'تمرین‌های آخر فصل حل شود.',
+  dueDate: '2026-09-28',
+  plannedAt: '2026-09-28T16:00',
+  done: false,
+  createdAt: '2026-09-25T08:00:00.000Z',
+};
+
+const taskTodayPlanned: PlannerTask = {
+  id: 2,
+  title: 'حل نمونه\u200Cسوال علوم',
+  dueDate: '2026-10-01',
+  plannedAt: '2026-10-01T17:00',
+  done: false,
+  createdAt: '2026-09-26T08:00:00.000Z',
+};
+
+const taskTodayDue: PlannerTask = {
+  id: 3,
+  title: 'تحویل انشای فارسی',
+  dueDate: '2026-10-01',
+  plannedAt: null,
+  done: false,
+  createdAt: '2026-09-27T08:00:00.000Z',
+};
+
+const taskTomorrow: PlannerTask = {
+  id: 4,
+  title: 'مطالعه فیزیک فصل ۳',
+  note: 'جزوه فیزیک فصل ۳ را هم مرور کن.',
+  dueDate: '2026-10-02',
+  plannedAt: null,
+  done: false,
+  createdAt: '2026-09-28T08:00:00.000Z',
+};
+
+const taskUpcoming: PlannerTask = {
+  id: 5,
+  title: 'آزمون آزمایشی ریاضی',
+  dueDate: '2026-10-05',
+  plannedAt: '2026-10-05T09:00',
+  done: false,
+  createdAt: '2026-09-29T08:00:00.000Z',
+};
+
+const taskNoDate: PlannerTask = {
+  id: 6,
+  title: 'خرید دفتر و مداد',
+  dueDate: null,
+  plannedAt: null,
+  done: false,
+  createdAt: '2026-09-30T08:00:00.000Z',
+};
+
+const taskDone: PlannerTask = {
+  id: 7,
+  title: 'مرور لغات انگلیسی',
+  dueDate: '2026-09-30',
+  plannedAt: '2026-09-30T18:00',
+  done: true,
+  createdAt: '2026-09-24T08:00:00.000Z',
+  completedAt: '2026-09-30T18:20:00.000Z',
+};
+
+/** Planner fixtures covering every section around SHOT_TODAY_KEY. */
+export const SHOT_TASKS: PlannerTask[] = [
+  taskOverdue,
+  taskTodayPlanned,
+  taskTodayDue,
+  taskTomorrow,
+  taskUpcoming,
+  taskNoDate,
+  taskDone,
+];
+
+export const SHOT_TASK_FORM: PlannerTask = taskTodayPlanned;

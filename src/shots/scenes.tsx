@@ -12,6 +12,8 @@ import { FileDetail } from '../ui/FileDetail';
 import { ImportReviewScreen } from '../ui/ImportReviewScreen';
 import { LibraryScreen } from '../ui/LibraryScreen';
 import { OnboardingScreen } from '../ui/OnboardingScreen';
+import { PlannerScreen } from '../ui/PlannerScreen';
+import { TaskFormScreen } from '../ui/TaskFormScreen';
 import type { LibraryScreenProps } from '../ui/LibraryScreen';
 import { SettingsScreen } from '../ui/SettingsScreen';
 import type { SettingsScreenProps } from '../ui/SettingsScreen';
@@ -40,8 +42,12 @@ import {
   SHOT_SYNC_PROGRESS,
   SHOT_SYNC_RESULT,
   SHOT_SYNC_RESULT_CANCELLED,
+  SHOT_TASK_FORM,
+  SHOT_TASKS,
+  SHOT_TODAY_KEY,
   SHOT_TRASHED,
 } from './fixtures';
+import { taskValuesFromTask, urgentTaskCount } from '../planner/tasks';
 import type { ShotSceneId } from './sceneIds';
 
 const noop = (): void => undefined;
@@ -58,6 +64,8 @@ function libraryScene(extra: Partial<LibraryScreenProps> = {}): JSX.Element {
       onAddFolder={noop}
       onOpenTrash={noop}
       onOpenSettings={noop}
+      onOpenPlanner={noop}
+      plannerBadge={urgentTaskCount(SHOT_TASKS, SHOT_TODAY_KEY)}
       onSelectFile={noop}
       onRevalidate={noop}
       onBulkEdit={noop}
@@ -259,6 +267,39 @@ export function renderShotScene(id: ShotSceneId): JSX.Element {
       return syncScene({ initialPhase: { kind: 'result', result: SHOT_SYNC_RESULT_CANCELLED } });
     case 'onboarding':
       return <OnboardingScreen onFinish={noop} />;
+    case 'planner-empty':
+      return (
+        <PlannerScreen
+          tasks={[]}
+          todayKey={SHOT_TODAY_KEY}
+          plannerBadge={0}
+          onOpenLibrary={noop}
+          onAddTask={noop}
+          onEditTask={noop}
+          onToggleTask={noop}
+        />
+      );
+    case 'planner-populated':
+      return (
+        <PlannerScreen
+          tasks={SHOT_TASKS}
+          todayKey={SHOT_TODAY_KEY}
+          plannerBadge={urgentTaskCount(SHOT_TASKS, SHOT_TODAY_KEY)}
+          onOpenLibrary={noop}
+          onAddTask={noop}
+          onEditTask={noop}
+          onToggleTask={noop}
+        />
+      );
+    case 'task-form':
+      return (
+        <TaskFormScreen
+          initial={taskValuesFromTask(SHOT_TASK_FORM)}
+          onSave={noop}
+          onDelete={noop}
+          onBack={noop}
+        />
+      );
   }
   return libraryScene();
 }
