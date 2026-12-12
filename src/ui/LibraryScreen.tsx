@@ -642,21 +642,24 @@ export function LibraryScreen({
           actions={[
             {
               key: 'selectAll',
-              label: 'انتخاب همه',
+              label: 'همه',
+              accessibilityLabel: 'انتخاب همه',
               Icon: CheckCheck,
               disabled: selectedIds.size === visibleFiles.length,
               onPress: selectAllVisible,
             },
             {
               key: 'edit',
-              label: 'ویرایش گروهی',
+              label: 'ویرایش',
+              accessibilityLabel: 'ویرایش گروهی',
               Icon: Pencil,
               disabled: selectedIds.size === 0,
               onPress: () => onBulkEdit([...selectedIds]),
             },
             {
               key: 'trash',
-              label: 'سطل زباله',
+              label: 'حذف',
+              accessibilityLabel: 'انتقال به سطل زباله',
               Icon: Trash2,
               danger: true,
               disabled: selectedIds.size === 0,
