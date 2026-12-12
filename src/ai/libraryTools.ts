@@ -300,7 +300,7 @@ export function createLibraryToolExecutor(
         const rawIds = Array.isArray(args.ids) ? args.ids : [];
         const ids = rawIds.filter((v): v is number => typeof v === 'number' && Number.isFinite(v)).map(Math.trunc);
         if (ids.length === 0) throw new Error('argument "ids" must be a non-empty array');
-        const values: BulkApplyValues = {};
+        const values = {} as BulkApplyValues;
         if (has(args, 'subject')) values.subject = args.subject === null ? null : reqString(args, 'subject');
         if (has(args, 'chapter')) values.chapter = chapterLessonArg(args.chapter, 'chapter');
         if (has(args, 'lesson')) values.lesson = chapterLessonArg(args.lesson, 'lesson');

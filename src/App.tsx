@@ -1664,7 +1664,6 @@ function AppShell(): JSX.Element {
             onDelete={(id) => {
               persistAiChats(aiChatsRef.current.filter((c) => c.id !== id));
               if (currentAiChatId === id) setCurrentAiChatId(null);
-              if (screen.name === 'aiChat' && screen.id === id) setScreen({ name: 'home' });
             }}
           />
         ) : screen.name === 'settings' ? (

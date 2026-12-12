@@ -15,6 +15,7 @@ import {
   Platform,
   Pressable,
   ScrollView,
+  type ScrollViewInstance,
   StyleSheet,
   Text,
   TextInput,
@@ -128,7 +129,7 @@ export function AiChatScreen(props: AiChatScreenProps): JSX.Element {
   const [sendError, setSendError] = useState<string | null>(null);
   const [expandedTools, setExpandedTools] = useState<ReadonlySet<string>>(new Set());
 
-  const scrollRef = useRef<ScrollView | null>(null);
+  const scrollRef = useRef<ScrollViewInstance | null>(null);
   const abortRef = useRef<AbortController | null>(null);
   const historyRef = useRef<AiChatMessage[]>(chat.messages);
   const streamRef = useRef('');

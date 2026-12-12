@@ -5,7 +5,7 @@ const mockSend = vi.hoisted(() => vi.fn());
 vi.mock('./providers', () => ({ sendAiTurn: mockSend }));
 
 import { runAgentTurn } from './agent';
-import type { AiChatMessage } from './types';
+import type { AiChatMessage, ToolCall } from './types';
 
 const userMsg: AiChatMessage = { id: 'u1', role: 'user', content: 'hi', ts: 0 };
 
@@ -81,7 +81,7 @@ describe('runAgentTurn', () => {
         ]),
       )
       .mockResolvedValueOnce(turn('تمام'));
-    const authorize = vi.fn(async () => true);
+    const authorize = vi.fn(async (_call: ToolCall) => true);
     const executeTool = vi.fn(async () => ({ ok: true }));
     await runAgentTurn([userMsg], {
       provider: 'openrouter',
@@ -92,7 +92,7 @@ describe('runAgentTurn', () => {
       authorize,
     });
     expect(authorize).toHaveBeenCalledTimes(1);
-    expect(authorize.mock.calls[0][0].name).toBe('erase_file');
+    expect(authorize.mock.calls[0]?.[0]?.name).toBe('erase_file');
     expect(executeTool).toHaveBeenCalledTimes(2);
   });
 

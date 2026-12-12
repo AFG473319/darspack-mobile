@@ -68,7 +68,7 @@ describe('provider wire shapes', () => {
 
   it('Gemini shape drops additionalProperties and unwraps nullable types', () => {
     const gemini = toGeminiDeclarations(TOOL_DEFS) as Array<Record<string, any>>;
-    const update = gemini.find((d) => d.name === 'update_file');
+    const update = gemini.find((d) => d.name === 'update_file') as Record<string, any>;
     expect(update).toBeTruthy();
     expect(JSON.stringify(update)).not.toContain('additionalProperties');
     expect(JSON.stringify(update)).not.toContain('"null"');
