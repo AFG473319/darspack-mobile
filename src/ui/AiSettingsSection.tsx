@@ -25,6 +25,8 @@ export interface AiSettingsSectionProps {
   onProviderChange: (provider: AiProviderId) => void;
   onModelChange: (provider: AiProviderId, model: string | null) => void;
   onDefaultTierChange: (tier: AiAccessTier) => void;
+  onTitleProviderChange: (provider: AiProviderId) => void;
+  onTitleModelChange: (model: string | null) => void;
   /** Persist (or clear, with null) the API key in secure storage. */
   onSaveKey: (provider: AiProviderId, key: string | null) => Promise<void>;
 }
@@ -50,6 +52,7 @@ export function AiSettingsSection(props: AiSettingsSectionProps): JSX.Element {
   const [modelsError, setModelsError] = useState<string | null>(null);
   const [manualModel, setManualModel] = useState('');
   const [modelFilter, setModelFilter] = useState('');
+  const [titleDraft, setTitleDraft] = useState('');
 
   useEffect(() => {
     setKeyDraft('');
@@ -245,7 +248,57 @@ export function AiSettingsSection(props: AiSettingsSectionProps): JSX.Element {
         </Text>
 
         <View style={styles.divider} />
-        <Text style={styles.rowTitle}>سطح دسترسی پیش‌فرض گفتگوهای تازه</Text>
+        <Text style={styles.rowTitle}>مدل ساخت نام گفتگو</Text>
+        <Text style={styles.rowHint}>
+          برای عنوان خودکار گفتگوها از یک مدل جداگانه و کوچک استفاده می‌شود تا نیازی به مدل اصلی نباشد. هر مدلی که بتواند متن کوتاه بسازد اینجا کار میکند؛ اگر خالی بماند، عنوان از اولین پیام گرفته میشود.
+        </Text>
+        <View style={styles.segmentRow}>
+          {(['openrouter', 'google'] as AiProviderId[]).map((p) => {
+            const active = settings.titleProvider === p;
+            return (
+              <Pressable
+                key={p}
+                accessibilityRole="button"
+                accessibilityState={{ selected: active }}
+                onPress={() => props.onTitleProviderChange(p)}
+                style={[styles.segment, active ? styles.segmentActive : null]}
+              >
+                <Text style={[styles.segmentText, active ? styles.segmentTextActive : null]}>
+                  {PROVIDER_LABELS[p]}
+                </Text>
+              </Pressable>
+            );
+          })}
+        </View>
+        <View style={styles.keyRow}>
+          <TextInput
+            value={titleDraft}
+            onChangeText={setTitleDraft}
+            placeholder={settings.titleModel ?? 'شناسهٔ مدل عنوان…'}
+            placeholderTextColor={theme.faint}
+            autoCapitalize="none"
+            autoCorrect={false}
+            textAlign="left"
+            style={styles.keyInput}
+          />
+          <AnimatedPressable
+            onPress={() => {
+              props.onTitleModelChange(titleDraft.trim() ? titleDraft.trim() : null);
+              setTitleDraft('');
+            }}
+            disabled={!titleDraft.trim() && !settings.titleModel}
+            style={styles.actionButton}
+            innerStyle={styles.actionButtonInner}
+          >
+            <Text style={styles.actionText}>ثبت</Text>
+          </AnimatedPressable>
+        </View>
+        <Text style={styles.selectedLine}>
+          مدل عنوان: {settings.titleModel ?? 'خودکار از اولین پیام'}
+        </Text>
+
+        <View style={styles.divider} />
+        <Text style={styles.rowTitle}>سطح دسترسی پیش فرض گفتگوهای تازه</Text>
         <View style={styles.segmentRow}>
           {(['strict', 'auto', 'full'] as AiAccessTier[]).map((t) => {
             const active = settings.defaultTier === t;

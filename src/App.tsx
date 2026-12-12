@@ -88,11 +88,19 @@ import {
   saveLibraryUri,
   saveSyncAddress,
 } from './settings/appSettings';
-import { loadAiSettings, saveAiDefaultTier, saveAiModel, saveAiProvider } from './ai/aiSettings';
+import {
+  loadAiSettings,
+  saveAiDefaultTier,
+  saveAiModel,
+  saveAiProvider,
+  saveAiTitleModel,
+  saveAiTitleProvider,
+} from './ai/aiSettings';
 import { runAgentTurn, type AgentEvent } from './ai/agent';
 import { loadAiChats, saveAiChats, autoTitle, settleDanglingToolCalls } from './ai/chatStore';
 import { loadApiKey, saveApiKey } from './ai/keyStore';
 import { createLibraryToolExecutor, describeToolAction, type AiToolContext } from './ai/libraryTools';
+import { generateChatTitle } from './ai/providers';
 import { TOOL_MAP } from './ai/tools';
 import type { AiAccessTier, AiChat, AiChatMessage, AiProviderId, AiSettings, ToolCall } from './ai/types';
 import { DEFAULT_AI_SETTINGS, newAiId } from './ai/types';
@@ -1427,6 +1435,28 @@ function AppShell(): JSX.Element {
     appendAiMessages(chatId, [
       { id: newAiId('msg'), role: 'user', content, ts: Date.now() },
     ]);
+    // Title generation runs beside the conversation using the
+    // dedicated (usually small/fast) model when configured.
+    if (aiSettings.titleModel) {
+      const before = aiChatsRef.current.find((c) => c.id === chatId);
+      if (before && before.messages.filter((m) => m.role === 'user').length === 1) {
+        void (async () => {
+          try {
+            const key = await loadApiKey(aiSettings.titleProvider);
+            if (!key) return;
+            const title = await generateChatTitle({
+              provider: aiSettings.titleProvider,
+              model: aiSettings.titleModel as string,
+              apiKey: key,
+              text: content,
+            });
+            if (title) patchAiChat(chatId, { title });
+          } catch {
+            // Fallback title (first message) already applied by appendAiMessages.
+          }
+        })();
+      }
+    }
     const history = aiChatsRef.current.find((c) => c.id === chatId)?.messages ?? [];
     const tier = chatNow.tier ?? aiSettings.defaultTier;
     const controller = new AbortController();
@@ -1912,6 +1942,14 @@ function AppShell(): JSX.Element {
               onDefaultTierChange: (tier: AiAccessTier) => {
                 setAiSettings((s) => ({ ...s, defaultTier: tier }));
                 saveAiDefaultTier(tier);
+              },
+              onTitleProviderChange: (provider: AiProviderId) => {
+                setAiSettings((s) => ({ ...s, titleProvider: provider }));
+                saveAiTitleProvider(provider);
+              },
+              onTitleModelChange: (model: string | null) => {
+                setAiSettings((s) => ({ ...s, titleModel: model }));
+                saveAiTitleModel(model);
               },
               onSaveKey: async (provider, key) => {
                 await saveApiKey(provider, key);

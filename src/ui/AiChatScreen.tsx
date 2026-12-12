@@ -51,6 +51,7 @@ import type { PickedSource } from '../library/files';
 import { pickFiles } from '../library/files';
 import { alignFor, ltr } from './bidi';
 import { FadeRise, usePop, useReducedMotion } from './motion';
+import { MarkdownText } from './MarkdownText';
 import { TIER_META, TIER_ORDER } from './tierMeta';
 import { useTheme } from './ThemeContext';
 import type { ThemeTokens } from './theme';
@@ -278,9 +279,6 @@ export function AiChatScreen(props: AiChatScreenProps): JSX.Element {
         <Pressable accessibilityLabel="گفتگوهای قبلی" onPress={props.onOpenHistory} style={styles.headerButton}>
           <History size={19} color={theme.text} strokeWidth={2} />
         </Pressable>
-        <Pressable accessibilityLabel="گفتگوی تازه" onPress={props.onNewChat} style={styles.headerButton}>
-          <Plus size={20} color={theme.text} strokeWidth={2.2} />
-        </Pressable>
       </View>
 
       <ScrollView
@@ -380,9 +378,8 @@ export function AiChatScreen(props: AiChatScreenProps): JSX.Element {
 
       <View style={styles.composerWrap}>
         {tierMenuOpen ? (
-          <FadeRise rise={14} scaleFrom={0.95} style={styles.tierMenu}>
+          <FadeRise rise={10} scaleFrom={0.96} style={styles.tierMenu}>
             {TIER_ORDER.map((tier) => {
-              const meta = TIER_META[tier];
               const active = props.tier === tier;
               return (
                 <Pressable
@@ -396,13 +393,12 @@ export function AiChatScreen(props: AiChatScreenProps): JSX.Element {
                   style={[styles.tierMenuRow, active ? styles.tierMenuRowActive : null]}
                 >
                   <View style={[styles.tierMenuIcon, { backgroundColor: active ? theme.accentDim : theme.surface2 }]}>
-                    <TierIcon tier={tier} size={17} color={tierColor(tier, theme)} />
+                    <TierIcon tier={tier} size={16} color={tierColor(tier, theme)} />
                   </View>
-                  <View style={styles.tierMenuTextWrap}>
-                    <Text style={styles.tierMenuLabel}>{meta.label}</Text>
-                    <Text style={styles.tierMenuHint}>{meta.hint}</Text>
-                  </View>
-                  {active ? <Check size={17} color={theme.accent} strokeWidth={2.4} /> : null}
+                  <Text style={[styles.tierMenuLabel, active ? styles.tierMenuLabelActive : null]}>
+                    {TIER_META[tier].label}
+                  </Text>
+                  {active ? <Check size={16} color={theme.accent} strokeWidth={2.4} /> : null}
                 </Pressable>
               );
             })}
@@ -414,38 +410,22 @@ export function AiChatScreen(props: AiChatScreenProps): JSX.Element {
             {staged.map((file) => (
               <FadeRise key={file.uri} rise={6} scaleFrom={0.9}>
                 <View style={styles.stagedChip}>
-                <Text style={styles.stagedName} numberOfLines={1}>{ltr(file.name)}</Text>
-                <Pressable
-                  accessibilityLabel="حذف پیوست"
-                  disabled={props.running}
-                  onPress={() => setStaged((prev) => prev.filter((p) => p.uri !== file.uri))}
-                  style={styles.stagedRemove}
-                >
-                  <X size={13} color={theme.muted} strokeWidth={2.4} />
-                </Pressable>
+                  <Text style={styles.stagedName} numberOfLines={1}>{ltr(file.name)}</Text>
+                  <Pressable
+                    accessibilityLabel="حذف پیوست"
+                    disabled={props.running}
+                    onPress={() => setStaged((prev) => prev.filter((p) => p.uri !== file.uri))}
+                    style={styles.stagedRemove}
+                  >
+                    <X size={13} color={theme.muted} strokeWidth={2.4} />
+                  </Pressable>
                 </View>
               </FadeRise>
             ))}
           </View>
         ) : null}
 
-        <View style={styles.composerRow}>
-          {props.running ? (
-            <Pressable accessibilityLabel="توقف دستیار" onPress={props.onStop} style={[styles.sendButton, styles.stopButton]}>
-              <Square size={16} color={theme.danger} strokeWidth={2.2} />
-            </Pressable>
-          ) : (
-            <Animated.View style={sendPop}>
-              <Pressable
-                accessibilityLabel="ارسال"
-                disabled={(!draft.trim() && staged.length === 0) || sending}
-                onPress={() => void send()}
-                style={[styles.sendButton, !draft.trim() && staged.length === 0 ? styles.sendButtonDisabled : null]}
-              >
-                <Send size={17} color={theme.onAccent} strokeWidth={2.2} />
-              </Pressable>
-            </Animated.View>
-          )}
+        <View style={styles.chatbox}>
           <TextInput
             value={draft}
             onChangeText={setDraft}
@@ -457,39 +437,66 @@ export function AiChatScreen(props: AiChatScreenProps): JSX.Element {
             style={styles.composerInput}
             onSubmitEditing={() => void send()}
           />
-          <Pressable
-            accessibilityLabel={`سطح دسترسی: ${tierMeta.label}`}
-            accessibilityState={{ expanded: tierMenuOpen }}
-            onPress={() => setTierMenuOpen((open) => !open)}
-            style={styles.tierButton}
-          >
-            <TierIcon tier={props.tier} size={16} color={tierColor(props.tier, theme)} />
-            <Text style={styles.tierButtonText}>{tierMeta.label}</Text>
-            <Animated.View
-              style={{
-                transform: [
-                  {
-                    rotate: chevAnim.interpolate({
-                      inputRange: [0, 1],
-                      outputRange: ['0deg', '180deg'],
-                    }),
-                  },
-                ],
-              }}
-            >
-              <ChevronUp size={14} color={theme.muted} strokeWidth={2.2} />
-            </Animated.View>
-          </Pressable>
-          <Animated.View style={attachPop}>
+          <View style={styles.chatboxActions}>
             <Pressable
-              accessibilityLabel="پیوست کردن فایل"
-              disabled={props.running || sending}
-              onPress={() => void attach()}
-              style={[styles.composerIconButton, staged.length > 0 ? styles.composerIconButtonActive : null]}
+              accessibilityLabel="گفتگوی تازه"
+              disabled={props.running}
+              onPress={props.onNewChat}
+              style={styles.composerIconButton}
             >
-              <Paperclip size={19} color={staged.length > 0 ? theme.accent : theme.muted} strokeWidth={2} />
+              <Plus size={19} color={theme.muted} strokeWidth={2.2} />
             </Pressable>
-          </Animated.View>
+            <Animated.View style={attachPop}>
+              <Pressable
+                accessibilityLabel="پیوست کردن فایل"
+                disabled={props.running || sending}
+                onPress={() => void attach()}
+                style={[styles.composerIconButton, staged.length > 0 ? styles.composerIconButtonActive : null]}
+              >
+                <Paperclip size={19} color={staged.length > 0 ? theme.accent : theme.muted} strokeWidth={2} />
+              </Pressable>
+            </Animated.View>
+            <Pressable
+              accessibilityLabel={`سطح دسترسی: ${tierMeta.label}`}
+              accessibilityState={{ expanded: tierMenuOpen }}
+              onPress={() => setTierMenuOpen((open) => !open)}
+              style={styles.tierButton}
+            >
+              <TierIcon tier={props.tier} size={15} color={tierColor(props.tier, theme)} />
+              <Text style={styles.tierButtonText}>{tierMeta.label}</Text>
+              <Animated.View
+                style={{
+                  transform: [
+                    {
+                      rotate: chevAnim.interpolate({
+                        inputRange: [0, 1],
+                        outputRange: ['0deg', '180deg'],
+                      }),
+                    },
+                  ],
+                }}
+              >
+                <ChevronUp size={13} color={theme.muted} strokeWidth={2.2} />
+              </Animated.View>
+            </Pressable>
+            <View style={styles.actionsSpacer} />
+            {props.running ? (
+              <Pressable accessibilityLabel="توقف دستیار" onPress={props.onStop} style={[styles.sendButton, styles.stopButton]}>
+                <Square size={16} color={theme.danger} strokeWidth={2.2} />
+              </Pressable>
+            ) : (
+              <Animated.View style={sendPop}>
+                <Pressable
+                  accessibilityLabel="ارسال"
+                  disabled={(!draft.trim() && staged.length === 0) || sending}
+                  onPress={() => void send()}
+                  style={[styles.sendButton, !draft.trim() && staged.length === 0 ? styles.sendButtonDisabled : null]}
+                >
+                  <Send size={17} color={theme.onAccent} strokeWidth={2.2} />
+                </Pressable>
+              </Animated.View>
+            )}
+          </View>
         </View>
       </View>
     </KeyboardAvoidingView>
@@ -516,19 +523,14 @@ function AssistantTurnView({
     <View style={styles.turnRow}>
       <View style={styles.turnSpine} />
       <View style={styles.turnBody}>
-        {texts.map((text, i) => (
-          <Text key={i} selectable style={[styles.assistantText, { textAlign: alignFor(text) }]}>
-            {text}
-          </Text>
-        ))}
-        {thinking ? (
-          <View style={styles.stepRow}>
-            <ThinkingDots color={theme.accent} />
-            <Text style={styles.stepLabel}>دستیار در حال فکر کردن است</Text>
-          </View>
-        ) : null}
-        {hasSteps ? (
+        {hasSteps || thinking ? (
           <View style={styles.steps}>
+            {thinking ? (
+              <View style={styles.stepRow}>
+                <ThinkingDots color={theme.accent} />
+                <Text style={styles.stepLabel}>دستیار در حال فکر کردن است</Text>
+              </View>
+            ) : null}
             {steps.map((step, stepIndex) => (
               <FadeRise key={step.id} delay={Math.min(stepIndex * 50, 250)} rise={8}>
               <View style={styles.stepRow}>
@@ -578,6 +580,9 @@ function AssistantTurnView({
             ))}
           </View>
         ) : null}
+        {texts.map((text, i) => (
+          <MarkdownText key={i} text={text} />
+        ))}
       </View>
     </View>
   );
@@ -758,10 +763,9 @@ function createStyles(theme: ThemeTokens) {
     },
     tierMenu: {
       position: 'absolute',
-      bottom: 84,
-      right: theme.spacing.md,
-      minWidth: 270,
-      maxWidth: 330,
+      bottom: 118,
+      right: theme.spacing.lg,
+      width: 200,
       backgroundColor: theme.surface,
       borderRadius: theme.radius.lg,
       borderWidth: 1,
@@ -778,33 +782,27 @@ function createStyles(theme: ThemeTokens) {
       flexDirection: 'row-reverse',
       alignItems: 'center',
       gap: theme.spacing.sm,
-      paddingVertical: theme.spacing.sm,
-      paddingHorizontal: theme.spacing.sm,
+      paddingVertical: 6,
+      paddingHorizontal: theme.spacing.xs,
       borderRadius: theme.radius.md,
+      gap: theme.spacing.sm,
     },
     tierMenuRowActive: { backgroundColor: theme.surface2 },
     tierMenuIcon: {
-      width: 36,
-      height: 36,
+      width: 30,
+      height: 30,
       borderRadius: theme.radius.pill,
       alignItems: 'center',
       justifyContent: 'center',
     },
-    tierMenuTextWrap: { flex: 1 },
     tierMenuLabel: {
-      color: theme.text,
-      fontFamily: theme.font.semiBold,
-      fontSize: 13.5,
-      textAlign: 'right',
-    },
-    tierMenuHint: {
+      flex: 1,
       color: theme.muted,
-      fontFamily: theme.font.regular,
-      fontSize: 11.5,
-      lineHeight: 18,
+      fontFamily: theme.font.medium,
+      fontSize: 13,
       textAlign: 'right',
-      marginTop: 1,
     },
+    tierMenuLabelActive: { color: theme.text },
     stagedRow: {
       flexDirection: 'row-reverse',
       flexWrap: 'wrap',
@@ -828,27 +826,35 @@ function createStyles(theme: ThemeTokens) {
       maxWidth: 180,
     },
     stagedRemove: { padding: 3 },
-    composerRow: {
+    chatbox: {
+      backgroundColor: theme.surface,
+      borderColor: theme.border,
+      borderWidth: 1,
+      borderRadius: theme.radius.lg,
+      paddingHorizontal: theme.spacing.sm,
+      paddingTop: theme.spacing.xs,
+      paddingBottom: 4,
+    },
+    chatboxActions: {
       flexDirection: 'row-reverse',
-      alignItems: 'flex-end',
+      alignItems: 'center',
       gap: theme.spacing.xs,
     },
+    actionsSpacer: { flex: 1 },
     composerIconButton: {
-      width: 44,
-      height: 44,
+      width: 38,
+      height: 38,
       borderRadius: theme.radius.pill,
       alignItems: 'center',
       justifyContent: 'center',
     },
     composerIconButtonActive: { backgroundColor: theme.accentDim },
     composerInput: {
-      flex: 1,
-      minHeight: 44,
-      maxHeight: 120,
-      backgroundColor: theme.surface,
-      borderRadius: theme.radius.lg,
-      paddingHorizontal: theme.spacing.md,
-      paddingVertical: theme.spacing.sm,
+      width: '100%',
+      minHeight: 42,
+      maxHeight: 110,
+      paddingHorizontal: theme.spacing.xs,
+      paddingVertical: theme.spacing.xs,
       color: theme.text,
       fontFamily: theme.font.regular,
       fontSize: 14,
@@ -859,7 +865,7 @@ function createStyles(theme: ThemeTokens) {
       flexDirection: 'row-reverse',
       alignItems: 'center',
       gap: 4,
-      minHeight: 44,
+      minHeight: 38,
       paddingHorizontal: theme.spacing.sm,
       borderRadius: theme.radius.pill,
       backgroundColor: theme.surface2,
@@ -870,8 +876,8 @@ function createStyles(theme: ThemeTokens) {
       fontSize: 12,
     },
     sendButton: {
-      width: 44,
-      height: 44,
+      width: 38,
+      height: 38,
       borderRadius: theme.radius.pill,
       backgroundColor: theme.accent,
       alignItems: 'center',
