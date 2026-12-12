@@ -50,6 +50,7 @@ export interface LibraryScreenProps {
   onBulkEdit: (ids: number[]) => void;
   onBulkTrash: (ids: number[]) => void;
   onCancelImport?: () => void;
+  importCancelling?: boolean;
   /** Optional starting UI state for preview harnesses; omitted in the app. */
   initialQuery?: string;
   initialKindFilter?: FileKind | null;
@@ -120,6 +121,7 @@ export function LibraryScreen({
   onBulkEdit,
   onBulkTrash,
   onCancelImport,
+  importCancelling,
   initialQuery,
   initialKindFilter,
   initialSubjectFilter,
@@ -477,10 +479,20 @@ export function LibraryScreen({
           {onCancelImport ? (
             <Pressable
               accessibilityRole="button"
+              accessibilityLabel="لغو افزودن فایل‌ها"
+              accessibilityState={{ disabled: Boolean(importCancelling) }}
+              disabled={importCancelling}
               onPress={onCancelImport}
-              style={({ pressed }) => [styles.busyCancel, pressed ? styles.dangerPressedSoft : null]}
+              style={({ pressed }) => [
+                styles.busyCancel,
+                importCancelling ? styles.busyCancelDisabled : null,
+                pressed ? styles.busyCancelPressed : null,
+              ]}
             >
-              <Text style={styles.busyCancelText}>لغو افزودن</Text>
+              <X size={15} color={theme.danger} strokeWidth={2.2} />
+              <Text style={styles.busyCancelText}>
+                {importCancelling ? 'در حال لغو…' : 'لغو افزودن'}
+              </Text>
             </Pressable>
           ) : null}
         </FadeRise>
@@ -775,9 +787,6 @@ function createStyles(theme: ThemeTokens) {
       marginHorizontal: theme.spacing.lg,
       marginTop: theme.spacing.xs,
     },
-    dangerPressedSoft: {
-      backgroundColor: theme.dangerBg,
-    },
     addPanel: {
       backgroundColor: theme.surface,
       borderTopColor: theme.borderSoft,
@@ -832,10 +841,21 @@ function createStyles(theme: ThemeTokens) {
       textAlign: 'right',
     },
     busyCancel: {
+      flexDirection: 'row-reverse',
+      alignItems: 'center',
+      gap: theme.spacing.xs,
       minHeight: 40,
       justifyContent: 'center',
-      paddingHorizontal: theme.spacing.sm,
+      paddingHorizontal: theme.spacing.md,
       marginStart: theme.spacing.md,
+      borderRadius: theme.radius.pill,
+      backgroundColor: theme.dangerBg,
+    },
+    busyCancelPressed: {
+      opacity: 0.75,
+    },
+    busyCancelDisabled: {
+      opacity: 0.55,
     },
     busyCancelText: {
       color: theme.danger,
