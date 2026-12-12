@@ -59,8 +59,10 @@ function parseShotUrl(url: string | null): ShotParams {
 }
 
 export default function ShotsApp(): JSX.Element {
-  // Same font faces as the production root.
-  useFonts({
+  // Same font faces as the production root. Rendering waits for the
+  // fonts: captures taken before they load would silently fall back
+  // to the system font (the load can take seconds on a cold emulator).
+  const [fontsLoaded] = useFonts({
     Vazirmatn: require('../../assets/fonts/Vazirmatn-Regular.ttf'),
     'Vazirmatn-Medium': require('../../assets/fonts/Vazirmatn-Medium.ttf'),
     'Vazirmatn-SemiBold': require('../../assets/fonts/Vazirmatn-SemiBold.ttf'),
@@ -95,6 +97,10 @@ export default function ShotsApp(): JSX.Element {
     setScheme: noop,
     setFollowSystem: noop,
   };
+
+  if (!fontsLoaded) {
+    return <View style={{ flex: 1, backgroundColor: PALETTES[params.palette].background }} />;
+  }
 
   return (
     <ThemeContext.Provider value={themeValue}>

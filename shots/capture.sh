@@ -50,13 +50,14 @@ launch() {
     -d "'darspack://shots?scene=${id}&palette=${palette}'" > /dev/null < /dev/null
 }
 
-# Cold start is slow (process + JS bundle + fonts); warm up on the
-# first entry, then step through the rest of the manifest.
+# Cold start is slow (process + JS bundle + fonts, which the harness
+# waits for before rendering); warm up on the first entry, then step
+# through the rest of the manifest.
 FIRST_ID="$(head -n 1 "$ENTRIES" | cut -f 1)"
 FIRST_PALETTE="$(head -n 1 "$ENTRIES" | cut -f 2)"
 echo "warming up on $FIRST_ID ($FIRST_PALETTE)"
 launch "$FIRST_ID" "$FIRST_PALETTE"
-sleep 6
+sleep 20
 
 # Entries are read on fd 3: adb inside the loop inherits stdin, and
 # adb shell would consume the remaining entries if the loop read fd 0.
