@@ -107,7 +107,13 @@ export default function ShotsApp(): JSX.Element {
       <StatusBar hidden />
       <View
         key={`${params.scene}:${params.palette}`}
-        style={{ flex: 1, backgroundColor: PALETTES[params.palette].background }}
+        style={{
+          flex: 1,
+          backgroundColor: PALETTES[params.palette].background,
+          // Bottom inset like the production safe area, so footers
+          // (save buttons) do not sit flush against the screen edge.
+          paddingBottom: 36,
+        }}
       >
         {renderShotScene(params.scene)}
       </View>
