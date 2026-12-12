@@ -1,0 +1,883 @@
+/**
+ * AI chat screen (صفحهٔ گفتگو با دستیار): one conversation, presented
+ * as turns. A user turn is one bubble; an assistant turn is one block
+ * (spine at the start edge) holding its text and a quiet timeline of
+ * tool steps — tool calls are never separate messages and results are
+ * human summaries, never raw JSON. Latin runs (file names, model ids)
+ * align left and are isolated so mixed Persian/Latin lines stay clean.
+ *
+ * The agent loop itself lives in App (it must survive leaving this
+ * screen); this screen only sends text/attachments, shows streaming
+ * text and live steps, and offers Stop. The access tier is chosen
+ * from the composer's upward menu; files are attached with the
+ * paperclip and imported by App before the message is sent.
+ */
+import { useEffect, useMemo, useRef, useState } from 'react';
+import type { JSX } from 'react';
+import {
+  ActivityIndicator,
+  Animated,
+  Easing,
+  Keyboard,
+  KeyboardAvoidingView,
+  Platform,
+  Pressable,
+  ScrollView,
+  type ScrollViewInstance,
+  StyleSheet,
+  Text,
+  TextInput,
+  View,
+} from 'react-native';
+import {
+  Bot,
+  Check,
+  ChevronRight,
+  ChevronUp,
+  History,
+  Paperclip,
+  Plus,
+  Send,
+  ShieldCheck,
+  Sparkles,
+  Square,
+  X,
+  Zap,
+} from 'lucide-react-native';
+import { summarizeToolResult, type ToolResultSummary } from '../ai/toolSummary';
+import { TOOL_MAP } from '../ai/tools';
+import type { AiAccessTier, AiChat, AiChatMessage, AiSettings } from '../ai/types';
+import type { PickedSource } from '../library/files';
+import { pickFiles } from '../library/files';
+import { alignFor, ltr } from './bidi';
+import { FadeRise, usePop, useReducedMotion } from './motion';
+import { TIER_META, TIER_ORDER } from './tierMeta';
+import { useTheme } from './ThemeContext';
+import type { ThemeTokens } from './theme';
+
+export interface AiLiveTool {
+  id: string;
+  name: string;
+  status: 'running' | 'error';
+}
+
+export interface AiChatScreenProps {
+  chat: AiChat;
+  settings: AiSettings;
+  tier: AiAccessTier;
+  onTierChange: (tier: AiAccessTier | null) => void;
+  onBack: () => void;
+  onOpenHistory: () => void;
+  onNewChat: () => void;
+  onOpenSettings: () => void;
+  /** A run for this chat is active (owned by App; survives navigation). */
+  running: boolean;
+  streamingText: string;
+  liveTools: readonly AiLiveTool[];
+  /** Import attachments, append the user message and start the run (App). */
+  onSend: (text: string, attachments: readonly PickedSource[]) => Promise<void>;
+  onStop: () => void;
+}
+
+interface Step {
+  id: string;
+  name: string;
+  summary: ToolResultSummary;
+}
+
+interface AssistantTurn {
+  kind: 'assistant';
+  key: string;
+  texts: string[];
+  steps: Step[];
+}
+
+interface UserTurn {
+  kind: 'user';
+  key: string;
+  msg: AiChatMessage;
+}
+
+type Turn = UserTurn | AssistantTurn;
+
+/** Group consecutive assistant/tool messages into single assistant turns. */
+function buildTurns(messages: readonly AiChatMessage[]): Turn[] {
+  const toolByCallId = new Map<string, AiChatMessage>();
+  for (const msg of messages) {
+    if (msg.role === 'tool' && msg.toolCallId) toolByCallId.set(msg.toolCallId, msg);
+  }
+  const turns: Turn[] = [];
+  let current: AssistantTurn | null = null;
+  for (const msg of messages) {
+    if (msg.role === 'user') {
+      turns.push({ kind: 'user', key: msg.id, msg });
+      current = null;
+      continue;
+    }
+    if (msg.role === 'assistant') {
+      if (!current) {
+        current = { kind: 'assistant', key: msg.id, texts: [], steps: [] };
+        turns.push(current);
+      }
+      if (msg.content && msg.content.trim()) current.texts.push(msg.content);
+      for (const call of msg.toolCalls ?? []) {
+        const toolMsg = toolByCallId.get(call.id);
+        current.steps.push({
+          id: call.id,
+          name: call.name,
+          summary: summarizeToolResult(call.name, toolMsg?.content),
+        });
+      }
+    }
+  }
+  return turns;
+}
+
+const dotsStyles = StyleSheet.create({
+  dotsRow: {
+    flexDirection: 'row-reverse',
+    alignItems: 'center',
+    gap: 4,
+    paddingVertical: 6,
+  },
+  dot: { width: 7, height: 7, borderRadius: 4 },
+});
+
+/** Three softly pulsing dots shown while the assistant is thinking. */
+function ThinkingDots({ color }: { color: string }): JSX.Element {
+  const reduced = useReducedMotion();
+  const values = useRef([new Animated.Value(0.25), new Animated.Value(0.25), new Animated.Value(0.25)]).current;
+  useEffect(() => {
+    if (reduced) return;
+    const loops = values.map((value, i) =>
+      Animated.loop(
+        Animated.sequence([
+          Animated.delay(i * 180),
+          Animated.timing(value, { toValue: 1, duration: 220, useNativeDriver: true }),
+          Animated.timing(value, { toValue: 0.25, duration: 220, useNativeDriver: true }),
+        ]),
+      ),
+    );
+    loops.forEach((loop) => loop.start());
+    return () => loops.forEach((loop) => loop.stop());
+  }, [reduced, values]);
+  return (
+    <View style={dotsStyles.dotsRow}>
+      {values.map((value, i) => (
+        <Animated.View key={i} style={[dotsStyles.dot, { backgroundColor: color, opacity: value }]} />
+      ))}
+    </View>
+  );
+}
+
+function TierIcon({ tier, size, color }: { tier: AiAccessTier; size: number; color: string }): JSX.Element {
+  const Icon = tier === 'strict' ? ShieldCheck : tier === 'auto' ? Bot : Zap;
+  return <Icon size={size} color={color} strokeWidth={2} />;
+}
+
+function tierColor(tier: AiAccessTier, theme: ThemeTokens): string {
+  if (tier === 'strict') return theme.muted;
+  if (tier === 'auto') return theme.accent;
+  return theme.warning;
+}
+
+const SUGGESTIONS: readonly string[] = [
+  'کتابخانه‌ام را خلاصه کن؛ چند فایل و چند درس دارم؟',
+  'فایل‌های بدون درس را پیدا کن و برایشان دسته‌بندی پیشنهاد بده.',
+  'جزوه‌های فصل ۳ ریاضی را پیدا کن و سرفصل‌هایشان را بگو.',
+];
+
+export function AiChatScreen(props: AiChatScreenProps): JSX.Element {
+  const { theme } = useTheme();
+  const styles = useMemo(() => createStyles(theme), [theme]);
+  const { chat, settings } = props;
+
+  const [draft, setDraft] = useState('');
+  const [staged, setStaged] = useState<PickedSource[]>([]);
+  const [tierMenuOpen, setTierMenuOpen] = useState(false);
+  const [sendError, setSendError] = useState<string | null>(null);
+  const [sending, setSending] = useState(false);
+
+  const sendPop = usePop(draft.trim().length > 0 || staged.length > 0);
+  const attachPop = usePop(staged.length > 0);
+  const chevAnim = useRef(new Animated.Value(0)).current;
+  useEffect(() => {
+    Animated.timing(chevAnim, {
+      toValue: tierMenuOpen ? 1 : 0,
+      duration: 180,
+      easing: Easing.out(Easing.cubic),
+      useNativeDriver: true,
+    }).start();
+  }, [tierMenuOpen, chevAnim]);
+
+  const scrollRef = useRef<ScrollViewInstance | null>(null);
+  const turns = useMemo(() => buildTurns(chat.messages), [chat.messages]);
+  const showTrailing = props.running || Boolean(props.streamingText);
+  const modelLabel = settings.provider === 'openrouter' ? settings.openrouterModel : settings.googleModel;
+  const providerLabel = settings.provider === 'openrouter' ? 'OpenRouter' : 'Google AI Studio';
+
+  useEffect(() => {
+    scrollRef.current?.scrollToEnd({ animated: true });
+  }, [chat.messages.length, props.streamingText, props.liveTools.length]);
+
+  // Keep the latest messages visible when the keyboard opens.
+  useEffect(() => {
+    const sub = Keyboard.addListener('keyboardDidShow', () => {
+      setTimeout(() => scrollRef.current?.scrollToEnd({ animated: true }), 60);
+    });
+    return () => sub.remove();
+  }, []);
+
+  const attach = async (): Promise<void> => {
+    try {
+      const picked = await pickFiles();
+      if (!picked || picked.length === 0) return;
+      setStaged((prev) => {
+        const seen = new Set(prev.map((p) => p.uri));
+        return [...prev, ...picked.filter((p) => !seen.has(p.uri))];
+      });
+      setSendError(null);
+    } catch {
+      setSendError('انتخاب فایل ناموفق بود؛ دوباره تلاش کنید.');
+    }
+  };
+
+  const send = async (): Promise<void> => {
+    const text = draft.trim();
+    if ((!text && staged.length === 0) || sending || props.running) return;
+    setSending(true);
+    setSendError(null);
+    try {
+      await props.onSend(text, staged);
+      setDraft('');
+      setStaged([]);
+    } catch (e) {
+      setSendError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setSending(false);
+    }
+  };
+
+  const tierMeta = TIER_META[props.tier];
+
+  return (
+    <KeyboardAvoidingView
+      style={styles.root}
+      behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+    >
+      <View style={styles.header}>
+        <Pressable accessibilityLabel="بازگشت" onPress={props.onBack} style={styles.headerButton}>
+          <ChevronRight size={22} color={theme.text} strokeWidth={2.2} />
+        </Pressable>
+        <View style={styles.headerTextWrap}>
+          <Text style={styles.headerTitle} numberOfLines={1}>{chat.title}</Text>
+          <Text style={styles.headerSub} numberOfLines={1}>
+            {`${providerLabel} · ${modelLabel ? ltr(modelLabel) : 'مدلی انتخاب نشده است'}`}
+          </Text>
+        </View>
+        <Pressable accessibilityLabel="گفتگوهای قبلی" onPress={props.onOpenHistory} style={styles.headerButton}>
+          <History size={19} color={theme.text} strokeWidth={2} />
+        </Pressable>
+        <Pressable accessibilityLabel="گفتگوی تازه" onPress={props.onNewChat} style={styles.headerButton}>
+          <Plus size={20} color={theme.text} strokeWidth={2.2} />
+        </Pressable>
+      </View>
+
+      <ScrollView
+        ref={scrollRef}
+        contentContainerStyle={styles.messages}
+        showsVerticalScrollIndicator={false}
+        keyboardShouldPersistTaps="handled"
+        onContentSizeChange={() => {
+          if (props.running) scrollRef.current?.scrollToEnd({ animated: false });
+        }}
+      >
+        {turns.length === 0 && !showTrailing ? (
+          <FadeRise>
+            <View style={styles.empty}>
+              <View style={styles.emptyRule} />
+              <Sparkles size={26} color={theme.accent} strokeWidth={1.8} />
+              <Text style={styles.emptyTitle}>دستیار کتابخانهٔ درس‌پک</Text>
+              <Text style={styles.emptyHint}>
+                کتابخانه‌ات را جست‌وجو می‌کند، متن فایل‌ها را می‌خواند و دسته‌بندی‌شان می‌کند. با
+                گیرهٔ کاغذ می‌توانی فایل تازه پیوست کنی تا به کتابخانه افزوده شود؛ سطح دسترسی را هم از
+                نوار نوشتن می‌شود عوض کرد.
+              </Text>
+              <View style={styles.suggestionWrap}>
+                {SUGGESTIONS.map((s) => (
+                  <Pressable
+                    key={s}
+                    accessibilityRole="button"
+                    disabled={props.running}
+                    onPress={() => void props.onSend(s, []).catch((e: unknown) => {
+                      setSendError(e instanceof Error ? e.message : String(e));
+                    })}
+                    style={styles.suggestionRow}
+                  >
+                    <Text style={styles.suggestionText}>{s}</Text>
+                  </Pressable>
+                ))}
+              </View>
+            </View>
+          </FadeRise>
+        ) : null}
+
+        {turns.map((turn) =>
+          turn.kind === 'user' ? (
+            <FadeRise key={turn.key} rise={8}>
+              <View style={styles.userRow}>
+                <View style={styles.userBubble}>
+                  <Text selectable style={[styles.userText, { textAlign: alignFor(turn.msg.content ?? '') }]}>
+                    {turn.msg.content ?? ''}
+                  </Text>
+                </View>
+              </View>
+            </FadeRise>
+          ) : (
+            <FadeRise key={turn.key} rise={8}>
+              <AssistantTurnView
+                texts={turn.texts}
+                steps={turn.steps}
+                liveSteps={[]}
+                theme={theme}
+                styles={styles}
+              />
+            </FadeRise>
+          ),
+        )}
+
+        {showTrailing ? (
+          <AssistantTurnView
+            texts={props.streamingText ? [props.streamingText] : []}
+            steps={[]}
+            liveSteps={props.liveTools}
+            thinking={props.liveTools.length === 0 && !props.streamingText}
+            theme={theme}
+            styles={styles}
+          />
+        ) : null}
+      </ScrollView>
+
+      {sendError ? (
+        <View style={styles.errorBar}>
+          <Text style={[styles.errorBarText, { textAlign: alignFor(sendError) }]}>{sendError}</Text>
+          <Pressable accessibilityRole="button" onPress={props.onOpenSettings} style={styles.errorBarButton}>
+            <Text style={styles.errorBarButtonText}>تنظیمات</Text>
+          </Pressable>
+          <Pressable accessibilityLabel="بستن" onPress={() => setSendError(null)} style={styles.smallIconButton}>
+            <X size={16} color={theme.muted} strokeWidth={2.2} />
+          </Pressable>
+        </View>
+      ) : null}
+
+      {tierMenuOpen ? (
+        <Pressable
+          accessibilityLabel="بستن منوی سطح دسترسی"
+          onPress={() => setTierMenuOpen(false)}
+          style={styles.menuBackdrop}
+        />
+      ) : null}
+
+      <View style={styles.composerWrap}>
+        {tierMenuOpen ? (
+          <FadeRise rise={14} scaleFrom={0.95} style={styles.tierMenu}>
+            {TIER_ORDER.map((tier) => {
+              const meta = TIER_META[tier];
+              const active = props.tier === tier;
+              return (
+                <Pressable
+                  key={tier}
+                  accessibilityRole="radio"
+                  accessibilityState={{ selected: active }}
+                  onPress={() => {
+                    props.onTierChange(tier);
+                    setTierMenuOpen(false);
+                  }}
+                  style={[styles.tierMenuRow, active ? styles.tierMenuRowActive : null]}
+                >
+                  <View style={[styles.tierMenuIcon, { backgroundColor: active ? theme.accentDim : theme.surface2 }]}>
+                    <TierIcon tier={tier} size={17} color={tierColor(tier, theme)} />
+                  </View>
+                  <View style={styles.tierMenuTextWrap}>
+                    <Text style={styles.tierMenuLabel}>{meta.label}</Text>
+                    <Text style={styles.tierMenuHint}>{meta.hint}</Text>
+                  </View>
+                  {active ? <Check size={17} color={theme.accent} strokeWidth={2.4} /> : null}
+                </Pressable>
+              );
+            })}
+          </FadeRise>
+        ) : null}
+
+        {staged.length > 0 ? (
+          <View style={styles.stagedRow}>
+            {staged.map((file) => (
+              <FadeRise key={file.uri} rise={6} scaleFrom={0.9}>
+                <View style={styles.stagedChip}>
+                <Text style={styles.stagedName} numberOfLines={1}>{ltr(file.name)}</Text>
+                <Pressable
+                  accessibilityLabel="حذف پیوست"
+                  disabled={props.running}
+                  onPress={() => setStaged((prev) => prev.filter((p) => p.uri !== file.uri))}
+                  style={styles.stagedRemove}
+                >
+                  <X size={13} color={theme.muted} strokeWidth={2.4} />
+                </Pressable>
+                </View>
+              </FadeRise>
+            ))}
+          </View>
+        ) : null}
+
+        <View style={styles.composerRow}>
+          {props.running ? (
+            <Pressable accessibilityLabel="توقف دستیار" onPress={props.onStop} style={[styles.sendButton, styles.stopButton]}>
+              <Square size={16} color={theme.danger} strokeWidth={2.2} />
+            </Pressable>
+          ) : (
+            <Animated.View style={sendPop}>
+              <Pressable
+                accessibilityLabel="ارسال"
+                disabled={(!draft.trim() && staged.length === 0) || sending}
+                onPress={() => void send()}
+                style={[styles.sendButton, !draft.trim() && staged.length === 0 ? styles.sendButtonDisabled : null]}
+              >
+                <Send size={17} color={theme.onAccent} strokeWidth={2.2} />
+              </Pressable>
+            </Animated.View>
+          )}
+          <TextInput
+            value={draft}
+            onChangeText={setDraft}
+            placeholder="از دستیار بپرسید…"
+            placeholderTextColor={theme.faint}
+            multiline
+            textAlign="right"
+            editable={!props.running}
+            style={styles.composerInput}
+            onSubmitEditing={() => void send()}
+          />
+          <Pressable
+            accessibilityLabel={`سطح دسترسی: ${tierMeta.label}`}
+            accessibilityState={{ expanded: tierMenuOpen }}
+            onPress={() => setTierMenuOpen((open) => !open)}
+            style={styles.tierButton}
+          >
+            <TierIcon tier={props.tier} size={16} color={tierColor(props.tier, theme)} />
+            <Text style={styles.tierButtonText}>{tierMeta.label}</Text>
+            <Animated.View
+              style={{
+                transform: [
+                  {
+                    rotate: chevAnim.interpolate({
+                      inputRange: [0, 1],
+                      outputRange: ['0deg', '180deg'],
+                    }),
+                  },
+                ],
+              }}
+            >
+              <ChevronUp size={14} color={theme.muted} strokeWidth={2.2} />
+            </Animated.View>
+          </Pressable>
+          <Animated.View style={attachPop}>
+            <Pressable
+              accessibilityLabel="پیوست کردن فایل"
+              disabled={props.running || sending}
+              onPress={() => void attach()}
+              style={[styles.composerIconButton, staged.length > 0 ? styles.composerIconButtonActive : null]}
+            >
+              <Paperclip size={19} color={staged.length > 0 ? theme.accent : theme.muted} strokeWidth={2} />
+            </Pressable>
+          </Animated.View>
+        </View>
+      </View>
+    </KeyboardAvoidingView>
+  );
+}
+
+function AssistantTurnView({
+  texts,
+  steps,
+  liveSteps,
+  thinking,
+  theme,
+  styles,
+}: {
+  texts: readonly string[];
+  steps: readonly Step[];
+  liveSteps: readonly AiLiveTool[];
+  thinking?: boolean;
+  theme: ThemeTokens;
+  styles: ReturnType<typeof createStyles>;
+}): JSX.Element {
+  const hasSteps = steps.length > 0 || liveSteps.length > 0;
+  return (
+    <View style={styles.turnRow}>
+      <View style={styles.turnSpine} />
+      <View style={styles.turnBody}>
+        {texts.map((text, i) => (
+          <Text key={i} selectable style={[styles.assistantText, { textAlign: alignFor(text) }]}>
+            {text}
+          </Text>
+        ))}
+        {thinking ? (
+          <View style={styles.stepRow}>
+            <ThinkingDots color={theme.accent} />
+            <Text style={styles.stepLabel}>دستیار در حال فکر کردن است</Text>
+          </View>
+        ) : null}
+        {hasSteps ? (
+          <View style={styles.steps}>
+            {steps.map((step, stepIndex) => (
+              <FadeRise key={step.id} delay={Math.min(stepIndex * 50, 250)} rise={8}>
+              <View style={styles.stepRow}>
+                {step.summary.isError ? (
+                  <X size={15} color={theme.danger} strokeWidth={2.4} />
+                ) : (
+                  <Check size={15} color={theme.success} strokeWidth={2.4} />
+                )}
+                <View style={styles.stepTextWrap}>
+                  <Text style={styles.stepLabel}>{TOOL_MAP.get(step.name)?.labelFa ?? step.name}</Text>
+                  {step.summary.headline ? (
+                    <Text
+                      selectable
+                      style={[
+                        styles.stepHeadline,
+                        { textAlign: alignFor(step.summary.headline) },
+                      ]}
+                    >
+                      {step.summary.headline}
+                    </Text>
+                  ) : null}
+                  {step.summary.lines.map((line, i) => (
+                    <Text
+                      key={i}
+                      selectable
+                      numberOfLines={3}
+                      style={[styles.stepLine, { textAlign: alignFor(line) }]}
+                    >
+                      {/^[A-Za-z0-9_]/.test(line) ? ltr(line) : line}
+                    </Text>
+                  ))}
+                </View>
+              </View>
+              </FadeRise>
+            ))}
+            {liveSteps.map((step) => (
+              <View key={step.id} style={styles.stepRow}>
+                {step.status === 'error' ? (
+                  <X size={15} color={theme.danger} strokeWidth={2.4} />
+                ) : (
+                  <ActivityIndicator size="small" color={theme.accent} />
+                )}
+                <View style={styles.stepTextWrap}>
+                  <Text style={styles.stepLabel}>{TOOL_MAP.get(step.name)?.labelFa ?? step.name}</Text>
+                </View>
+              </View>
+            ))}
+          </View>
+        ) : null}
+      </View>
+    </View>
+  );
+}
+
+function createStyles(theme: ThemeTokens) {
+  return StyleSheet.create({
+    root: { flex: 1, backgroundColor: theme.background },
+    header: {
+      flexDirection: 'row-reverse',
+      alignItems: 'center',
+      paddingHorizontal: theme.spacing.sm,
+      paddingVertical: theme.spacing.xs,
+      borderBottomColor: theme.borderSoft,
+      borderBottomWidth: 1,
+    },
+    headerButton: { width: 42, height: 42, alignItems: 'center', justifyContent: 'center' },
+    headerTextWrap: { flex: 1, paddingHorizontal: theme.spacing.sm },
+    headerTitle: {
+      color: theme.text,
+      fontFamily: theme.font.semiBold,
+      fontSize: 15,
+      textAlign: 'right',
+    },
+    headerSub: {
+      color: theme.muted,
+      fontFamily: theme.font.regular,
+      fontSize: 11,
+      textAlign: 'right',
+    },
+    messages: {
+      paddingHorizontal: theme.spacing.md,
+      paddingVertical: theme.spacing.md,
+      gap: theme.spacing.md,
+      paddingBottom: theme.spacing.lg,
+    },
+    empty: {
+      alignItems: 'center',
+      gap: theme.spacing.sm,
+      paddingTop: theme.spacing.xl,
+      paddingHorizontal: theme.spacing.sm,
+    },
+    emptyRule: { width: 36, height: 3, borderRadius: 2, backgroundColor: theme.accent },
+    emptyTitle: {
+      color: theme.text,
+      fontFamily: theme.font.semiBold,
+      fontSize: 17,
+      textAlign: 'center',
+    },
+    emptyHint: {
+      color: theme.muted,
+      fontFamily: theme.font.regular,
+      fontSize: 13,
+      lineHeight: 23,
+      textAlign: 'center',
+    },
+    suggestionWrap: { alignSelf: 'stretch', gap: theme.spacing.xs, marginTop: theme.spacing.md },
+    suggestionRow: {
+      backgroundColor: theme.surface,
+      borderRadius: theme.radius.md,
+      paddingHorizontal: theme.spacing.md,
+      paddingVertical: theme.spacing.sm,
+    },
+    suggestionText: {
+      color: theme.text,
+      fontFamily: theme.font.regular,
+      fontSize: 13,
+      lineHeight: 22,
+      textAlign: 'right',
+    },
+    userRow: { flexDirection: 'row-reverse', justifyContent: 'flex-start' },
+    userBubble: {
+      maxWidth: '86%',
+      backgroundColor: theme.primary,
+      borderRadius: theme.radius.lg,
+      borderBottomLeftRadius: theme.radius.sm,
+      paddingHorizontal: theme.spacing.md,
+      paddingVertical: theme.spacing.sm,
+    },
+    userText: {
+      color: theme.text,
+      fontFamily: theme.font.regular,
+      fontSize: 14,
+      lineHeight: 24,
+    },
+    turnRow: {
+      flexDirection: 'row-reverse',
+      alignItems: 'stretch',
+      gap: theme.spacing.sm,
+    },
+    turnSpine: {
+      width: 3,
+      borderRadius: 2,
+      backgroundColor: theme.accentDim,
+    },
+    turnBody: { flex: 1, gap: theme.spacing.xs },
+    assistantText: {
+      color: theme.text,
+      fontFamily: theme.font.regular,
+      fontSize: 14.5,
+      lineHeight: 25,
+    },
+    steps: {
+      borderTopColor: theme.borderSoft,
+      borderTopWidth: 1,
+      marginTop: theme.spacing.xs,
+      paddingTop: theme.spacing.sm,
+      gap: theme.spacing.sm,
+    },
+    stepRow: {
+      flexDirection: 'row-reverse',
+      alignItems: 'flex-start',
+      gap: theme.spacing.sm,
+    },
+    stepTextWrap: { flex: 1 },
+    stepLabel: {
+      color: theme.muted,
+      fontFamily: theme.font.medium,
+      fontSize: 12,
+      textAlign: 'right',
+    },
+    stepHeadline: {
+      color: theme.text,
+      fontFamily: theme.font.regular,
+      fontSize: 13.5,
+      lineHeight: 22,
+      marginTop: 1,
+    },
+    stepLine: {
+      color: theme.muted,
+      fontFamily: theme.font.regular,
+      fontSize: 12.5,
+      lineHeight: 20,
+      marginTop: 1,
+    },
+    errorBar: {
+      flexDirection: 'row-reverse',
+      alignItems: 'center',
+      gap: theme.spacing.sm,
+      marginHorizontal: theme.spacing.md,
+      marginBottom: theme.spacing.xs,
+      backgroundColor: theme.dangerBg,
+      borderRadius: theme.radius.md,
+      paddingHorizontal: theme.spacing.md,
+      paddingVertical: theme.spacing.sm,
+    },
+    errorBarText: {
+      flex: 1,
+      color: theme.danger,
+      fontFamily: theme.font.regular,
+      fontSize: 12.5,
+      lineHeight: 20,
+    },
+    errorBarButton: { minHeight: 36, justifyContent: 'center', paddingHorizontal: theme.spacing.sm },
+    errorBarButtonText: {
+      color: theme.danger,
+      fontFamily: theme.font.semiBold,
+      fontSize: 13,
+    },
+    smallIconButton: { padding: theme.spacing.xs },
+    menuBackdrop: {
+      position: 'absolute',
+      top: 0,
+      left: 0,
+      right: 0,
+      bottom: 0,
+      zIndex: 20,
+    },
+    composerWrap: {
+      position: 'relative',
+      borderTopColor: theme.borderSoft,
+      borderTopWidth: 1,
+      paddingHorizontal: theme.spacing.md,
+      paddingTop: theme.spacing.sm,
+      paddingBottom: theme.spacing.sm,
+      backgroundColor: theme.background,
+      zIndex: 21,
+    },
+    tierMenu: {
+      position: 'absolute',
+      bottom: 84,
+      right: theme.spacing.md,
+      minWidth: 270,
+      maxWidth: 330,
+      backgroundColor: theme.surface,
+      borderRadius: theme.radius.lg,
+      borderWidth: 1,
+      borderColor: theme.border,
+      padding: theme.spacing.xs,
+      shadowColor: theme.text,
+      shadowOpacity: 0.2,
+      shadowRadius: 14,
+      shadowOffset: { width: 0, height: 6 },
+      elevation: 10,
+      zIndex: 30,
+    },
+    tierMenuRow: {
+      flexDirection: 'row-reverse',
+      alignItems: 'center',
+      gap: theme.spacing.sm,
+      paddingVertical: theme.spacing.sm,
+      paddingHorizontal: theme.spacing.sm,
+      borderRadius: theme.radius.md,
+    },
+    tierMenuRowActive: { backgroundColor: theme.surface2 },
+    tierMenuIcon: {
+      width: 36,
+      height: 36,
+      borderRadius: theme.radius.pill,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    tierMenuTextWrap: { flex: 1 },
+    tierMenuLabel: {
+      color: theme.text,
+      fontFamily: theme.font.semiBold,
+      fontSize: 13.5,
+      textAlign: 'right',
+    },
+    tierMenuHint: {
+      color: theme.muted,
+      fontFamily: theme.font.regular,
+      fontSize: 11.5,
+      lineHeight: 18,
+      textAlign: 'right',
+      marginTop: 1,
+    },
+    stagedRow: {
+      flexDirection: 'row-reverse',
+      flexWrap: 'wrap',
+      gap: theme.spacing.xs,
+      marginBottom: theme.spacing.xs,
+    },
+    stagedChip: {
+      flexDirection: 'row-reverse',
+      alignItems: 'center',
+      gap: 2,
+      backgroundColor: theme.surface2,
+      borderRadius: theme.radius.pill,
+      paddingHorizontal: theme.spacing.sm,
+      paddingVertical: 4,
+      maxWidth: '100%',
+    },
+    stagedName: {
+      color: theme.text,
+      fontFamily: theme.font.regular,
+      fontSize: 12,
+      maxWidth: 180,
+    },
+    stagedRemove: { padding: 3 },
+    composerRow: {
+      flexDirection: 'row-reverse',
+      alignItems: 'flex-end',
+      gap: theme.spacing.xs,
+    },
+    composerIconButton: {
+      width: 44,
+      height: 44,
+      borderRadius: theme.radius.pill,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    composerIconButtonActive: { backgroundColor: theme.accentDim },
+    composerInput: {
+      flex: 1,
+      minHeight: 44,
+      maxHeight: 120,
+      backgroundColor: theme.surface,
+      borderRadius: theme.radius.lg,
+      paddingHorizontal: theme.spacing.md,
+      paddingVertical: theme.spacing.sm,
+      color: theme.text,
+      fontFamily: theme.font.regular,
+      fontSize: 14,
+      lineHeight: 22,
+      textAlign: 'right',
+    },
+    tierButton: {
+      flexDirection: 'row-reverse',
+      alignItems: 'center',
+      gap: 4,
+      minHeight: 44,
+      paddingHorizontal: theme.spacing.sm,
+      borderRadius: theme.radius.pill,
+      backgroundColor: theme.surface2,
+    },
+    tierButtonText: {
+      color: theme.text,
+      fontFamily: theme.font.medium,
+      fontSize: 12,
+    },
+    sendButton: {
+      width: 44,
+      height: 44,
+      borderRadius: theme.radius.pill,
+      backgroundColor: theme.accent,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    sendButtonDisabled: { opacity: 0.4 },
+    stopButton: { backgroundColor: theme.dangerBg },
+  });
+}

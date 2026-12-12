@@ -684,3 +684,65 @@ export async function sampleTextFor(file: File, name: string, token?: CancelToke
   }
   return '';
 }
+
+// --- deeper extraction for the AI assistant ---------------------------------
+
+export interface ExtractedText {
+  text: string;
+  /** True when the source held more text than the budget returned. */
+  truncated: boolean;
+}
+
+export const AI_READ_DEFAULT_CHARS = 16000;
+const AI_READ_MAX_CHARS = 32000;
+const AI_TEXT_PREFIX_BYTES = 1024 * 1024;
+const AI_PDF_PREFIX_BYTES = 16 * 1024 * 1024;
+
+/** Clamp a caller-requested character budget to the supported range. */
+export function clampReadChars(maxChars: number | undefined): number {
+  if (typeof maxChars !== 'number' || !Number.isFinite(maxChars)) return AI_READ_DEFAULT_CHARS;
+  return Math.max(1000, Math.min(AI_READ_MAX_CHARS, Math.trunc(maxChars)));
+}
+
+/**
+ * A deeper text extraction than the import-time sample: larger PDF
+ * prefix, larger plain-text prefix, and the same selective Office
+ * parts with a bigger output budget. Bounded in every dimension;
+ * `truncated` tells the caller more text exists. '' text with
+ * truncated=false means no readable text layer (scans, images).
+ */
+export async function extractTextDeep(
+  file: File,
+  name: string,
+  maxChars: number = AI_READ_DEFAULT_CHARS,
+  token?: CancelToken,
+): Promise<ExtractedText> {
+  const budget = clampReadChars(maxChars);
+  const ext = extensionOf(name);
+  try {
+    if (TEXT_SUFFIXES.includes(ext)) {
+      const size = file.size;
+      const bytes = await readFileBytes(file, Math.min(size || AI_TEXT_PREFIX_BYTES, AI_TEXT_PREFIX_BYTES), token);
+      const decoded = decodeUtf8Lenient(bytes);
+      return {
+        text: decoded.slice(0, budget),
+        truncated: decoded.length > budget || size > bytes.length,
+      };
+    }
+    if (ext === '.pdf') {
+      const size = file.size;
+      const bytes = await readFileBytes(file, Math.min(size || AI_PDF_PREFIX_BYTES, AI_PDF_PREFIX_BYTES), token);
+      const text = pdfSampleText(bytes, budget);
+      return { text, truncated: text.length >= budget || size > bytes.length };
+    }
+    if (OFFICE_SUFFIXES.includes(ext)) {
+      const entries = await readOfficeParts(file, ext, token);
+      const text = officeTextFromEntries(entries, ext, budget);
+      return { text, truncated: text.length >= budget };
+    }
+  } catch (e) {
+    if (isImportCancelled(e)) throw e;
+    return { text: '', truncated: false };
+  }
+  return { text: '', truncated: false };
+}

@@ -1,0 +1,38 @@
+import { describe, expect, it } from 'vitest';
+import { summarizeToolResult } from './toolSummary';
+
+describe('summarizeToolResult', () => {
+  it('search results become a count headline plus file names, no JSON', () => {
+    const summary = summarizeToolResult(
+      'search_files',
+      JSON.stringify({
+        count: 2,
+        files: [
+          { id: 22, name: '_OceanofPDF.com_The_Colony.pdf', subject: null },
+          { id: 23, name: 'جزوه ریاضی.pdf', subject: 'ریاضی' },
+        ],
+      }),
+    );
+    expect(summary.isError).toBe(false);
+    expect(summary.headline).toContain('۲');
+    expect(summary.lines[0]).toBe('_OceanofPDF.com_The_Colony.pdf');
+    expect(summary.lines.join(' ')).not.toContain('"id"');
+  });
+
+  it('errors map to Persian headlines', () => {
+    expect(summarizeToolResult('get_file', JSON.stringify({ error: 'no library file with id 99' })).headline).toBe(
+      'این فایل در کتابخانه پیدا نشد',
+    );
+    expect(summarizeToolResult('erase_file', JSON.stringify({ error: 'denied by the user' })).isError).toBe(true);
+  });
+
+  it('read_file_text reports unreadable files plainly', () => {
+    const summary = summarizeToolResult('read_file_text', JSON.stringify({ text: '' }));
+    expect(summary.headline).toBe('این فایل متن خوانا ندارد');
+  });
+
+  it('generic results never dump nested objects', () => {
+    const summary = summarizeToolResult('something_new', JSON.stringify({ a: 1, nested: { deep: true } }));
+    expect(summary.lines.join(' ')).not.toContain('deep');
+  });
+});

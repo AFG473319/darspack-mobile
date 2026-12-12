@@ -17,7 +17,7 @@ import { StatusBar } from 'expo-status-bar';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import * as Sharing from 'expo-sharing';
 import { Directory, File, Paths } from 'expo-file-system';
-import { X } from 'lucide-react-native';
+import { Sparkles, X } from 'lucide-react-native';
 import { flagFileIssues } from './core/dedupe';
 import { detectFromText } from './core/detect';
 import type { DetectionResult } from './core/detect';
@@ -30,7 +30,8 @@ import type { Catalog } from './library/catalog';
 import { canonicalSubject, subjectChoices, hintTokensFor } from './library/classify';
 import type { BulkApplyValues, ClassifyValues } from './library/classify';
 import { buildBackupZip, parseBackupZip } from './library/backup';
-import { baseName, stemOf, storedNameFor } from './library/filenames';
+import { bytesToBase64 } from './ai/base64';
+import { baseName, mimeTypeOf, stemOf, storedNameFor } from './library/filenames';
 import type { PickedSource } from './library/files';
 import {
   IMPORT_CANCELLED,
@@ -45,6 +46,7 @@ import {
   findDownloadsDirectory,
   isDarsPackDownloadsUri,
   pickDownloadsDirectory,
+  openRecordFile,
   pickFiles,
   pickFolderFiles,
   raceWithCancellation,
@@ -86,6 +88,18 @@ import {
   saveLibraryUri,
   saveSyncAddress,
 } from './settings/appSettings';
+import { loadAiSettings, saveAiDefaultTier, saveAiModel, saveAiProvider } from './ai/aiSettings';
+import { runAgentTurn, type AgentEvent } from './ai/agent';
+import { loadAiChats, saveAiChats, autoTitle, settleDanglingToolCalls } from './ai/chatStore';
+import { loadApiKey, saveApiKey } from './ai/keyStore';
+import { createLibraryToolExecutor, describeToolAction, type AiToolContext } from './ai/libraryTools';
+import { TOOL_MAP } from './ai/tools';
+import type { AiAccessTier, AiChat, AiChatMessage, AiProviderId, AiSettings, ToolCall } from './ai/types';
+import { DEFAULT_AI_SETTINGS, newAiId } from './ai/types';
+import type { ParsedBackup } from './library/backup';
+import { AiChatListScreen } from './ui/AiChatListScreen';
+import { AiChatScreen, type AiLiveTool } from './ui/AiChatScreen';
+import { AiConfirmCard, AiPinCard, confirmFallbackText } from './ui/AiConfirmCard';
 import { BulkEditScreen } from './ui/BulkEditScreen';
 import { EditScreen } from './ui/EditScreen';
 import { SettingsScreen } from './ui/SettingsScreen';
@@ -108,7 +122,9 @@ type Screen =
   | { name: 'trash' }
   | { name: 'settings' }
   | { name: 'sync' }
-  | { name: 'bulkEdit'; ids: number[] };
+  | { name: 'bulkEdit'; ids: number[] }
+  | { name: 'aiChat'; id: string }
+  | { name: 'aiList' };
 
 /** Detected chapter/lesson/kind at or above this score are stored at
  * import; filename-only hits stay suggestions. Subject never stores. */
@@ -164,6 +180,38 @@ function AppShell(): JSX.Element {
   const [downloadsUri, setDownloadsUriState] = useState<string | null>(null);
   const [backupUri, setBackupUriState] = useState<string | null>(null);
   const [syncAddress, setSyncAddress] = useState<string | null>(null);
+  const [aiSettings, setAiSettings] = useState<AiSettings>({ ...DEFAULT_AI_SETTINGS });
+  const [aiKeyPresent, setAiKeyPresent] = useState<Record<AiProviderId, boolean>>({
+    openrouter: false,
+    google: false,
+  });
+  const [aiChats, setAiChats] = useState<AiChat[]>([]);
+  const aiChatsRef = useRef<AiChat[]>([]);
+  const [currentAiChatId, setCurrentAiChatId] = useState<string | null>(null);
+  // Agent runs live at App level so leaving the chat screen never
+  // stops them; streaming/live/confirm state is keyed by chat id.
+  const aiRunsRef = useRef<Map<string, { controller: AbortController }>>(new Map());
+  const [aiRunningByChat, setAiRunningByChat] = useState<Record<string, boolean>>({});
+  const [aiStreamingByChat, setAiStreamingByChat] = useState<Record<string, string>>({});
+  const [aiLiveByChat, setAiLiveByChat] = useState<Record<string, AiLiveTool[]>>({});
+  const [pendingAiConfirm, setPendingAiConfirm] = useState<{
+    chatId: string;
+    call: ToolCall;
+    lines: string[] | null;
+  } | null>(null);
+  const aiConfirmResolveRef = useRef<((allowed: boolean) => void) | null>(null);
+  const [aiPinOpen, setAiPinOpen] = useState(false);
+  const aiPinResolveRef = useRef<((pin: string | null) => void) | null>(null);
+  const [aiNotice, setAiNotice] = useState<{ chatId: string } | null>(null);
+  const screenRef = useRef<Screen>({ name: 'home' });
+  screenRef.current = screen;
+  const pendingSyncRef = useRef<{
+    planId: string;
+    plan: SyncPlan;
+    address: string;
+    pin: string;
+  } | null>(null);
+  const pendingBackupRef = useRef<Map<string, ParsedBackup>>(new Map());
   const [libraryBusy, setLibraryBusy] = useState<string | null>(null);
   const [detections, setDetections] = useState<Map<number, DetectionResult>>(new Map());
   const [hintVotes, setHintVotes] = useState<HintVotes>({});
@@ -183,7 +231,7 @@ function AppShell(): JSX.Element {
     () => screenAnim.interpolate({ inputRange: [0, 1], outputRange: [12, 0] }),
     [screenAnim],
   );
-  const screenKey = `${screen.name}:${screen.name === 'detail' || screen.name === 'edit' ? screen.id : ''}:${screen.name === 'import' ? screen.ids.join(',') : ''}`;
+  const screenKey = `${screen.name}:${screen.name === 'detail' || screen.name === 'edit' ? screen.id : ''}:${screen.name === 'import' ? screen.ids.join(',') : ''}:${screen.name === 'aiChat' ? screen.id : ''}`;
   useEffect(() => {
     screenAnim.setValue(0);
     Animated.timing(screenAnim, { toValue: 1, duration: 220, useNativeDriver: true }).start();
@@ -214,8 +262,16 @@ function AppShell(): JSX.Element {
   // ----- load -----
   useEffect(() => {
     let cancelled = false;
-    Promise.all([loadCatalog(), loadAppSettings(), loadHintVotes()])
-      .then(([saved, settings, votes]) => {
+    Promise.all([
+      loadCatalog(),
+      loadAppSettings(),
+      loadHintVotes(),
+      loadAiSettings(),
+      loadAiChats(),
+      loadApiKey('openrouter'),
+      loadApiKey('google'),
+    ])
+      .then(([saved, settings, votes, ai, chats, openRouterKey, googleKey]) => {
         if (cancelled) return;
         setLibraryRoot(settings.libraryUri);
         setLibraryUriState(settings.libraryUri);
@@ -225,6 +281,12 @@ function AppShell(): JSX.Element {
         setSyncAddress(settings.syncAddress);
         setShowOnboarding(!settings.onboardingDone);
         setHintVotes(votes);
+        setAiSettings(ai);
+        setAiKeyPresent({ openrouter: Boolean(openRouterKey), google: Boolean(googleKey) });
+        const settledChats = settleDanglingToolCalls(chats);
+        aiChatsRef.current = settledChats;
+        setAiChats(settledChats);
+        if (settledChats !== chats) saveAiChats(settledChats);
         const files = saved.files.map((file) => ({
           ...file,
           available: recordExists(file),
@@ -834,50 +896,99 @@ function AppShell(): JSX.Element {
       .finally(() => setLibraryBusy(null));
   };
 
+  /** Backup export core shared by the settings button and the AI tool. */
+  const runExportBackup = async (): Promise<{ fileName: string; included: number; missing: number }> => {
+    const { bytes, included, missing } = await buildBackupZip(catalogRef.current, readStoredBytes);
+    if (included === 0) throw new Error('فایلی برای پشتیبان‌گیری پیدا نشد.');
+    let uri = backupUri;
+    if (!uri) {
+      if (!(await confirmPickBackupFolder())) throw new Error('انتخاب پوشهٔ پشتیبان لغو شد.');
+      const dir = await pickDownloadsDirectory();
+      if (!dir) throw new Error('انتخاب پوشهٔ پشتیبان لغو شد.');
+      uri = dir.uri;
+      setBackupUriState(uri);
+      await saveBackupUri(uri);
+    }
+    const stamp = new Date().toISOString().slice(0, 10);
+    const name = `darspack-backup-${stamp}.zip`;
+    try {
+      const dest = await writeBytesToDirectory(uri, name, bytes, 'application/zip');
+      return { fileName: dest.name, included, missing };
+    } catch (e) {
+      // The picked folder may have lost access; forget it so the
+      // next export asks for the folder again.
+      setBackupUriState(null);
+      await saveBackupUri(null);
+      const message = e instanceof Error ? e.message : String(e);
+      throw new Error(
+        `ذخیرهٔ پشتیبان ناموفق بود؛ پوشهٔ انتخاب‌شده در دسترس نیست و دفعهٔ بعد دوباره انتخابش می‌کنی.\n\n${message.slice(0, 200)}`,
+      );
+    }
+  };
+
   const handleExportBackup = (): void => {
     setLibraryBusy('در حال ساخت پشتیبان…');
-    buildBackupZip(catalogRef.current, readStoredBytes)
-      .then(async ({ bytes, included, missing }) => {
-        if (included === 0) {
-          Alert.alert('ساخت پشتیبان', 'فایلی برای پشتیبان‌گیری پیدا نشد.');
-          return;
-        }
-        let uri = backupUri;
-        if (!uri) {
-          if (!(await confirmPickBackupFolder())) return;
-          const dir = await pickDownloadsDirectory();
-          if (!dir) return;
-          uri = dir.uri;
-          setBackupUriState(uri);
-          await saveBackupUri(uri);
-        }
-        const stamp = new Date().toISOString().slice(0, 10);
-        const name = `darspack-backup-${stamp}.zip`;
-        try {
-          const dest = await writeBytesToDirectory(uri, name, bytes, 'application/zip');
-          Alert.alert(
-            'پشتیبان ساخته شد',
-            missing > 0
-              ? `پشتیبان «${dest.name}» در پوشهٔ انتخاب‌شده ذخیره شد؛ ${persianDigits(String(included))} فایل در آن است و ${persianDigits(String(missing))} فایل روی گوشی پیدا نشد و در پشتیبان نیست.`
-              : `پشتیبان «${dest.name}» در پوشهٔ انتخاب‌شده ذخیره شد.`,
-          );
-        } catch (e) {
-          // The picked folder may have lost access; forget it so the
-          // next export asks for the folder again.
-          setBackupUriState(null);
-          await saveBackupUri(null);
-          const message = e instanceof Error ? e.message : String(e);
-          Alert.alert(
-            'ساخت پشتیبان',
-            `ذخیرهٔ پشتیبان ناموفق بود؛ پوشهٔ انتخاب‌شده در دسترس نیست و دفعهٔ بعد دوباره انتخابش می‌کنی.\n\n${message.slice(0, 200)}`,
-          );
-        }
+    runExportBackup()
+      .then(({ fileName, included, missing }) => {
+        Alert.alert(
+          'پشتیبان ساخته شد',
+          missing > 0
+            ? `پشتیبان «${fileName}» در پوشهٔ انتخاب‌شده ذخیره شد؛ ${persianDigits(String(included))} فایل در آن است و ${persianDigits(String(missing))} فایل روی گوشی پیدا نشد و در پشتیبان نیست.`
+            : `پشتیبان «${fileName}» در پوشهٔ انتخاب‌شده ذخیره شد.`,
+        );
       })
       .catch((e: unknown) => {
         const message = e instanceof Error ? e.message : String(e);
-        Alert.alert('ساخت پشتیبان', `ساخت پشتیبان ناموفق بود.\n\n${message.slice(0, 200)}`);
+        if (!message.includes('لغو شد')) {
+          Alert.alert('ساخت پشتیبان', `ساخت پشتیبان ناموفق بود.\n\n${message.slice(0, 200)}`);
+        }
       })
       .finally(() => setLibraryBusy(null));
+  };
+
+  /** Restore core shared by the settings button and the AI tools. */
+  const applyBackupRestore = async (
+    parsed: ParsedBackup,
+    token: { cancelled: boolean },
+  ): Promise<{ restored: number; failed: number; cancelled: boolean }> => {
+    let nextId = catalogRef.current.nextId;
+    const restored: LibraryFile[] = [];
+    let failed = parsed.missing;
+    let cancelled = false;
+    for (const record of parsed.catalog.files) {
+      if (token.cancelled) {
+        cancelled = true;
+        break;
+      }
+      const oldStoredName = record.storedName ?? `${record.id}-file`;
+      const data = parsed.files.get(oldStoredName);
+      if (!data) continue; // already counted in missing
+      const newId = nextId;
+      nextId += 1;
+      const storedName = storedNameFor(newId, record.name);
+      try {
+        const dest = await writeStoredFile(storedName, Boolean(record.deletedAt), data);
+        if (record.hash) {
+          const digest = await hashOf(dest);
+          if (!digest || digest.toLowerCase() !== record.hash.toLowerCase()) {
+            try {
+              dest.delete();
+            } catch {
+              // Best-effort cleanup of the corrupt copy.
+            }
+            failed += 1;
+            continue;
+          }
+        }
+        restored.push({ ...record, id: newId, storedName, available: true });
+      } catch {
+        failed += 1;
+      }
+    }
+    if (restored.length > 0) {
+      persist({ files: [...catalogRef.current.files, ...restored], nextId });
+    }
+    return { restored: restored.length, failed, cancelled };
   };
 
   const handleRestoreBackup = (): void => {
@@ -888,53 +999,17 @@ function AppShell(): JSX.Element {
         const token = { cancelled: false };
         operationTokenRef.current = token;
         setBusyCancellable(true);
-        let restoreCancelled = false;
         try {
           const bytes = await readFileBytes(new File(picked.uri), 512 * 1024 * 1024);
           const parsed = parseBackupZip(bytes);
-          let nextId = catalogRef.current.nextId;
-          const restored: LibraryFile[] = [];
-          let failed = parsed.missing;
-          for (const record of parsed.catalog.files) {
-            if (token.cancelled) {
-              restoreCancelled = true;
-              break;
-            }
-            const oldStoredName = record.storedName ?? `${record.id}-file`;
-            const data = parsed.files.get(oldStoredName);
-            if (!data) continue; // already counted in missing
-            const newId = nextId;
-            nextId += 1;
-            const storedName = storedNameFor(newId, record.name);
-            try {
-              const dest = await writeStoredFile(storedName, Boolean(record.deletedAt), data);
-              if (record.hash) {
-                const digest = await hashOf(dest);
-                if (!digest || digest.toLowerCase() !== record.hash.toLowerCase()) {
-                  try {
-                    dest.delete();
-                  } catch {
-                    // Best-effort cleanup of the corrupt copy.
-                  }
-                  failed += 1;
-                  continue;
-                }
-              }
-              restored.push({ ...record, id: newId, storedName, available: true });
-            } catch {
-              failed += 1;
-            }
-          }
-          if (restored.length > 0) {
-            persist({ files: [...catalogRef.current.files, ...restored], nextId });
-          }
+          const { restored, failed, cancelled } = await applyBackupRestore(parsed, token);
           Alert.alert(
             'بازیابی پشتیبان',
-            restoreCancelled
-              ? `بازیابی لغو شد؛ ${persianDigits(String(restored.length))} فایل تا اینجا بازیابی شده است.`
+            cancelled
+              ? `بازیابی لغو شد؛ ${persianDigits(String(restored))} فایل تا اینجا بازیابی شده است.`
               : failed > 0
-                ? `${persianDigits(String(restored.length))} فایل بازیابی شد؛ ${persianDigits(String(failed))} فایل ناقص یا خراب بود و جا ماند.`
-                : `${persianDigits(String(restored.length))} فایل با موفقیت بازیابی شد.`,
+                ? `${persianDigits(String(restored))} فایل بازیابی شد؛ ${persianDigits(String(failed))} فایل ناقص یا خراب بود و جا ماند.`
+                : `${persianDigits(String(restored))} فایل با موفقیت بازیابی شد.`,
           );
         } catch (e) {
           const message = e instanceof Error ? e.message : String(e);
@@ -1195,6 +1270,474 @@ function AppShell(): JSX.Element {
     return result;
   };
 
+  // ----- AI assistant (دستیار هوشمند) -----
+  const persistAiChats = (next: AiChat[]): void => {
+    aiChatsRef.current = next;
+    setAiChats(next);
+    saveAiChats(next);
+  };
+
+  const createAiChat = (): void => {
+    const now = Date.now();
+    const chat: AiChat = {
+      id: newAiId('chat'),
+      title: 'گفتگوی تازه',
+      createdAt: now,
+      updatedAt: now,
+      tier: null,
+      messages: [],
+    };
+    persistAiChats([chat, ...aiChatsRef.current]);
+    setCurrentAiChatId(chat.id);
+    setScreen({ name: 'aiChat', id: chat.id });
+  };
+
+  const appendAiMessages = (chatId: string, incoming: readonly AiChatMessage[]): void => {
+    // Raw file bytes (filePart) are transient to the live run; the
+    // persisted history keeps only the fileRefId reference.
+    const clean = incoming.map((msg) => {
+      if (!msg.filePart) return msg;
+      const { filePart: _dropped, ...rest } = msg;
+      return rest;
+    });
+    const next = aiChatsRef.current.map((chat) => {
+      if (chat.id !== chatId) return chat;
+      const messages = [...chat.messages, ...clean];
+      const firstUser = messages.find((m) => m.role === 'user');
+      const title =
+        chat.title === 'گفتگوی تازه' && firstUser?.content ? autoTitle(firstUser.content) : chat.title;
+      return { ...chat, title, messages, updatedAt: Date.now() };
+    });
+    persistAiChats(next);
+  };
+
+  const patchAiChat = (chatId: string, patch: Partial<AiChat>): void => {
+    persistAiChats(aiChatsRef.current.map((c) => (c.id === chatId ? { ...c, ...patch, updatedAt: Date.now() } : c)));
+  };
+
+  /** Navigation-free AI import: copy + hash, records start unclassified. */
+  const importSourcesForAi = async (sources: readonly PickedSource[]): Promise<LibraryFile[]> => {
+    if (importingRef.current) throw new Error('یک افزودن دیگر در حال انجام است؛ کمی صبر کنید.');
+    importingRef.current = true;
+    setBusy('در حال افزودن فایل‌ها با دستیار…');
+    const imported: LibraryFile[] = [];
+    let nextId = catalogRef.current.nextId;
+    try {
+      for (const source of sources) {
+        const id = nextId;
+        const storedName = storedNameFor(id, source.name);
+        try {
+          const dest = await copyIntoLibrary(source.uri, storedName);
+          const hash = await hashOf(dest);
+          imported.push({
+            id,
+            name: baseName(source.name) || source.name,
+            originalName: baseName(source.name) || source.name,
+            storedName,
+            subject: null,
+            chapter: null,
+            lesson: null,
+            kind: null,
+            size: dest.size,
+            hash: hash?.toLowerCase() ?? null,
+            available: true,
+            importedAt: new Date().toISOString(),
+          });
+          nextId += 1;
+        } catch {
+          try {
+            const target = new File(libraryDir(), storedName);
+            if (target.exists) target.delete();
+          } catch {
+            // Best-effort cleanup of the failed copy.
+          }
+        }
+      }
+      if (imported.length > 0) {
+        persist({ files: [...catalogRef.current.files, ...imported], nextId });
+      }
+      return imported;
+    } finally {
+      importingRef.current = false;
+      setBusy(null);
+    }
+  };
+
+  /** App-level sync PIN prompt: resolves when the PIN card is answered. */
+  const requestAiPin = (): Promise<string | null> =>
+    new Promise((resolve) => {
+      aiPinResolveRef.current = resolve;
+      setAiPinOpen(true);
+    });
+
+  const answerAiPin = (pin: string | null): void => {
+    const resolve = aiPinResolveRef.current;
+    aiPinResolveRef.current = null;
+    setAiPinOpen(false);
+    resolve?.(pin && pin.trim() ? pin.trim() : null);
+  };
+
+  const answerAiConfirm = (allowed: boolean): void => {
+    const resolve = aiConfirmResolveRef.current;
+    aiConfirmResolveRef.current = null;
+    setPendingAiConfirm(null);
+    resolve?.(allowed);
+  };
+
+  const stopAiRun = (chatId: string): void => {
+    aiRunsRef.current.get(chatId)?.controller.abort();
+    if (pendingAiConfirm?.chatId === chatId) answerAiConfirm(false);
+    if (aiPinOpen) answerAiPin(null);
+  };
+
+  /**
+   * Start one assistant turn for a chat. Runs at App level: the user
+   * can leave the chat screen (or browse the library) and the loop
+   * keeps going; confirmations and the sync PIN appear as App-level
+   * overlays, and a finished run noticed elsewhere leaves a notice
+   * bar. Attachments are imported first and listed in the user
+   * message so the model knows their ids.
+   */
+  const startAiRun = async (
+    chatId: string,
+    text: string,
+    attachments: readonly PickedSource[],
+  ): Promise<void> => {
+    if (aiRunsRef.current.has(chatId)) throw new Error('دستیار برای این گفتگو در حال انجام است.');
+    const provider = aiSettings.provider;
+    const model = provider === 'openrouter' ? aiSettings.openrouterModel : aiSettings.googleModel;
+    if (!model) throw new Error('مدلی انتخاب نشده است. از تنظیمات، مدل را انتخاب کنید.');
+    const apiKey = await loadApiKey(provider);
+    if (!apiKey) throw new Error('کلید API وارد نشده است. از تنظیمات کلید ارائه‌دهنده را وارد کنید.');
+
+    let importedNote = '';
+    if (attachments.length > 0) {
+      const imported = await importSourcesForAi(attachments);
+      if (imported.length === 0) {
+        throw new Error('هیچ‌کدام از فایل‌های پیوست‌شده به کتابخانه افزوده نشدند.');
+      }
+      importedNote = `فایل‌های پیوست‌شده که به کتابخانه افزوده شدند: ${imported
+        .map((f) => `«${f.name}» (شناسهٔ ${f.id})`)
+        .join('، ')}`;
+    }
+    const content = [text, importedNote].filter(Boolean).join('\n\n');
+    if (!content.trim()) throw new Error('پیام خالی است.');
+    const chatNow = aiChatsRef.current.find((c) => c.id === chatId);
+    if (!chatNow) throw new Error('گفتگو پیدا نشد.');
+    appendAiMessages(chatId, [
+      { id: newAiId('msg'), role: 'user', content, ts: Date.now() },
+    ]);
+    const history = aiChatsRef.current.find((c) => c.id === chatId)?.messages ?? [];
+    const tier = chatNow.tier ?? aiSettings.defaultTier;
+    const controller = new AbortController();
+    aiRunsRef.current.set(chatId, { controller });
+    setAiRunningByChat((prev) => ({ ...prev, [chatId]: true }));
+    setAiStreamingByChat((prev) => ({ ...prev, [chatId]: '' }));
+    setAiLiveByChat((prev) => ({ ...prev, [chatId]: [] }));
+    setAiNotice((prev) => (prev?.chatId === chatId ? null : prev));
+
+    const ctxOf = () => buildAiToolContext(chatId);
+    let stopReason: string = 'done';
+    try {
+      const result = await runAgentTurn(history, {
+        provider,
+        model,
+        apiKey,
+        tier,
+        signal: controller.signal,
+        executeTool: (call) => createLibraryToolExecutor(ctxOf())(call),
+        resolveFilePart: async (fileId) => {
+          const file = catalogRef.current.files.find((f) => f.id === fileId);
+          if (!file) return null;
+          try {
+            return await ctxOf().readStoredFilePart(file);
+          } catch {
+            return null;
+          }
+        },
+        authorize: (call) =>
+          new Promise<boolean>((resolve) => {
+            aiConfirmResolveRef.current = resolve;
+            let lines: string[] | null = null;
+            try {
+              lines = describeToolAction(ctxOf(), call);
+            } catch {
+              lines = null;
+            }
+            setPendingAiConfirm({ chatId, call, lines });
+          }),
+        onTextDelta: (delta) => {
+          setAiStreamingByChat((prev) => ({ ...prev, [chatId]: (prev[chatId] ?? '') + delta }));
+        },
+        onEvent: (event: AgentEvent) => {
+          if (event.type === 'tool-start') {
+            setAiLiveByChat((prev) => ({
+              ...prev,
+              [chatId]: [
+                ...(prev[chatId] ?? []).filter((t) => t.id !== event.call.id),
+                { id: event.call.id, name: event.call.name, status: 'running' as const },
+              ],
+            }));
+          } else if (event.type === 'tool-done') {
+            setAiLiveByChat((prev) => {
+              const list = prev[chatId] ?? [];
+              if (event.ok) return { ...prev, [chatId]: list.filter((t) => t.id !== event.call.id) };
+              return {
+                ...prev,
+                [chatId]: list.map((t) => (t.id === event.call.id ? { ...t, status: 'error' as const } : t)),
+              };
+            });
+          } else {
+            setAiLiveByChat((prev) => ({
+              ...prev,
+              [chatId]: (prev[chatId] ?? []).filter((t) => t.id !== event.call.id),
+            }));
+          }
+        },
+        onAppend: (msg) => {
+          appendAiMessages(chatId, [msg]);
+          if (msg.role === 'assistant') {
+            setAiStreamingByChat((prev) => ({ ...prev, [chatId]: '' }));
+          }
+        },
+      });
+      stopReason = result.stopReason;
+    } catch (e) {
+      const message = e instanceof Error ? e.message : String(e);
+      appendAiMessages(chatId, [
+        {
+          id: newAiId('msg'),
+          role: 'assistant',
+          content: `ارسال پیام ناموفق بود.\n\n${message}`,
+          ts: Date.now(),
+        },
+      ]);
+      stopReason = 'error';
+    } finally {
+      aiRunsRef.current.delete(chatId);
+      setAiRunningByChat((prev) => ({ ...prev, [chatId]: false }));
+      setAiLiveByChat((prev) => ({ ...prev, [chatId]: [] }));
+      setAiStreamingByChat((prev) => ({ ...prev, [chatId]: '' }));
+      if (pendingAiConfirm?.chatId === chatId) setPendingAiConfirm(null);
+      aiConfirmResolveRef.current = null;
+      const stillThere = aiChatsRef.current.some((c) => c.id === chatId);
+      const viewing = screenRef.current.name === 'aiChat' && screenRef.current.id === chatId;
+      if (stillThere && !viewing && stopReason !== 'cancelled') {
+        setAiNotice({ chatId });
+      }
+    }
+  };
+
+  const buildAiToolContext = (chatId: string): AiToolContext => ({
+    getFiles: () => catalogRef.current.files,
+    findFile: (id) => catalogRef.current.files.find((f) => f.id === id),
+    updateFileMetadata: (id, draft) => {
+      const applied = applyDraft(catalogRef.current.files.find((f) => f.id === id) as LibraryFile, draft);
+      persist({
+        ...catalogRef.current,
+        files: catalogRef.current.files.map((f) => (f.id === id ? applied : f)),
+      });
+      learnFromSaves([applied]);
+      return applied;
+    },
+    bulkUpdate: (ids, values) => {
+      const idSet = new Set(ids);
+      const candidates = subjectChoices(catalogRef.current.files);
+      let count = 0;
+      const files = catalogRef.current.files.map((file) => {
+        if (!idSet.has(file.id)) return file;
+        const next: LibraryFile = { ...file };
+        if (values.subject !== undefined) {
+          next.subject = values.subject ? canonicalSubject(values.subject, candidates) : null;
+        }
+        if (values.chapter !== undefined) next.chapter = values.chapter;
+        if (values.lesson !== undefined) next.lesson = values.lesson;
+        if (values.kind !== undefined) next.kind = values.kind;
+        if (values.schoolYear !== undefined) next.schoolYear = values.schoolYear;
+        count += 1;
+        return next;
+      });
+      if (count > 0) persist({ ...catalogRef.current, files });
+      return count;
+    },
+    trashFile: (id) => {
+      const file = findFile(id);
+      if (!file) return;
+      void moveRecordFile(file, true).catch(() => undefined);
+      const now = new Date().toISOString();
+      persist({
+        ...catalogRef.current,
+        files: catalogRef.current.files.map((f) => (f.id === id ? { ...f, deletedAt: now } : f)),
+      });
+    },
+    restoreFile: (id) => {
+      const file = findFile(id);
+      if (!file) return;
+      void moveRecordFile(file, false).catch(() => undefined);
+      persist({
+        ...catalogRef.current,
+        files: catalogRef.current.files.map((f) => (f.id === id ? { ...f, deletedAt: null } : f)),
+      });
+    },
+    eraseFile: (id) => {
+      handleErase(id);
+    },
+    eraseAllTrash: () => {
+      const count = catalogRef.current.files.filter((f) => f.deletedAt).length;
+      handleEraseAllTrash();
+      return count;
+    },
+    importSources: importSourcesForAi,
+    openFile: (file) => openRecordFile(file),
+    shareFile: (file) => shareRecordFile(file),
+    saveToDownloads: (file) => handleSaveToDownloads(file),
+    setDetectFromContent: handleDetectChange,
+    setTheme: (patch) => {
+      if (patch.family) setFamily(patch.family);
+      if (patch.followSystem !== undefined) setFollowSystem(patch.followSystem);
+      if (patch.dark !== undefined) setScheme(patch.dark ? 'dark' : 'light');
+    },
+    exportBackup: () => runExportBackup(),
+    prepareBackupRestore: async () => {
+      const picked = await pickBackupFile();
+      if (!picked) throw new Error('انتخاب فایل پشتیبان لغو شد.');
+      const bytes = await readFileBytes(new File(picked.uri), 512 * 1024 * 1024);
+      const parsed = parseBackupZip(bytes);
+      const backupId = newAiId('backup');
+      pendingBackupRef.current.set(backupId, parsed);
+      return {
+        backupId,
+        files: parsed.catalog.files.length,
+        withData: parsed.files.size,
+        missing: parsed.missing,
+        trashed: parsed.catalog.files.filter((f) => f.deletedAt).length,
+        sampleNames: parsed.catalog.files.slice(0, 10).map((f) => f.name),
+      };
+    },
+    executeBackupRestore: async (backupId) => {
+      const parsed = pendingBackupRef.current.get(backupId);
+      if (!parsed) throw new Error('پشتیبان آماده‌شده پیدا نشد؛ prepare_backup_restore را دوباره صدا بزنید.');
+      pendingBackupRef.current.delete(backupId);
+      const result = await applyBackupRestore(parsed, { cancelled: false });
+      return result;
+    },
+    describeBackupRestore: (backupId) => {
+      const parsed = pendingBackupRef.current.get(backupId);
+      if (!parsed) return null;
+      return [
+        `${persianDigits(String(parsed.catalog.files.length))} رکورد در پشتیبان`,
+        `${persianDigits(String(parsed.missing))} فایل ناقص یا گمشده`,
+        ...parsed.catalog.files.slice(0, 5).map((f) => `«${f.name}»`),
+      ];
+    },
+    prepareSync: async (address) => {
+      const target = (address && address.trim()) || syncAddress;
+      if (!target) throw new Error('نشانی رایانه ثبت نشده است؛ از کاربر نشانی desktop را بپرسید یا تنظیمات همگام‌سازی را باز کند.');
+      const pin = await requestAiPin();
+      if (!pin) throw new Error('همگام‌سازی لغو شد؛ پین وارد نشد.');
+      const plan = await handleSyncConnect(target, pin);
+      const planId = newAiId('sync');
+      pendingSyncRef.current = { planId, plan, address: target, pin };
+      if (target !== syncAddress) {
+        setSyncAddress(target);
+        saveSyncAddress(target);
+      }
+      return {
+        planId,
+        address: target,
+        downloads: plan.downloads.map((d) => d.name),
+        uploads: plan.uploads.map((u) => u.name),
+        metadataFillsToPhone: plan.metaToLocalCount,
+        metadataFillsToDesktop: plan.metaToRemoteCount,
+        conflicts: plan.conflicts.length,
+        skipped: plan.skipped.length,
+        downloadBytes: plan.downloadBytes,
+        uploadBytes: plan.uploadBytes,
+      };
+    },
+    executeSync: async (planId) => {
+      const pending = pendingSyncRef.current;
+      if (!pending || pending.planId !== planId) {
+        throw new Error('برنامهٔ همگام‌سازی آماده نیست یا منقضی شده است؛ prepare_sync را دوباره صدا بزنید.');
+      }
+      try {
+        const result = await handleExecuteSync(
+          {
+            baseUrl: pending.address,
+            pin: pending.pin,
+            downloads: pending.plan.downloads,
+            uploads: pending.plan.uploads,
+            metadata: pending.plan.metadata,
+          },
+          () => undefined,
+        );
+        return {
+          downloaded: result.downloaded,
+          uploaded: result.uploaded,
+          metaLocal: result.metaLocal,
+          metaRemote: result.metaRemote,
+          failed: result.failed,
+          cancelled: result.cancelled,
+        };
+      } finally {
+        pendingSyncRef.current = null;
+      }
+    },
+    describeSyncPlan: (planId) => {
+      const pending = pendingSyncRef.current;
+      if (!pending || pending.planId !== planId) return null;
+      const plan = pending.plan;
+      return [
+        `دانلود: ${persianDigits(String(plan.downloads.length))} فایل`,
+        ...plan.downloads.slice(0, 5).map((d) => `«${d.name}»`),
+        `ارسال: ${persianDigits(String(plan.uploads.length))} فایل`,
+        ...plan.uploads.slice(0, 5).map((u) => `«${u.name}»`),
+        `تکمیل اطلاعات: ${persianDigits(String(plan.metaToLocalCount + plan.metaToRemoteCount))} مورد`,
+      ];
+    },
+    moveLibrary: async (destination) => {
+      setLibraryBusy('در حال انتقال کتابخانه با دستیار…');
+      try {
+        if (destination === 'internal') {
+          if (!libraryUri) return { location: 'internal' };
+          await migrateLibrary(catalogRef.current.files, null);
+          setLibraryUriState(null);
+          await saveLibraryUri(null);
+          handleRevalidate();
+          return { location: 'internal' };
+        }
+        const dir = await Directory.pickDirectoryAsync();
+        if (!dir) throw new Error('انتخاب پوشه لغو شد.');
+        await migrateLibrary(catalogRef.current.files, dir.uri);
+        setLibraryUriState(dir.uri);
+        await saveLibraryUri(dir.uri);
+        handleRevalidate();
+        return { location: 'picked folder' };
+      } finally {
+        setLibraryBusy(null);
+      }
+    },
+    readStoredFilePart: async (file) => {
+      const mime =
+        mimeTypeOf(file.name) ||
+        mimeTypeOf(file.originalName ?? '') ||
+        mimeTypeOf(file.storedName ?? '') ||
+        storedFileFor(file).type ||
+        '';
+      const supported =
+        mime === 'application/pdf' || mime.startsWith('image/') || mime.startsWith('text/');
+      if (!supported) {
+        throw new Error('این نوع فایل برای ارسال مستقیم به مدل پشتیبانی نمی‌شود؛ از read_file_text استفاده کنید.');
+      }
+      if (file.size > 18 * 1024 * 1024) {
+        throw new Error('فایل برای ارسال مستقیم بزرگ است (بیش از ۱۸ مگابایت).');
+      }
+      const bytes = await readStoredBytes(file);
+      if (!bytes) throw new Error('فایل روی گوشی پیدا نشد.');
+      return { name: file.name, mimeType: mime, dataBase64: bytesToBase64(bytes) };
+    },
+  });
+
   // ----- navigation / hardware back -----
   const goBack = (): void => {
     // Back during a running sync cancels it and stays on the screen,
@@ -1216,6 +1759,10 @@ function AppShell(): JSX.Element {
           return { name: 'home' };
         case 'sync':
           return { name: 'settings' };
+        case 'aiChat':
+          return { name: 'home' };
+        case 'aiList':
+          return currentAiChatId ? { name: 'aiChat', id: currentAiChatId } : { name: 'home' };
         case 'home':
           return current;
       }
@@ -1284,6 +1831,47 @@ function AppShell(): JSX.Element {
             onEraseMany={handleEraseMany}
             onEraseAll={handleEraseAllTrash}
           />
+        ) : screen.name === 'aiChat' ? (
+          (() => {
+            const chat = aiChats.find((c) => c.id === screen.id);
+            if (!chat) return <View style={styles.loading}><Text style={styles.loadingText}>گفتگو پیدا نشد.</Text></View>;
+            return (
+              <AiChatScreen
+                chat={chat}
+                settings={aiSettings}
+                tier={chat.tier ?? aiSettings.defaultTier}
+                onTierChange={(tier) => patchAiChat(chat.id, { tier })}
+                onBack={goBack}
+                onOpenHistory={() => {
+                  setCurrentAiChatId(chat.id);
+                  setScreen({ name: 'aiList' });
+                }}
+                onNewChat={createAiChat}
+                onOpenSettings={() => setScreen({ name: 'settings' })}
+                running={Boolean(aiRunningByChat[chat.id])}
+                streamingText={aiStreamingByChat[chat.id] ?? ''}
+                liveTools={aiLiveByChat[chat.id] ?? []}
+                onSend={(text, attachments) => startAiRun(chat.id, text, attachments)}
+                onStop={() => stopAiRun(chat.id)}
+              />
+            );
+          })()
+        ) : screen.name === 'aiList' ? (
+          <AiChatListScreen
+            chats={aiChats}
+            activeChatId={currentAiChatId}
+            onBack={goBack}
+            onOpen={(id) => {
+              setCurrentAiChatId(id);
+              setScreen({ name: 'aiChat', id });
+            }}
+            onNew={createAiChat}
+            onRename={(id, title) => patchAiChat(id, { title })}
+            onDelete={(id) => {
+              persistAiChats(aiChatsRef.current.filter((c) => c.id !== id));
+              if (currentAiChatId === id) setCurrentAiChatId(null);
+            }}
+          />
         ) : screen.name === 'settings' ? (
           <SettingsScreen
             family={family}
@@ -1307,6 +1895,28 @@ function AppShell(): JSX.Element {
               files: activeFiles.length,
               subjects: new Set(activeFiles.map((f) => f.subject).filter(Boolean)).size,
               trashed: trashedFiles.length,
+            }}
+            aiSettings={{
+              settings: aiSettings,
+              hasKey: aiKeyPresent,
+              onProviderChange: (provider) => {
+                setAiSettings((s) => ({ ...s, provider }));
+                saveAiProvider(provider);
+              },
+              onModelChange: (provider, model) => {
+                setAiSettings((s) =>
+                  provider === 'openrouter' ? { ...s, openrouterModel: model } : { ...s, googleModel: model },
+                );
+                saveAiModel(provider, model);
+              },
+              onDefaultTierChange: (tier: AiAccessTier) => {
+                setAiSettings((s) => ({ ...s, defaultTier: tier }));
+                saveAiDefaultTier(tier);
+              },
+              onSaveKey: async (provider, key) => {
+                await saveApiKey(provider, key);
+                setAiKeyPresent((prev) => ({ ...prev, [provider]: Boolean(key && key.trim()) }));
+              },
             }}
             onBack={goBack}
           />
@@ -1370,6 +1980,7 @@ function AppShell(): JSX.Element {
             onAddFolder={handleAddFolder}
             onOpenTrash={() => setScreen({ name: 'trash' })}
             onOpenSettings={() => setScreen({ name: 'settings' })}
+            onOpenAiChat={createAiChat}
             onSelectFile={(file) => setScreen({ name: 'detail', id: file.id })}
             onRevalidate={handleRevalidate}
             onBulkEdit={(ids) => setScreen({ name: 'bulkEdit', ids })}
@@ -1379,6 +1990,42 @@ function AppShell(): JSX.Element {
           />
         )}
         </Animated.View>
+        {aiPinOpen ? (
+          <View style={styles.aiOverlay}>
+            <AiPinCard onSubmit={(pin) => answerAiPin(pin)} onCancel={() => answerAiPin(null)} />
+          </View>
+        ) : pendingAiConfirm ? (
+          <View style={styles.aiOverlay}>
+            <AiConfirmCard
+              title={`تأیید: ${TOOL_MAP.get(pendingAiConfirm.call.name)?.labelFa ?? pendingAiConfirm.call.name}`}
+              lines={pendingAiConfirm.lines}
+              fallbackText={confirmFallbackText(pendingAiConfirm.call)}
+              onAccept={() => answerAiConfirm(true)}
+              onDecline={() => answerAiConfirm(false)}
+            />
+          </View>
+        ) : aiNotice && !(screen.name === 'aiChat' && screen.id === aiNotice.chatId) ? (
+          <Pressable
+            accessibilityRole="button"
+            onPress={() => {
+              const id = aiNotice.chatId;
+              setAiNotice(null);
+              setCurrentAiChatId(id);
+              setScreen({ name: 'aiChat', id });
+            }}
+            style={styles.aiNotice}
+          >
+            <Sparkles size={16} color={theme.accent} strokeWidth={2} />
+            <Text style={styles.aiNoticeText}>پاسخ دستیار آماده است</Text>
+            <Pressable
+              accessibilityLabel="بستن"
+              onPress={() => setAiNotice(null)}
+              style={styles.aiNoticeClose}
+            >
+              <X size={15} color={theme.muted} strokeWidth={2.2} />
+            </Pressable>
+          </Pressable>
+        ) : null}
         {importProgress ? (
           <View style={styles.importOverlay} pointerEvents="box-none">
             <FadeRise rise={16} scaleFrom={0.98} style={styles.importCard}>
@@ -1465,6 +2112,42 @@ function createStyles(theme: ThemeTokens) {
     lineHeight: 24,
     textAlign: 'right',
   },
+  aiOverlay: {
+    // Background-run prompts (confirm / PIN) above every screen.
+    position: 'absolute',
+    zIndex: 45,
+    elevation: 45,
+    left: 0,
+    right: 0,
+    bottom: 0,
+    paddingHorizontal: theme.spacing.md,
+    paddingBottom: theme.spacing.md,
+  },
+  aiNotice: {
+    position: 'absolute',
+    zIndex: 44,
+    elevation: 44,
+    left: theme.spacing.md,
+    right: theme.spacing.md,
+    bottom: theme.spacing.md,
+    flexDirection: 'row-reverse',
+    alignItems: 'center',
+    gap: theme.spacing.sm,
+    backgroundColor: theme.surface,
+    borderWidth: 1,
+    borderColor: theme.accent,
+    borderRadius: theme.radius.lg,
+    paddingHorizontal: theme.spacing.md,
+    paddingVertical: theme.spacing.sm,
+  },
+  aiNoticeText: {
+    flex: 1,
+    color: theme.text,
+    fontFamily: theme.font.medium,
+    fontSize: 13.5,
+    textAlign: 'right',
+  },
+  aiNoticeClose: { padding: theme.spacing.xs },
   importOverlay: {
     // Above every screen (and the selection dock): the cancel action
     // must never be hidden behind the screen that is showing.
