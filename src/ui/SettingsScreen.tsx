@@ -218,7 +218,7 @@ export function SettingsScreen(props: SettingsScreenProps): JSX.Element {
             <View style={styles.rowTextWrap}>
               <Text style={styles.rowTitle}>تشخیص از متن فایل</Text>
               <Text style={styles.rowHint}>
-                درس، فصل و نوع از چند صفحهٔ اول فایل پیشنهاد داده می‌شود؛ هیچ‌چیز بدون تأیید شما ذخیره نمی‌شود.
+                درس، فصل و نوع از چند صفحهٔ اول فایل پیشنهاد داده می‌شود؛ هیچ‌چیز بدون تأیید شما ذخیره نمی‌شود. توجه: روشن بودن آن خواندن چند صفحهٔ اول هر فایل را به افزودن اضافه می‌کند و واردات را کندتر می‌کند؛ به همین دلیل پیش‌فرض خاموش است.
               </Text>
             </View>
             <Switch

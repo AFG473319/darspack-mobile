@@ -34,9 +34,10 @@ export async function loadAppSettings(): Promise<AppSettings> {
       AsyncStorage.getItem(SYNC_ADDRESS_KEY),
       AsyncStorage.getItem(ONBOARDING_DONE_KEY),
     ]);
-    // Detection is a local-only suggestion aid; default on, user-toggleable.
+    // Detection is a local-only suggestion aid; opt-in (it slows
+    // imports down by sampling every file), user-toggleable.
     return {
-      detectFromContent: detect !== '0',
+      detectFromContent: detect === '1',
       libraryUri: libraryUri && libraryUri.length > 0 ? libraryUri : null,
       downloadsUri: downloadsUri && downloadsUri.length > 0 ? downloadsUri : null,
       backupUri: backupUri && backupUri.length > 0 ? backupUri : null,
@@ -45,7 +46,7 @@ export async function loadAppSettings(): Promise<AppSettings> {
     };
   } catch {
     return {
-      detectFromContent: true,
+      detectFromContent: false,
       libraryUri: null,
       downloadsUri: null,
       backupUri: null,

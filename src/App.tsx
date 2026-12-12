@@ -157,7 +157,7 @@ function AppShell(): JSX.Element {
   const [screen, setScreen] = useState<Screen>({ name: 'home' });
   const [busy, setBusy] = useState<string | null>(null);
   const [importProgress, setImportProgress] = useState<{ done: number; total: number; name: string } | null>(null);
-  const [detectEnabled, setDetectEnabled] = useState(true);
+  const [detectEnabled, setDetectEnabled] = useState(false);
   const [libraryUri, setLibraryUriState] = useState<string | null>(null);
   const [downloadsUri, setDownloadsUriState] = useState<string | null>(null);
   const [backupUri, setBackupUriState] = useState<string | null>(null);
@@ -1246,7 +1246,7 @@ function AppShell(): JSX.Element {
           <SettingsScreen
             family={family}
             onFamilyChange={setFamily}
-            darkMode={scheme === 'dark'}
+            darkMode={!isLightPalette(paletteName)}
             onDarkModeChange={(dark) => setScheme(dark ? 'dark' : 'light')}
             followSystem={followSystem}
             onFollowSystemChange={setFollowSystem}
@@ -1332,6 +1332,7 @@ function AppShell(): JSX.Element {
             onRevalidate={handleRevalidate}
             onBulkEdit={(ids) => setScreen({ name: 'bulkEdit', ids })}
             onBulkTrash={handleBulkTrash}
+            onCancelImport={handleCancelImport}
           />
         )}
         </Animated.View>
