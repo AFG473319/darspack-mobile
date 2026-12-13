@@ -9,6 +9,7 @@
     "userInterfaceStyle": "automatic",
     "plugins": [
       "./plugins/withCleartextTraffic.js",
+      "expo-secure-store",
       [
         "expo-camera",
         {

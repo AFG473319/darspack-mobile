@@ -45,6 +45,11 @@ export const SHOT_SCENE_IDS = [
   'sync-result',
   'sync-result-cancelled',
   'onboarding',
+  'planner-empty',
+  'planner-populated',
+  'task-form',
+  'task-form-datetime',
+  'task-form-delete-confirm',
 ] as const;
 
 export type ShotSceneId = (typeof SHOT_SCENE_IDS)[number];

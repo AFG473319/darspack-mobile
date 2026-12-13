@@ -1,0 +1,218 @@
+/**
+ * App-level AI prompt cards (کارت‌های تأیید دستیار): the tool
+ * confirmation and the sync-PIN sheet, rendered by App above every
+ * screen so a background run can ask wherever the user currently is.
+ * Persian lines stay right-aligned; Latin runs (file names) are
+ * isolated on their own lines.
+ */
+import { useMemo, useState } from 'react';
+import type { JSX } from 'react';
+import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Check, KeyRound, ShieldCheck, X } from 'lucide-react-native';
+import type { ToolCall } from '../ai/types';
+import { alignFor, ltr } from './bidi';
+import { useTheme } from './ThemeContext';
+import type { ThemeTokens } from './theme';
+
+export interface AiConfirmCardProps {
+  title: string;
+  lines: readonly string[] | null;
+  /** Raw argument dump shown when no human lines exist (Latin, small). */
+  fallbackText?: string | null;
+  onAccept: () => void;
+  onDecline: () => void;
+}
+
+export function AiConfirmCard(props: AiConfirmCardProps): JSX.Element {
+  const { theme } = useTheme();
+  const styles = useMemo(() => createStyles(theme), [theme]);
+  const lines = props.lines && props.lines.length > 0 ? props.lines : null;
+  return (
+    <View style={styles.card}>
+      <View style={styles.titleRow}>
+        <ShieldCheck size={18} color={theme.accent} strokeWidth={2} />
+        <Text style={styles.title}>{props.title}</Text>
+      </View>
+      {lines
+        ? lines.map((line, i) => (
+            <Text
+              key={i}
+              selectable
+              style={[styles.line, { textAlign: alignFor(line) }]}
+              numberOfLines={4}
+            >
+              {line}
+            </Text>
+          ))
+        : props.fallbackText ? (
+            <Text selectable style={styles.fallback} numberOfLines={6}>
+              {ltr(props.fallbackText)}
+            </Text>
+          ) : null}
+      <View style={styles.buttons}>
+        <Pressable accessibilityRole="button" onPress={props.onAccept} style={[styles.buttonYes]}>
+          <Check size={16} color={theme.onAccent} strokeWidth={2.4} />
+          <Text style={styles.buttonYesText}>انجام بده</Text>
+        </Pressable>
+        <Pressable accessibilityRole="button" onPress={props.onDecline} style={[styles.buttonNo]}>
+          <X size={16} color={theme.danger} strokeWidth={2.4} />
+          <Text style={styles.buttonNoText}>نه، انجام نده</Text>
+        </Pressable>
+      </View>
+    </View>
+  );
+}
+
+export interface AiPinCardProps {
+  onSubmit: (pin: string) => void;
+  onCancel: () => void;
+}
+
+export function AiPinCard(props: AiPinCardProps): JSX.Element {
+  const { theme } = useTheme();
+  const styles = useMemo(() => createStyles(theme), [theme]);
+  const [pinText, setPinText] = useState('');
+  const submit = (): void => {
+    const pin = pinText.trim();
+    if (pin) props.onSubmit(pin);
+  };
+  return (
+    <View style={styles.card}>
+      <View style={styles.titleRow}>
+        <KeyRound size={18} color={theme.accent} strokeWidth={2} />
+        <Text style={styles.title}>پین همگام‌سازی</Text>
+      </View>
+      <Text style={styles.line}>
+        پین پنجرهٔ اشتراک‌گذاری رایانه را اینجا وارد کنید. پین فقط برای همین همگام‌سازی استفاده می‌شود،
+        ذخیره نمی‌شود و به مدل هم نشان داده نمی‌شود.
+      </Text>
+      <TextInput
+        value={pinText}
+        onChangeText={setPinText}
+        placeholder="پین رایانه…"
+        placeholderTextColor={theme.faint}
+        secureTextEntry
+        keyboardType="number-pad"
+        autoCapitalize="none"
+        autoCorrect={false}
+        textAlign="center"
+        style={styles.pinInput}
+        onSubmitEditing={submit}
+      />
+      <View style={styles.buttons}>
+        <Pressable
+          accessibilityRole="button"
+          disabled={!pinText.trim()}
+          onPress={submit}
+          style={[styles.buttonYes, !pinText.trim() ? styles.buttonDisabled : null]}
+        >
+          <Check size={16} color={theme.onAccent} strokeWidth={2.4} />
+          <Text style={styles.buttonYesText}>ادامه</Text>
+        </Pressable>
+        <Pressable accessibilityRole="button" onPress={props.onCancel} style={[styles.buttonNo]}>
+          <X size={16} color={theme.danger} strokeWidth={2.4} />
+          <Text style={styles.buttonNoText}>لغو همگام‌سازی</Text>
+        </Pressable>
+      </View>
+    </View>
+  );
+}
+
+export function confirmFallbackText(call: ToolCall): string {
+  try {
+    return JSON.stringify(call.args ?? {}, null, 1);
+  } catch {
+    return '';
+  }
+}
+
+function createStyles(theme: ThemeTokens) {
+  return StyleSheet.create({
+    card: {
+      backgroundColor: theme.surface,
+      borderRadius: theme.radius.lg,
+      borderWidth: 1,
+      borderColor: theme.accent,
+      padding: theme.spacing.md,
+      shadowColor: theme.text,
+      shadowOpacity: 0.18,
+      shadowRadius: 16,
+      shadowOffset: { width: 0, height: 6 },
+      elevation: 8,
+    },
+    titleRow: {
+      flexDirection: 'row-reverse',
+      alignItems: 'center',
+      gap: theme.spacing.xs,
+      marginBottom: theme.spacing.xs,
+    },
+    title: {
+      color: theme.text,
+      fontFamily: theme.font.semiBold,
+      fontSize: 14.5,
+      textAlign: 'right',
+    },
+    line: {
+      color: theme.muted,
+      fontFamily: theme.font.regular,
+      fontSize: 13,
+      lineHeight: 22,
+      marginTop: 2,
+    },
+    fallback: {
+      color: theme.faint,
+      fontFamily: theme.font.regular,
+      fontSize: 11.5,
+      lineHeight: 18,
+      textAlign: 'left',
+      marginTop: theme.spacing.xs,
+    },
+    pinInput: {
+      minHeight: 50,
+      backgroundColor: theme.surface2,
+      borderRadius: theme.radius.md,
+      color: theme.text,
+      fontFamily: theme.font.semiBold,
+      fontSize: 17,
+      letterSpacing: 2,
+      marginTop: theme.spacing.sm,
+      paddingHorizontal: theme.spacing.md,
+    },
+    buttons: {
+      flexDirection: 'row-reverse',
+      gap: theme.spacing.sm,
+      marginTop: theme.spacing.md,
+    },
+    buttonYes: {
+      flexDirection: 'row-reverse',
+      alignItems: 'center',
+      justifyContent: 'center',
+      gap: theme.spacing.xs,
+      minHeight: 46,
+      paddingHorizontal: theme.spacing.md,
+      borderRadius: theme.radius.md,
+      backgroundColor: theme.accent,
+    },
+    buttonYesText: {
+      color: theme.onAccent,
+      fontFamily: theme.font.semiBold,
+      fontSize: 13.5,
+    },
+    buttonNo: {
+      flexDirection: 'row-reverse',
+      alignItems: 'center',
+      justifyContent: 'center',
+      gap: theme.spacing.xs,
+      minHeight: 46,
+      paddingHorizontal: theme.spacing.md,
+      borderRadius: theme.radius.md,
+      backgroundColor: theme.surface2,
+    },
+    buttonNoText: {
+      color: theme.danger,
+      fontFamily: theme.font.medium,
+      fontSize: 13.5,
+    },
+    buttonDisabled: { opacity: 0.45 },
+  });
+}
