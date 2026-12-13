@@ -345,7 +345,7 @@ export function toGeminiContents(
         role: 'user',
         parts: [
           { text: 'The file(s) requested by read_file_content are attached below.' },
-          ...pendingFiles.map((f) => ({ inlineData: { mimeType: f.mimeType, data: f.dataBase64 } })),
+          ...pendingFiles.map((f) => ({ inline_data: { mime_type: f.mimeType, data: f.dataBase64 } })),
         ],
       });
     }

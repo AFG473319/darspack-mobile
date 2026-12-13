@@ -42,7 +42,8 @@ import { canonicalSubject, subjectChoices, hintTokensFor } from './library/class
 import type { BulkApplyValues, ClassifyValues } from './library/classify';
 import { buildBackupZip, parseBackupZip } from './library/backup';
 import { bytesToBase64 } from './ai/base64';
-import { baseName, mimeTypeOf, stemOf, storedNameFor } from './library/filenames';
+import { extensionForMime, sniffMimeType } from './ai/mimeSniff';
+import { baseName, ensureExtension, extensionOf, mimeTypeOf, stemOf, storedNameFor } from './library/filenames';
 import type { PickedSource } from './library/files';
 import {
   IMPORT_CANCELLED,
@@ -1465,10 +1466,24 @@ function AppShell(): JSX.Element {
         try {
           const dest = await copyIntoLibrary(source.uri, storedName);
           const hash = await hashOf(dest);
+          // Extensionless picker names (e.g. «image:1000027361») gain
+          // their real extension from the file's magic bytes, so the
+          // library record carries a usable name and MIME type.
+          const displayName = baseName(source.name) || source.name;
+          let named = displayName;
+          if (!extensionOf(displayName)) {
+            try {
+              const head = await readFileBytes(dest, 16);
+              const sniffed = sniffMimeType(head);
+              if (sniffed) named = ensureExtension(displayName, extensionForMime(sniffed));
+            } catch {
+              // Sniffing is best-effort; the copy above already succeeded.
+            }
+          }
           imported.push({
             id,
-            name: baseName(source.name) || source.name,
-            originalName: baseName(source.name) || source.name,
+            name: named,
+            originalName: named,
             storedName,
             subject: null,
             chapter: null,
@@ -1876,22 +1891,25 @@ function AppShell(): JSX.Element {
       }
     },
     readStoredFilePart: async (file) => {
-      const mime =
-        mimeTypeOf(file.name) ||
-        mimeTypeOf(file.originalName ?? '') ||
-        mimeTypeOf(file.storedName ?? '') ||
-        storedFileFor(file).type ||
-        '';
-      const supported =
-        mime === 'application/pdf' || mime.startsWith('image/') || mime.startsWith('text/');
-      if (!supported) {
-        throw new Error('این نوع فایل برای ارسال مستقیم به مدل پشتیبانی نمی‌شود؛ از read_file_text استفاده کنید.');
-      }
       if (file.size > 18 * 1024 * 1024) {
         throw new Error('فایل برای ارسال مستقیم بزرگ است (بیش از ۱۸ مگابایت).');
       }
       const bytes = await readStoredBytes(file);
       if (!bytes) throw new Error('فایل روی گوشی پیدا نشد.');
+      // Picker-supplied names often carry no extension (MediaStore
+      // gives e.g. «image:1000027361»), so sniffed magic bytes win
+      // over name-based guessing — this is what decides support.
+      const mime =
+        sniffMimeType(bytes) ||
+        mimeTypeOf(file.name) ||
+        mimeTypeOf(file.originalName ?? '') ||
+        mimeTypeOf(file.storedName ?? '') ||
+        storedFileFor(file).type ||
+        '';
+      const supported = mime === 'application/pdf' || mime.startsWith('image/');
+      if (!supported) {
+        throw new Error('این نوع فایل برای ارسال مستقیم به مدل پشتیبانی نمی‌شود؛ از read_file_text استفاده کنید.');
+      }
       return { name: file.name, mimeType: mime, dataBase64: bytesToBase64(bytes) };
     },
   });

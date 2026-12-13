@@ -98,9 +98,9 @@ describe('file parts (read_file_content)', () => {
 
   it('Gemini attaches inlineData in the turn after functionResponse', () => {
     const out = toGeminiContents(history, parts) as Array<Record<string, any>>;
-    const fileTurn = out.find((t) => Array.isArray(t.parts) && t.parts.some((p: any) => p.inlineData)) as Record<string, any>;
+    const fileTurn = out.find((t) => Array.isArray(t.parts) && t.parts.some((p: any) => p.inline_data)) as Record<string, any>;
     expect(fileTurn).toBeTruthy();
-    expect(fileTurn.parts[1].inlineData).toEqual({ mimeType: 'application/pdf', data: 'QUJD' });
+    expect(fileTurn.parts[1].inline_data).toEqual({ mime_type: 'application/pdf', data: 'QUJD' });
   });
 
   it('OpenRouter attaches a file part after the tool result', () => {
