@@ -24,11 +24,11 @@ import {
   zipEntryDataOffset,
 } from './contentText';
 import {
-  baseName,
-  ensureExtension,
+  exportFileName,
   extensionOf,
   mimeTypeOf,
-  sanitizeFileName,
+  originalNameOfRecord,
+  pickedFileName,
 } from './filenames';
 
 const MAX_FOLDER_FILES = 500;
@@ -330,8 +330,8 @@ export function recordFileUri(file: LibraryFile): string {
 
 function mimeForRecord(file: LibraryFile, target: File): string | undefined {
   const mime =
+    mimeTypeOf(originalNameOfRecord(file)) ||
     mimeTypeOf(file.name) ||
-    mimeTypeOf(file.originalName ?? '') ||
     mimeTypeOf(storedNameOf(file)) ||
     target.type;
   return mime || undefined;
@@ -346,27 +346,28 @@ async function shareFileUri(uri: string, mime: string | undefined, title: string
   await Sharing.shareAsync(uri, options);
 }
 
-/** Share a record's stored file through the system share sheet. */
+/**
+ * Copy of a stored file in the cache directory under the record's
+ * original (export) name. The receiving app derives the shared/opened
+ * file's name from this copy's name, so it must carry the original
+ * name — never the stored name and never a generated cache name.
+ * Left in the cache (system-purgeable); never deleted right after
+ * hand-off because the receiving app may still be reading it.
+ */
+async function namedCacheCopyOf(file: LibraryFile, source: File): Promise<File> {
+  const dest = new File(Paths.cache, exportFileName(file));
+  await copyFileRobust(source, dest);
+  return dest;
+}
+
+/** Share a record's file through the system share sheet, under its original name. */
 export async function shareRecordFile(file: LibraryFile): Promise<void> {
   const target = recordFile(file);
   if (!target.exists) {
     throw new Error('فایل روی گوشی پیدا نشد.');
   }
-  await shareFileUri(target.uri, mimeForRecord(file, target), file.name);
-}
-
-/**
- * ASCII-named copy of a stored file in the cache directory. Some
- * viewers and providers mishandle stored names with Persian text or
- * spaces, so the open/share fallback hands them this plain name.
- * Left in the cache (system-purgeable); never deleted right after
- * hand-off because the receiving app may still be reading it.
- */
-async function cacheCopyOf(file: LibraryFile, source: File): Promise<File> {
-  const ext = extensionOf(file.name) || extensionOf(file.originalName ?? '') || extensionOf(storedNameOf(file));
-  const dest = new File(Paths.cache, `darspack-${file.id}-${Date.now()}${ext}`);
-  await copyFileRobust(source, dest);
-  return dest;
+  const copy = await namedCacheCopyOf(file, target);
+  await shareFileUri(copy.uri, mimeForRecord(file, target), file.name);
 }
 
 /**
@@ -375,7 +376,7 @@ async function cacheCopyOf(file: LibraryFile, source: File): Promise<File> {
  * The MIME type is passed explicitly: deriving it from the stored
  * file fails for some locations (SAF folders, Persian names), which
  * leaves Android with no app to open the file. When no viewer
- * handles the type, fall back to a plainly-named cache copy and
+ * handles the type, fall back to an original-named cache copy and
  * finally to the share sheet, so the file stays reachable either way.
  */
 export async function openRecordFile(file: LibraryFile): Promise<void> {
@@ -392,7 +393,7 @@ export async function openRecordFile(file: LibraryFile): Promise<void> {
     lastError = e;
   }
   try {
-    const copy = await cacheCopyOf(file, target);
+    const copy = await namedCacheCopyOf(file, target);
     try {
       await copy.preview({ title: file.name, mimeType: mime });
       return;
@@ -462,8 +463,8 @@ export async function findDownloadsDirectory(): Promise<Directory | null> {
 
 /**
  * Copy a record's stored file into a user-picked folder (the system
- * Downloads folder) under its display name, keeping the extension
- * from the stored name when the display name lost it. The picked
+ * Downloads folder) under its original name, keeping the extension
+ * from the stored name when the original lost it. The picked
  * folder is a SAF `content://` tree on Android, so the destination
  * is created through the directory API and filled by streaming.
  */
@@ -472,11 +473,7 @@ export async function saveRecordToDirectory(file: LibraryFile, dirUri: string): 
   if (!source.exists) {
     throw new Error('فایل روی گوشی پیدا نشد.');
   }
-  const ext =
-    extensionOf(file.name) ||
-    extensionOf(file.originalName ?? '') ||
-    extensionOf(storedNameOf(file));
-  const destName = ensureExtension(sanitizeFileName(file.name), ext);
+  const destName = exportFileName(file);
   const mime = mimeTypeOf(destName) || mimeForRecord(file, source) || null;
   const dir = new Directory(dirUri);
   let dest: File;
@@ -529,7 +526,7 @@ export async function pickFiles(): Promise<PickedSource[] | null> {
   if (result.canceled) return null;
   const picked = result.result as File[];
   if (!Array.isArray(picked) || picked.length === 0) return null;
-  return picked.map((file) => ({ uri: file.uri, name: file.name || baseName(file.uri) }));
+  return picked.map((file) => ({ uri: file.uri, name: pickedFileName(file.name, file.uri) }));
 }
 
 /** Collect files under a picked directory, depth-first, capped. */
@@ -562,7 +559,7 @@ export async function pickBackupFile(): Promise<PickedSource | null> {
   if (result.canceled) return null;
   const picked = result.result as File;
   if (!picked || !picked.uri) return null;
-  return { uri: picked.uri, name: picked.name || baseName(picked.uri) };
+  return { uri: picked.uri, name: pickedFileName(picked.name, picked.uri) };
 }
 
 /** System folder picker; returns every file inside it (capped), or null when cancelled. */
@@ -571,7 +568,7 @@ export async function pickFolderFiles(): Promise<PickedSource[] | null> {
   if (!dir) return null;
   const files = collectFiles(dir);
   if (files.length === 0) return [];
-  return files.map((file) => ({ uri: file.uri, name: file.name || baseName(file.uri) }));
+  return files.map((file) => ({ uri: file.uri, name: pickedFileName(file.name, file.uri) }));
 }
 
 // --- content sampling for detection -------------------------------------------
