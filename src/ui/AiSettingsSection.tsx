@@ -56,6 +56,7 @@ function FetchedModelList({
 }): JSX.Element {
   const { theme } = useTheme();
   const styles = useMemo(() => createStyles(theme), [theme]);
+  const [models, setModels] = useState<AiModelOption[] | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [filter, setFilter] = useState('');
@@ -146,7 +147,6 @@ export function AiSettingsSection(props: AiSettingsSectionProps): JSX.Element {
 
   const [keyDraft, setKeyDraft] = useState('');
   const [keyBusy, setKeyBusy] = useState(false);
-  const [models, setModels] = useState<AiModelOption[] | null>(null);
   const [manualModel, setManualModel] = useState('');
   const [titleDraft, setTitleDraft] = useState('');
 
