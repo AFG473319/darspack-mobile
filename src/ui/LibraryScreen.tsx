@@ -27,7 +27,7 @@ import { countBySubject, searchFiles, unclassifiedCount } from '../core/search';
 import { persianDigits } from '../core/normalize';
 import type { FileKind, LibraryFile } from '../core/types';
 import type { FileIssue } from '../core/dedupe';
-import { CheckCheck, ChevronLeft, FileUp, FolderOpen, Pencil, Plus, Search, Settings as SettingsIcon, SlidersHorizontal, Trash2, X } from 'lucide-react-native';
+import { CheckCheck, ChevronLeft, FileUp, FolderOpen, Pencil, Plus, Search, Settings as SettingsIcon, SlidersHorizontal, Sparkles, Trash2, X } from 'lucide-react-native';
 import { FileRow } from './FileRow';
 import { AnimatedPressable, FadeRise } from './motion';
 import { SectionSwitch } from './SectionSwitch';
@@ -46,6 +46,8 @@ export interface LibraryScreenProps {
   onAddFolder: () => void;
   onOpenTrash: () => void;
   onOpenSettings: () => void;
+  /** Opens a fresh AI chat; omitted in preview harnesses. */
+  onOpenAiChat?: () => void;
   onOpenPlanner: () => void;
   /** Overdue + due-today tasks, shown as the planner switch badge. */
   plannerBadge: number;
@@ -120,6 +122,7 @@ export function LibraryScreen({
   onAddFolder,
   onOpenTrash,
   onOpenSettings,
+  onOpenAiChat,
   onOpenPlanner,
   plannerBadge,
   onSelectFile,
@@ -418,6 +421,15 @@ export function LibraryScreen({
             </View>
           ) : null}
         </AnimatedPressable>
+        {onOpenAiChat ? (
+          <AnimatedPressable
+            accessibilityLabel="دستیار هوشمند"
+            onPress={onOpenAiChat}
+            style={styles.iconButton}
+          >
+            <Sparkles size={20} color={theme.accent} strokeWidth={1.9} />
+          </AnimatedPressable>
+        ) : null}
         <AnimatedPressable
           accessibilityLabel="تنظیمات"
           onPress={onOpenSettings}

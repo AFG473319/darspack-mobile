@@ -21,6 +21,8 @@ import {
 import { Archive, FileUp, FolderOpen, Monitor, Moon, RefreshCw } from 'lucide-react-native';
 import { persianDigits } from '../core/normalize';
 import { BackBar } from './BackBar';
+import { AiSettingsSection } from './AiSettingsSection';
+import type { AiSettingsSectionProps } from './AiSettingsSection';
 import { AnimatedPressable, FadeRise, usePop } from './motion';
 import { useTheme } from './ThemeContext';
 import { THEME_FAMILIES } from './theme';
@@ -46,6 +48,8 @@ export interface SettingsScreenProps {
   onRestoreBackup: () => void;
   onOpenSync: () => void;
   stats: { files: number; subjects: number; trashed: number };
+  /** AI assistant section (keys/models/tier); omitted in preview harnesses. */
+  aiSettings?: AiSettingsSectionProps;
   onBack: () => void;
 }
 
@@ -137,6 +141,7 @@ export function SettingsScreen(props: SettingsScreenProps): JSX.Element {
     onRestoreBackup,
     onOpenSync,
     stats,
+    aiSettings,
     onBack,
   } = props;
 
@@ -326,6 +331,8 @@ export function SettingsScreen(props: SettingsScreenProps): JSX.Element {
           </View>
         </View>
         </FadeRise>
+
+        {aiSettings ? <AiSettingsSection {...aiSettings} /> : null}
 
         <FadeRise delay={360}>
         <Text style={styles.sectionTitle}>کتابخانه</Text>

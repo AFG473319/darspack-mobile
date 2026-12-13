@@ -9,7 +9,7 @@ vi.mock('expo-file-system', () => ({
 
 vi.mock('expo-sharing', () => ({}));
 
-import { IMPORT_CANCELLED, raceWithCancellation } from './files';
+import { IMPORT_CANCELLED, clampReadChars, raceWithCancellation } from './files';
 
 /** A promise the test settles by hand. */
 function deferred<T>() {
