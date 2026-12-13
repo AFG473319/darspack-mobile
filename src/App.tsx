@@ -43,7 +43,16 @@ import type { BulkApplyValues, ClassifyValues } from './library/classify';
 import { buildBackupZip, parseBackupZip } from './library/backup';
 import { bytesToBase64 } from './ai/base64';
 import { extensionForMime, sniffMimeType } from './ai/mimeSniff';
-import { baseName, ensureExtension, extensionOf, mimeTypeOf, stemOf, storedNameFor } from './library/filenames';
+import {
+  ensureExtension,
+  extensionOf,
+  mimeTypeOf,
+  originalNameOfRecord,
+  recordNameFrom,
+  shareIntakeName,
+  stemOf,
+  storedNameFor,
+} from './library/filenames';
 import type { PickedSource } from './library/files';
 import {
   IMPORT_CANCELLED,
@@ -179,12 +188,9 @@ function payloadToSource(payload: ShareSourcePayload, index: number): PickedSour
   const contentType = payload.contentType;
   if (contentType === 'text' || contentType === 'website') return null;
 
-  let name = typeof payload.originalName === 'string' && payload.originalName ? payload.originalName : '';
-  if (!name || name === baseName(uri)) {
-    const mime = typeof payload.contentMimeType === 'string' ? payload.contentMimeType : '';
-    const ext = MIME_EXTENSIONS[mime] ?? '';
-    name = `فایل اشتراکی ${index + 1}${ext}`;
-  }
+  const mime = typeof payload.contentMimeType === 'string' ? payload.contentMimeType : '';
+  const ext = MIME_EXTENSIONS[mime] ?? '';
+  const name = shareIntakeName(payload.originalName, uri, ext, index);
   return { uri, name };
 }
 
@@ -425,7 +431,11 @@ function AppShell(): JSX.Element {
       if (!source) return;
       const id = baseId + index;
       setImportProgress({ done: doneCount, total, name: source.name });
-      const storedName = storedNameFor(id, source.name);
+      // The record carries the picked file's own name as both display
+      // and original name; the generated stored name is only the
+      // on-disk address of the copy made below.
+      const recordName = recordNameFrom(source.name);
+      const storedName = storedNameFor(id, recordName);
       try {
         const dest = await raceWithCancellation(copyIntoLibrary(source.uri, storedName, token), token, () =>
           eraseStored(storedName),
@@ -439,7 +449,7 @@ function AppShell(): JSX.Element {
         // with the detection reads instead of stacking both waits.
         const [hash, sample] = await Promise.all([
           raceWithCancellation(hashOf(dest), token),
-          detectEnabled ? sampleTextFor(dest, source.name, token) : Promise.resolve(''),
+          detectEnabled ? sampleTextFor(dest, recordName, token) : Promise.resolve(''),
         ]);
         if (token.cancelled) {
           eraseStored(storedName);
@@ -451,7 +461,7 @@ function AppShell(): JSX.Element {
         let detected: DetectionResult | null = null;
         if (detectEnabled) {
           try {
-            detected = detectFromText(sample, stemOf(source.name), detectSubjects);
+            detected = detectFromText(sample, stemOf(recordName), detectSubjects);
           } catch {
             detected = null;
           }
@@ -469,8 +479,8 @@ function AppShell(): JSX.Element {
 
         slots[index] = {
           id,
-          name: baseName(source.name) || source.name,
-          originalName: baseName(source.name) || source.name,
+          name: recordName,
+          originalName: recordName,
           storedName,
           subject: null,
           chapter: confident('chapter') ? detected?.chapter ?? null : null,
@@ -1082,7 +1092,7 @@ function AppShell(): JSX.Element {
       if (!data) continue; // already counted in missing
       const newId = nextId;
       nextId += 1;
-      const storedName = storedNameFor(newId, record.name);
+      const storedName = storedNameFor(newId, originalNameOfRecord(record));
       try {
         const dest = await writeStoredFile(storedName, Boolean(record.deletedAt), data);
         if (record.hash) {
@@ -1246,7 +1256,10 @@ function AppShell(): JSX.Element {
             result.cancelled = true;
             break;
           }
-          const storedName = storedNameFor(id, candidate.remote.name);
+          // The record keeps the manifest's name for this file as both
+          // display and original name; the stored name stays internal.
+          const recordName = recordNameFrom(candidate.remote.name);
+          const storedName = storedNameFor(id, recordName);
           const dest = await writeStoredFile(storedName, false, bytes);
           if (token.cancelled) {
             try {
@@ -1274,8 +1287,8 @@ function AppShell(): JSX.Element {
           const remote = candidate.remote;
           const record: LibraryFile = {
             id,
-            name: baseName(remote.name) || remote.name,
-            originalName: baseName(remote.name) || remote.name,
+            name: recordName,
+            originalName: recordName,
             storedName,
             subject: remote.subject,
             chapter: remote.chapter,
@@ -1332,7 +1345,7 @@ function AppShell(): JSX.Element {
                   {
                     // A new desktop row needs a name; the imported
                     // original travels, the local display rename does not.
-                    name: file.originalName ?? file.name,
+                    name: originalNameOfRecord(file),
                     sha256: candidate.sha256,
                     meta: metaValuesOfFile(file),
                   },
@@ -1462,14 +1475,15 @@ function AppShell(): JSX.Element {
     try {
       for (const source of sources) {
         const id = nextId;
-        const storedName = storedNameFor(id, source.name);
+        const recordName = recordNameFrom(source.name);
+        const storedName = storedNameFor(id, recordName);
         try {
           const dest = await copyIntoLibrary(source.uri, storedName);
           const hash = await hashOf(dest);
           // Extensionless picker names (e.g. «image:1000027361») gain
           // their real extension from the file's magic bytes, so the
           // library record carries a usable name and MIME type.
-          const displayName = baseName(source.name) || source.name;
+          const displayName = recordName;
           let named = displayName;
           if (!extensionOf(displayName)) {
             try {

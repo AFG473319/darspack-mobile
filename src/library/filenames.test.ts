@@ -3,9 +3,17 @@ import { describe, expect, it } from 'vitest';
 import {
   baseName,
   ensureExtension,
+  exportFileName,
   extensionOf,
+  isOpaqueFileName,
   mimeTypeOf,
+  nameFromUri,
+  originalNameOfRecord,
+  pickedFileName,
+  recordNameFrom,
+  recoveredOriginalName,
   sanitizeFileName,
+  shareIntakeName,
   stemOf,
   storedNameFor,
 } from './filenames';
@@ -75,5 +83,137 @@ describe('storedNameFor / stemOf / extensionOf / baseName', () => {
     expect(ensureExtension('جزوه', 'pdf')).toBe('جزوه.pdf');
     expect(ensureExtension('جزوه.pdf', '.docx')).toBe('جزوه.pdf');
     expect(ensureExtension('جزوه', '')).toBe('جزوه');
+  });
+});
+
+describe('names with spaces, dots, parentheses and ZWNJ survive intact', () => {
+  const tricky = [
+    'جزوه ریاضی (فصل ۱).pdf',
+    'نمونه\u200Cسوال.نهایی.۲.pdf',
+    'کاربرگ علوم (کپی) (۲).tar.pdf',
+    'یادداشت‌های کلاسی.pdf',
+  ];
+
+  it('baseName keeps them untouched', () => {
+    for (const name of tricky) {
+      expect(baseName(name)).toBe(name);
+      expect(baseName(`/storage/emulated/0/${name}`)).toBe(name);
+    }
+  });
+
+  it('recordNameFrom keeps them untouched', () => {
+    for (const name of tricky) {
+      expect(recordNameFrom(name)).toBe(name);
+    }
+    expect(recordNameFrom('///')).toBe('فایل');
+  });
+});
+
+describe('nameFromUri / isOpaqueFileName', () => {
+  it('percent-decodes the last URI segment', () => {
+    const uri = `file:///storage/emulated/0/Download/${encodeURIComponent('جزوه ریاضی (۱).pdf')}`;
+    expect(nameFromUri(uri)).toBe('جزوه ریاضی (۱).pdf');
+  });
+
+  it('decodes SAF document URIs that encode the whole path', () => {
+    const uri =
+      'content://com.android.externalstorage.documents/tree/primary%3ADownload/document/' +
+      `primary%3ADownload%2F${encodeURIComponent('نمونه\u200Cسوال.pdf')}`;
+    expect(nameFromUri(uri)).toBe('نمونه\u200Cسوال.pdf');
+  });
+
+  it('marks bare media-store ids as opaque', () => {
+    expect(isOpaqueFileName('12345')).toBe(true);
+    expect(isOpaqueFileName('')).toBe(true);
+    expect(isOpaqueFileName('جزوه.pdf')).toBe(false);
+    expect(isOpaqueFileName('۱۲۳')).toBe(false);
+  });
+});
+
+describe('pickedFileName (device import)', () => {
+  it('prefers the picker display name over the URI', () => {
+    expect(pickedFileName('جزوه ریاضی (۱).pdf', 'content://media/external/file/123')).toBe(
+      'جزوه ریاضی (۱).pdf',
+    );
+  });
+
+  it('falls back to the decoded URI name when the picker has none', () => {
+    const uri = `file:///storage/emulated/0/Download/${encodeURIComponent('جزوه.نهایی (۲).pdf')}`;
+    expect(pickedFileName(null, uri)).toBe('جزوه.نهایی (۲).pdf');
+    expect(pickedFileName(undefined, uri)).toBe('جزوه.نهایی (۲).pdf');
+  });
+
+  it('never turns a bare media-store id into a record name', () => {
+    expect(pickedFileName('12345', 'content://media/external/file/12345')).toBe('فایل');
+    expect(pickedFileName(null, 'content://media/external/file/12345')).toBe('فایل');
+  });
+
+  it('uses the URI name when the display name is only an opaque id', () => {
+    const uri = `file:///Download/${encodeURIComponent('کاربرگ علوم.pdf')}`;
+    expect(pickedFileName('12345', uri)).toBe('کاربرگ علوم.pdf');
+  });
+});
+
+describe('shareIntakeName (shared-to-app import)', () => {
+  it('keeps the payload original name, even when it matches the URI basename', () => {
+    expect(shareIntakeName('جزوه ریاضی.pdf', 'file:///shared/جزوه ریاضی.pdf', '.pdf', 0)).toBe(
+      'جزوه ریاضی.pdf',
+    );
+  });
+
+  it('reduces a payload name with a path to its file name', () => {
+    expect(shareIntakeName('/shared/نمونه\u200Cسوال (۲).pdf', 'content://x/9', '.pdf', 1)).toBe(
+      'نمونه\u200Cسوال (۲).pdf',
+    );
+  });
+
+  it('derives the name from the URI when the payload has none', () => {
+    const uri = `content://provider/files/${encodeURIComponent('کاربرگ (علوم).pdf')}`;
+    expect(shareIntakeName(null, uri, '.pdf', 0)).toBe('کاربرگ (علوم).pdf');
+  });
+
+  it('uses the generic shared name only when no usable name exists', () => {
+    expect(shareIntakeName(null, 'content://media/external/file/123', '.pdf', 2)).toBe(
+      'فایل اشتراکی 3.pdf',
+    );
+    expect(shareIntakeName('', 'content://media/external/file/123', '', 0)).toBe('فایل اشتراکی 1');
+  });
+});
+
+describe('originalNameOfRecord / recoveredOriginalName / exportFileName', () => {
+  it('original name wins over the display rename', () => {
+    expect(
+      originalNameOfRecord({ name: 'نام نمایشی.pdf', originalName: 'جزوه.اصلی (۱).pdf' }),
+    ).toBe('جزوه.اصلی (۱).pdf');
+    expect(originalNameOfRecord({ name: 'نام نمایشی.pdf', originalName: '   ' })).toBe(
+      'نام نمایشی.pdf',
+    );
+    expect(originalNameOfRecord({ name: 'نام نمایشی.pdf' })).toBe('نام نمایشی.pdf');
+  });
+
+  it('recovers the original name from `<id>-<original>` stored names', () => {
+    expect(recoveredOriginalName(12, '12-جزوه ریاضی.pdf', 'x.pdf')).toBe('جزوه ریاضی.pdf');
+    expect(recoveredOriginalName(12, '12-file', 'نام.pdf')).toBe('نام.pdf');
+    expect(recoveredOriginalName(12, 'other.pdf', 'نام.pdf')).toBe('نام.pdf');
+    expect(recoveredOriginalName(12, null, 'نام.pdf')).toBe('نام.pdf');
+  });
+
+  it('export name is the original name, never the stored name', () => {
+    expect(
+      exportFileName({
+        name: 'نام نمایشی.pdf',
+        originalName: 'جزوه.فصل۲ (نهایی).pdf',
+        storedName: '7-جزوه.فصل۲ (نهایی).pdf',
+      }),
+    ).toBe('جزوه.فصل۲ (نهایی).pdf');
+    expect(
+      exportFileName({ name: 'جزوه ریاضی.pdf', storedName: '7-file.pdf' }),
+    ).toBe('جزوه ریاضی.pdf');
+  });
+
+  it('export name recovers a missing extension from the stored name', () => {
+    expect(
+      exportFileName({ name: 'نام نمایشی', originalName: 'جزوه', storedName: '7-جزوه.pdf' }),
+    ).toBe('جزوه.pdf');
   });
 });

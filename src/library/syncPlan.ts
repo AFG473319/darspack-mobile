@@ -21,6 +21,7 @@
  */
 import { matchKey } from '../core/normalize';
 import { resolveKind, type FileKind, type LibraryFile } from '../core/types';
+import { originalNameOfRecord } from './filenames';
 
 /** Classification fields that travel with a synced file. */
 export interface SyncMetaValues {
@@ -447,7 +448,7 @@ export function planSync(
           conflicts.push({ ...conflict, sha256: hash, name: localRep.name });
         }
       }
-      const localImportName = localRep.originalName ?? localRep.name;
+      const localImportName = originalNameOfRecord(localRep);
       if (matchKey(localImportName) !== matchKey(remoteFile.name)) {
         sameContentDifferentName.push({
           sha256: hash,
@@ -485,7 +486,9 @@ export function planSync(
       skipped.push({ sha256: hash, name: rep.name, side: 'local', reason: 'missing-file' });
       continue;
     }
-    uploads.push({ sha256: hash, localId: rep.id, name: rep.name, size: rep.size });
+    // The candidate name is the original name — the name the desktop
+    // row will carry — not the local display rename.
+    uploads.push({ sha256: hash, localId: rep.id, name: originalNameOfRecord(rep), size: rep.size });
   }
 
   downloads.sort((a, b) => compareNames(a.name, b.name));

@@ -1,5 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 
+import { originalNameOfRecord, recordNameFrom, storedNameFor } from './filenames';
+import { planSync } from './syncPlan';
 import {
   SyncError,
   downloadRemoteFile,
@@ -293,6 +295,34 @@ describe('uploadLocalFile', () => {
     expect(Array.from(new Uint8Array(init?.body as ArrayBuffer))).toEqual([9, 8, 7]);
   });
 
+  it('sends tricky original names in the name param, byte-for-byte', async () => {
+    const tricky = [
+      'جزوه ریاضی (فصل ۱).pdf',
+      'نمونه\u200Cسوال.نهایی.۲.pdf',
+      'a+b & c (100%).pdf',
+      'جزوه  ریاضی.pdf',
+    ];
+    for (const name of tricky) {
+      let seenUrl = '';
+      const fetchFn: SyncFetch = async (url) => {
+        seenUrl = url;
+        return jsonRes(200, { status: 'imported', message: '', sha256: SHA_A, meta_applied: [], meta_conflicts: [], rows: 1 });
+      };
+      await uploadLocalFile(
+        BASE,
+        '123456',
+        {
+          name,
+          sha256: SHA_A,
+          meta: { subject: null, chapter: null, lesson: null, kind: null, schoolYear: null, note: '', tags: [] },
+        },
+        new Uint8Array([1]),
+        { fetchFn },
+      );
+      expect(new URL(seenUrl).searchParams.get('name')).toBe(name);
+    }
+  });
+
   it('treats a duplicate answer as success', async () => {
     const fetchFn: SyncFetch = async () =>
       jsonRes(200, { status: 'duplicate', message: '', sha256: SHA_A, meta_applied: [], meta_conflicts: ['subject'], rows: 2 });
@@ -330,6 +360,46 @@ describe('uploadLocalFile', () => {
     for (const [status, body, code] of cases) {
       const fetchFn: SyncFetch = async () => jsonRes(status, body);
       await expectCode(uploadLocalFile(BASE, '123456', args, bytes, { fetchFn }), code);
+    }
+  });
+});
+
+describe('downloaded record names', () => {
+  it('keeps manifest names intact from manifest to local record', () => {
+    const tricky = [
+      'جزوه ریاضی (فصل ۱).pdf',
+      'نمونه\u200Cسوال.نهایی.۲.pdf',
+      'کاربرگ (علوم) (کپی).tar.pdf',
+    ];
+    const manifest = parseManifest({
+      format: 'darspack-sync-manifest',
+      version: 1,
+      files: tricky.map((name, i) => ({
+        sha256: String.fromCharCode(97 + i).repeat(64),
+        id: i + 1,
+        name,
+        size: 10,
+        available: true,
+      })),
+      trashed: [],
+    });
+    expect(manifest.files.map((f) => f.name)).toEqual(tricky);
+
+    const plan = planSync([], manifest);
+    expect([...plan.downloads.map((d) => d.name)].sort()).toEqual([...tricky].sort());
+
+    // The record a download creates (name/originalName from the
+    // manifest name, storedName kept internal) round-trips the name.
+    for (const candidate of plan.downloads) {
+      const recordName = recordNameFrom(candidate.remote.name);
+      const record = {
+        name: recordName,
+        originalName: recordName,
+        storedName: storedNameFor(99, recordName),
+      };
+      expect(record.name).toBe(candidate.name);
+      expect(originalNameOfRecord(record)).toBe(candidate.name);
+      expect(record.originalName).not.toBe(record.storedName);
     }
   });
 });

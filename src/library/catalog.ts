@@ -8,6 +8,7 @@
  * never make a new import overwrite a stored file.
  */
 import { resolveKind, type LibraryFile } from '../core/types';
+import { recordNameFrom, recoveredOriginalName } from './filenames';
 
 export interface Catalog {
   files: LibraryFile[];
@@ -46,7 +47,12 @@ function coerceFile(raw: unknown): LibraryFile | null {
   const storedName = toStringOrNull(raw.storedName);
   if (storedName) file.storedName = storedName;
   const originalName = toStringOrNull(raw.originalName);
-  if (originalName) file.originalName = originalName;
+  // Records saved before `originalName` existed get it backfilled:
+  // recovered from the stored name when possible, else the display
+  // name — so every loaded record carries an original name.
+  file.originalName = originalName
+    ? recordNameFrom(originalName)
+    : recoveredOriginalName(id, storedName, name);
   const hash = toStringOrNull(raw.hash);
   if (hash) file.hash = hash;
   const schoolYear = raw.schoolYear;

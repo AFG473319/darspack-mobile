@@ -16,6 +16,112 @@ export function baseName(name: string): string {
   return parts[parts.length - 1] ?? trimmed;
 }
 
+/** Percent-decode a URI name component; undecodable text stays as-is. */
+function decodeUriComponent(raw: string): string {
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    return raw;
+  }
+}
+
+/**
+ * File name carried by a URI: its last path segment, percent-decoded.
+ * SAF tree/document URIs encode the whole path in that final segment
+ * (`primary%3ADownload%2F…`), so a decoded segment is itself reduced
+ * to its last component. Returns '' when the URI has no segment.
+ */
+export function nameFromUri(uri: string): string {
+  const path = uri.trim().replace(/[?#].*$/, '').replace(/\/+$/, '');
+  const segment = path.split('/').pop() ?? '';
+  const decoded = decodeUriComponent(segment);
+  return decoded.includes('/') || decoded.includes('\\') ? baseName(decoded) : decoded;
+}
+
+/**
+ * Whether a candidate name carries no real file name: empty, or a bare
+ * media-store id (`content://…/file/12345`) left by content URIs whose
+ * last segment is an opaque numeric identifier.
+ */
+export function isOpaqueFileName(name: string): boolean {
+  const trimmed = name.trim();
+  return trimmed === '' || /^\d+$/.test(trimmed);
+}
+
+/**
+ * Name for a picked file: the picker's display name when it has one,
+ * otherwise the decoded name carried by its URI. Opaque URI ids never
+ * become a record name; without any usable name the generic file name
+ * is used.
+ */
+export function pickedFileName(displayName: string | null | undefined, uri: string): string {
+  const explicit = typeof displayName === 'string' ? baseName(displayName) : '';
+  if (explicit && !isOpaqueFileName(explicit)) return explicit;
+  const fromUri = nameFromUri(uri);
+  if (fromUri && !isOpaqueFileName(fromUri)) return fromUri;
+  return 'فایل';
+}
+
+/**
+ * Name for a file received through the system share sheet: the
+ * payload's original name when present, otherwise the decoded name on
+ * its URI. Only when neither carries a usable name does the generic
+ * shared-file name (with `fallbackExtension`) stand in.
+ */
+export function shareIntakeName(
+  originalName: unknown,
+  uri: string,
+  fallbackExtension: string,
+  index: number,
+): string {
+  const fromPayload = typeof originalName === 'string' ? baseName(originalName) : '';
+  if (fromPayload && !isOpaqueFileName(fromPayload)) return fromPayload;
+  const fromUri = nameFromUri(uri);
+  if (fromUri && !isOpaqueFileName(fromUri)) return fromUri;
+  return `فایل اشتراکی ${index + 1}${fallbackExtension}`;
+}
+
+/**
+ * Canonical name stored on a new record (picked, shared, or synced-in
+ * file): the last path component of the source name, untouched beyond
+ * that — spaces, dots, parentheses and ZWNJ all survive.
+ */
+export function recordNameFrom(name: string): string {
+  return baseName(name) || 'فایل';
+}
+
+/**
+ * A record's original (import-time) name: `originalName` when set, the
+ * display `name` otherwise. The stored name is an internal on-disk
+ * address and is never a substitute.
+ */
+export function originalNameOfRecord(record: {
+  name: string;
+  originalName?: string | null;
+}): string {
+  const original = typeof record.originalName === 'string' ? record.originalName.trim() : '';
+  return original ? recordNameFrom(original) : recordNameFrom(record.name);
+}
+
+/**
+ * Recovered original name for a record saved before `originalName`
+ * existed: the stored name is `<id>-<sanitized original>`, so dropping
+ * the id prefix recovers it — unless the stored name is the bare
+ * `<id>-file` placeholder, in which case the display name stands.
+ */
+export function recoveredOriginalName(
+  id: number,
+  storedName: string | null | undefined,
+  fallbackName: string,
+): string {
+  const prefix = `${id}-`;
+  if (typeof storedName === 'string' && storedName.startsWith(prefix)) {
+    const recovered = storedName.slice(prefix.length);
+    if (recovered && recovered !== 'file') return recovered;
+  }
+  return fallbackName;
+}
+
 /**
  * Make an original file name safe to create inside the library folder:
  * strip path separators and characters Android/Windows forbid, collapse
@@ -113,4 +219,23 @@ export function mimeTypeOf(name: string): string {
 export function ensureExtension(name: string, ext: string): string {
   if (extensionOf(name) || !ext) return name;
   return `${name}${ext.startsWith('.') ? ext : `.${ext}`}`;
+}
+
+/**
+ * File name presented outside the library (system share sheet, saved
+ * copy): the record's original name, sanitized for the destination and
+ * completed with its extension when the original lost it. The stored
+ * name only ever contributes that extension.
+ */
+export function exportFileName(record: {
+  name: string;
+  originalName?: string | null;
+  storedName?: string | null;
+}): string {
+  const original = originalNameOfRecord(record);
+  const ext =
+    extensionOf(original) ||
+    extensionOf(record.name) ||
+    extensionOf(record.storedName ?? '');
+  return ensureExtension(sanitizeFileName(original), ext);
 }

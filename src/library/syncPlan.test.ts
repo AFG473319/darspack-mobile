@@ -126,6 +126,23 @@ describe('planSync transfers', () => {
     ]);
   });
 
+  it('names an upload candidate by its original name, not the display rename', () => {
+    const plan = planSync(
+      [
+        localFile({
+          id: 1,
+          hash: SHA_A,
+          name: 'نام نمایشی.pdf',
+          originalName: 'جزوه.اصلی (۱).pdf',
+          storedName: '1-جزوه.اصلی (۱).pdf',
+        }),
+      ],
+      manifest([]),
+    );
+    expect(plan.uploads).toHaveLength(1);
+    expect(plan.uploads[0]?.name).toBe('جزوه.اصلی (۱).pdf');
+  });
+
   it('puts same-name different-content files in their own direction lists', () => {
     const plan = planSync(
       [localFile({ id: 1, hash: SHA_A, name: 'جزوه.pdf', originalName: 'جزوه.pdf' })],
