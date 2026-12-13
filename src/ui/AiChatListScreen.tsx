@@ -24,6 +24,12 @@ export interface AiChatListScreenProps {
   onDelete: (id: string) => void;
 }
 
+/** First letter of the title, used as the row's monogram tile. */
+function titleInitial(title: string): string {
+  const clean = title.trim().replace(/^[«"'\s#>*-]+/, '');
+  return Array.from(clean)[0] ?? '؟';
+}
+
 function faDate(ts: number): string {
   const d = new Date(ts);
   const now = new Date();
@@ -63,7 +69,9 @@ export function AiChatListScreen(props: AiChatListScreenProps): JSX.Element {
         {props.chats.length === 0 ? (
           <FadeRise delay={60}>
             <View style={styles.emptyCard}>
-              <MessageSquare size={26} color={theme.muted} strokeWidth={1.8} />
+              <View style={styles.emptyIconWrap}>
+                <MessageSquare size={26} color={theme.accent} strokeWidth={1.8} />
+              </View>
               <Text style={styles.emptyTitle}>هنوز گفتگویی نیست</Text>
               <Text style={styles.emptyHint}>
                 از دکمهٔ «گفتگوی تازه» یا دکمهٔ دستیار در صفحهٔ کتابخانه، اولین گفتگو را شروع کنید.
@@ -115,6 +123,21 @@ export function AiChatListScreen(props: AiChatListScreenProps): JSX.Element {
                   onPress={() => props.onOpen(chat.id)}
                   style={styles.rowPress}
                 >
+                  <View
+                    style={[
+                      styles.rowTile,
+                      chat.id === props.activeChatId ? styles.rowTileActive : null,
+                    ]}
+                  >
+                    <Text
+                      style={[
+                        styles.rowTileText,
+                        chat.id === props.activeChatId ? styles.rowTileTextActive : null,
+                      ]}
+                    >
+                      {titleInitial(chat.title)}
+                    </Text>
+                  </View>
                   <View style={styles.rowTextWrap}>
                     <Text style={styles.rowTitle} numberOfLines={1}>{chat.title}</Text>
                     <Text style={styles.rowMeta}>
@@ -190,6 +213,14 @@ function createStyles(theme: ThemeTokens) {
       alignItems: 'center',
       gap: theme.spacing.sm,
     },
+    emptyIconWrap: {
+      width: 56,
+      height: 56,
+      borderRadius: theme.radius.pill,
+      backgroundColor: theme.accentDim,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
     emptyTitle: {
       color: theme.text,
       fontFamily: theme.font.semiBold,
@@ -212,7 +243,29 @@ function createStyles(theme: ThemeTokens) {
       minHeight: 62,
     },
     rowCardActive: { backgroundColor: theme.surface2 },
-    rowPress: { flex: 1 },
+    rowPress: {
+      flex: 1,
+      flexDirection: 'row-reverse',
+      alignItems: 'center',
+      gap: theme.spacing.md,
+      paddingVertical: theme.spacing.sm,
+    },
+    rowTile: {
+      width: 42,
+      height: 42,
+      borderRadius: theme.radius.md,
+      backgroundColor: theme.accentDim,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    rowTileActive: { backgroundColor: theme.accent },
+    rowTileText: {
+      color: theme.text,
+      fontFamily: theme.font.semiBold,
+      fontSize: 17,
+      lineHeight: 24,
+    },
+    rowTileTextActive: { color: theme.onAccent },
     rowTextWrap: { flex: 1 },
     rowTitle: {
       color: theme.text,

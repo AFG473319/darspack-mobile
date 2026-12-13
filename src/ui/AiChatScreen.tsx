@@ -197,6 +197,8 @@ export function AiChatScreen(props: AiChatScreenProps): JSX.Element {
   const [staged, setStaged] = useState<PickedSource[]>([]);
   const [tierMenuOpen, setTierMenuOpen] = useState(false);
   const [sendError, setSendError] = useState<string | null>(null);
+  const [newChatNotice, setNewChatNotice] = useState(false);
+  const newChatNoticeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [sending, setSending] = useState(false);
 
   const sendPop = usePop(draft.trim().length > 0 || staged.length > 0);
@@ -260,6 +262,21 @@ export function AiChatScreen(props: AiChatScreenProps): JSX.Element {
   };
 
   const tierMeta = TIER_META[props.tier];
+  const isEmptyChat = chat.messages.length === 0;
+
+  useEffect(() => () => {
+    if (newChatNoticeTimer.current) clearTimeout(newChatNoticeTimer.current);
+  }, []);
+
+  const pressNewChat = (): void => {
+    if (isEmptyChat) {
+      setNewChatNotice(true);
+      if (newChatNoticeTimer.current) clearTimeout(newChatNoticeTimer.current);
+      newChatNoticeTimer.current = setTimeout(() => setNewChatNotice(false), 2800);
+      return;
+    }
+    props.onNewChat();
+  };
 
   return (
     <KeyboardAvoidingView
@@ -377,6 +394,16 @@ export function AiChatScreen(props: AiChatScreenProps): JSX.Element {
       ) : null}
 
       <View style={styles.composerWrap}>
+        {newChatNotice ? (
+          <FadeRise rise={6}>
+            <View style={styles.newChatNotice}>
+              <Sparkles size={15} color={theme.accent} strokeWidth={2} />
+              <Text style={styles.newChatNoticeText}>
+                شما همین حالا در یک گفتگوی تازه هستید؛ پیامتان را بنویسید.
+              </Text>
+            </View>
+          </FadeRise>
+        ) : null}
         {tierMenuOpen ? (
           <FadeRise rise={10} scaleFrom={0.96} style={styles.tierMenu}>
             {TIER_ORDER.map((tier) => {
@@ -441,8 +468,8 @@ export function AiChatScreen(props: AiChatScreenProps): JSX.Element {
             <Pressable
               accessibilityLabel="گفتگوی تازه"
               disabled={props.running}
-              onPress={props.onNewChat}
-              style={styles.composerIconButton}
+              onPress={pressNewChat}
+              style={[styles.composerIconButton, isEmptyChat ? styles.composerIconButtonDimmed : null]}
             >
               <Plus size={19} color={theme.muted} strokeWidth={2.2} />
             </Pressable>
@@ -848,6 +875,25 @@ function createStyles(theme: ThemeTokens) {
       justifyContent: 'center',
     },
     composerIconButtonActive: { backgroundColor: theme.accentDim },
+    composerIconButtonDimmed: { opacity: 0.4 },
+    newChatNotice: {
+      flexDirection: 'row-reverse',
+      alignItems: 'center',
+      gap: theme.spacing.sm,
+      backgroundColor: theme.accentDim,
+      borderRadius: theme.radius.md,
+      paddingHorizontal: theme.spacing.md,
+      paddingVertical: theme.spacing.sm,
+      marginBottom: theme.spacing.xs,
+    },
+    newChatNoticeText: {
+      flex: 1,
+      color: theme.text,
+      fontFamily: theme.font.medium,
+      fontSize: 12.5,
+      lineHeight: 20,
+      textAlign: 'right',
+    },
     composerInput: {
       width: '100%',
       minHeight: 42,

@@ -38,6 +38,105 @@ const PROVIDER_LABELS: Record<AiProviderId, string> = {
 
 const TIER_LABELS = TIER_META;
 
+/**
+ * Fetched model-list picker shared by the chat model and the title
+ * model: one fetch button, searchable radio list, provider-correct
+ * key resolution. Mounted with a provider key so lists reset on switch.
+ */
+function FetchedModelList({
+  provider,
+  selected,
+  onSelect,
+  getKey,
+}: {
+  provider: AiProviderId;
+  selected: string | null;
+  onSelect: (id: string) => void;
+  getKey: () => Promise<string | null>;
+}): JSX.Element {
+  const { theme } = useTheme();
+  const styles = useMemo(() => createStyles(theme), [theme]);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [filter, setFilter] = useState('');
+
+  const load = async (): Promise<void> => {
+    setBusy(true);
+    setError(null);
+    try {
+      const key = await getKey();
+      const list = await fetchProviderModels(provider, key);
+      setModels(list);
+      if (list.length === 0) setError('مدلی از ارائه\u200cدهنده برنگشت؛ شناسهٔ مدل را دستی وارد کنید.');
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'دریافت فهرست مدل\u200cها ناموفق بود.');
+      setModels([]);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const visible = (models ?? []).filter((m) => {
+    const q = filter.trim();
+    if (!q) return true;
+    return m.id.toLowerCase().includes(q.toLowerCase()) || m.label.toLowerCase().includes(q.toLowerCase());
+  });
+
+  return (
+    <View>
+      <View style={styles.buttonRow}>
+        <AnimatedPressable onPress={() => void load()} disabled={busy} style={styles.actionButton} innerStyle={styles.actionButtonInner}>
+          <RefreshCw size={16} color={theme.text} strokeWidth={2} />
+          <Text style={styles.actionText}>{busy ? 'در حال دریافت…' : 'دریافت فهرست مدل‌ها'}</Text>
+        </AnimatedPressable>
+      </View>
+      {busy ? (
+        <View style={styles.busyRow}>
+          <ActivityIndicator size="small" color={theme.accent} />
+          <Text style={styles.busyText}>در حال گرفتن مدل‌ها از {PROVIDER_LABELS[provider]}…</Text>
+        </View>
+      ) : null}
+      {error ? <Text style={styles.errorText}>{error}</Text> : null}
+      {models !== null && models.length > 0 ? (
+        <>
+          <TextInput
+            value={filter}
+            onChangeText={setFilter}
+            placeholder="جست‌وجو در مدل‌ها…"
+            placeholderTextColor={theme.faint}
+            autoCapitalize="none"
+            autoCorrect={false}
+            textAlign="right"
+            style={styles.filterInput}
+          />
+          <ScrollView style={styles.modelList} nestedScrollEnabled>
+            {visible.map((m) => {
+              const active = selected === m.id;
+              return (
+                <Pressable
+                  key={m.id}
+                  accessibilityRole="radio"
+                  accessibilityState={{ selected: active }}
+                  onPress={() => onSelect(m.id)}
+                  style={[styles.modelRow, active ? styles.modelRowActive : null]}
+                >
+                  <View style={styles.modelTextWrap}>
+                    <Text style={styles.modelLabel} numberOfLines={1}>{m.label}</Text>
+                    <Text style={styles.modelId} numberOfLines={1}>{m.id}</Text>
+                    {m.detail ? <Text style={styles.modelDetail}>{persianDigits(m.detail)}</Text> : null}
+                  </View>
+                  {active ? <Check size={17} color={theme.accent} strokeWidth={2.4} /> : null}
+                </Pressable>
+              );
+            })}
+            {visible.length === 0 ? <Text style={styles.rowHint}>مدلی با این جست‌وجو پیدا نشد.</Text> : null}
+          </ScrollView>
+        </>
+      ) : null}
+    </View>
+  );
+}
+
 export function AiSettingsSection(props: AiSettingsSectionProps): JSX.Element {
   const { theme } = useTheme();
   const styles = useMemo(() => createStyles(theme), [theme]);
@@ -48,34 +147,13 @@ export function AiSettingsSection(props: AiSettingsSectionProps): JSX.Element {
   const [keyDraft, setKeyDraft] = useState('');
   const [keyBusy, setKeyBusy] = useState(false);
   const [models, setModels] = useState<AiModelOption[] | null>(null);
-  const [modelsBusy, setModelsBusy] = useState(false);
-  const [modelsError, setModelsError] = useState<string | null>(null);
   const [manualModel, setManualModel] = useState('');
-  const [modelFilter, setModelFilter] = useState('');
   const [titleDraft, setTitleDraft] = useState('');
 
   useEffect(() => {
     setKeyDraft('');
-    setModels(null);
-    setModelsError(null);
     setManualModel('');
   }, [provider]);
-
-  const loadModels = async (): Promise<void> => {
-    setModelsBusy(true);
-    setModelsError(null);
-    try {
-      const key = keyDraft.trim() ? keyDraft.trim() : await loadApiKey(provider);
-      const list = await fetchProviderModels(provider, key);
-      setModels(list);
-      if (list.length === 0) setModelsError('مدلی از ارائه‌دهنده برنگشت؛ شناسهٔ مدل را دستی وارد کنید.');
-    } catch (e) {
-      setModelsError(e instanceof Error ? e.message : 'دریافت فهرست مدل‌ها ناموفق بود.');
-      setModels([]);
-    } finally {
-      setModelsBusy(false);
-    }
-  };
 
   const saveKey = async (key: string | null): Promise<void> => {
     setKeyBusy(true);
@@ -86,12 +164,6 @@ export function AiSettingsSection(props: AiSettingsSectionProps): JSX.Element {
       setKeyBusy(false);
     }
   };
-
-  const visibleModels = (models ?? []).filter((m) => {
-    const q = modelFilter.trim();
-    if (!q) return true;
-    return m.id.toLowerCase().includes(q.toLowerCase()) || m.label.toLowerCase().includes(q.toLowerCase());
-  });
 
   return (
     <FadeRise delay={330}>
@@ -158,62 +230,14 @@ export function AiSettingsSection(props: AiSettingsSectionProps): JSX.Element {
           >
             <Text style={styles.actionText}>{keyBusy ? 'در حال ذخیره…' : props.hasKey[provider] ? 'تغییر کلید' : 'ذخیرهٔ کلید'}</Text>
           </AnimatedPressable>
-          <AnimatedPressable
-            onPress={() => void loadModels()}
-            disabled={modelsBusy}
-            style={styles.actionButton}
-            innerStyle={styles.actionButtonInner}
-          >
-            <RefreshCw size={16} color={theme.text} strokeWidth={2} />
-            <Text style={styles.actionText}>{modelsBusy ? 'در حال دریافت…' : 'دریافت فهرست مدل‌ها'}</Text>
-          </AnimatedPressable>
         </View>
-        {modelsBusy ? (
-          <View style={styles.busyRow}>
-            <ActivityIndicator size="small" color={theme.accent} />
-            <Text style={styles.busyText}>در حال گرفتن مدل‌ها از {PROVIDER_LABELS[provider]}…</Text>
-          </View>
-        ) : null}
-        {modelsError ? <Text style={styles.errorText}>{modelsError}</Text> : null}
-
-        {models !== null && models.length > 0 ? (
-          <>
-            <TextInput
-              value={modelFilter}
-              onChangeText={setModelFilter}
-              placeholder="جست‌وجو در مدل‌ها…"
-              placeholderTextColor={theme.faint}
-              autoCapitalize="none"
-              autoCorrect={false}
-              textAlign="right"
-              style={styles.filterInput}
-            />
-            <ScrollView style={styles.modelList} nestedScrollEnabled>
-              {visibleModels.map((m) => {
-                const active = selectedModel === m.id;
-                return (
-                  <Pressable
-                    key={m.id}
-                    accessibilityRole="radio"
-                    accessibilityState={{ selected: active }}
-                    onPress={() => props.onModelChange(provider, m.id)}
-                    style={[styles.modelRow, active ? styles.modelRowActive : null]}
-                  >
-                    <View style={styles.modelTextWrap}>
-                      <Text style={styles.modelLabel} numberOfLines={1}>{m.label}</Text>
-                      <Text style={styles.modelId} numberOfLines={1}>{m.id}</Text>
-                      {m.detail ? <Text style={styles.modelDetail}>{persianDigits(m.detail)}</Text> : null}
-                    </View>
-                    {active ? <Check size={17} color={theme.accent} strokeWidth={2.4} /> : null}
-                  </Pressable>
-                );
-              })}
-              {visibleModels.length === 0 ? (
-                <Text style={styles.rowHint}>مدلی با این جست‌وجو پیدا نشد.</Text>
-              ) : null}
-            </ScrollView>
-          </>
-        ) : null}
+        <FetchedModelList
+          key={provider}
+          provider={provider}
+          selected={selectedModel}
+          onSelect={(id) => props.onModelChange(provider, id)}
+          getKey={async () => (keyDraft.trim() ? keyDraft.trim() : await loadApiKey(provider))}
+        />
 
         <Text style={styles.rowTitle}>مدل دستی</Text>
         <Text style={styles.rowHint}>
@@ -296,6 +320,13 @@ export function AiSettingsSection(props: AiSettingsSectionProps): JSX.Element {
         <Text style={styles.selectedLine}>
           مدل عنوان: {settings.titleModel ?? 'خودکار از اولین پیام'}
         </Text>
+        <FetchedModelList
+          key={settings.titleProvider}
+          provider={settings.titleProvider}
+          selected={settings.titleModel}
+          onSelect={(id) => props.onTitleModelChange(id)}
+          getKey={() => loadApiKey(settings.titleProvider)}
+        />
 
         <View style={styles.divider} />
         <Text style={styles.rowTitle}>سطح دسترسی پیش فرض گفتگوهای تازه</Text>
