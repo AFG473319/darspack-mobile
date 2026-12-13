@@ -59,7 +59,7 @@ export function pickedFileName(displayName: string | null | undefined, uri: stri
   if (explicit && !isOpaqueFileName(explicit)) return explicit;
   const fromUri = nameFromUri(uri);
   if (fromUri && !isOpaqueFileName(fromUri)) return fromUri;
-  return explicit || fromUri || 'فایل';
+  return 'فایل';
 }
 
 /**
