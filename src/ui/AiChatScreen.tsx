@@ -248,13 +248,20 @@ export function AiChatScreen(props: AiChatScreenProps): JSX.Element {
   const send = async (): Promise<void> => {
     const text = draft.trim();
     if ((!text && staged.length === 0) || sending || props.running) return;
+    // Clear the chatbox immediately; restore the captured text only
+    // when sending itself fails (import/validation errors), never
+    // wait for the whole assistant run to finish.
+    const sentDraft = draft;
+    const sentStaged = staged;
+    setDraft('');
+    setStaged([]);
     setSending(true);
     setSendError(null);
     try {
-      await props.onSend(text, staged);
-      setDraft('');
-      setStaged([]);
+      await props.onSend(text, sentStaged);
     } catch (e) {
+      setDraft(sentDraft);
+      setStaged(sentStaged);
       setSendError(e instanceof Error ? e.message : String(e));
     } finally {
       setSending(false);
@@ -460,7 +467,6 @@ export function AiChatScreen(props: AiChatScreenProps): JSX.Element {
             placeholderTextColor={theme.faint}
             multiline
             textAlign="right"
-            editable={!props.running}
             style={styles.composerInput}
             onSubmitEditing={() => void send()}
           />
