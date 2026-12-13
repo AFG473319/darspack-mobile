@@ -177,6 +177,71 @@ export function summarizeToolResult(name: string, content: string | undefined): 
       return { headline: result.detectFromContent === true ? 'تشخیص از متن روشن شد' : 'تشخیص از متن خاموش شد', lines: [], isError: false };
     case 'set_theme':
       return { headline: 'تم تغییر کرد', lines: [], isError: false };
+    case 'list_tasks': {
+      const sections = Array.isArray(result.sections) ? result.sections : [];
+      const lines: string[] = [];
+      for (const section of sections) {
+        if (!section || typeof section !== 'object') continue;
+        const s = section as Record<string, unknown>;
+        const tasks = Array.isArray(s.tasks) ? s.tasks : [];
+        const titles = tasks
+          .map((t) => (t && typeof t === 'object' ? (t as Record<string, unknown>).title : null))
+          .filter((t): t is string => typeof t === 'string');
+        if (typeof s.title === 'string') lines.push(`${s.title}: ${fa(titles.length)}`);
+        for (const t of titles.slice(0, 3)) lines.push(t);
+      }
+      return {
+        headline: `${fa(typeof result.total === 'number' ? result.total : 0)} کار`,
+        lines: lines.slice(0, 6),
+        isError: false,
+      };
+    }
+    case 'get_task':
+      return {
+        headline: typeof result.title === 'string' ? result.title : 'مشخصات کار',
+        lines: [
+          ...(typeof result.timing === 'string' && result.timing ? [result.timing] : []),
+          ...(typeof result.note === 'string' && result.note ? [result.note] : []),
+        ],
+        isError: false,
+      };
+    case 'create_task':
+      return {
+        headline: typeof (result.task as Record<string, unknown> | undefined)?.title === 'string'
+          ? `کار تازه: «${(result.task as Record<string, unknown>).title}»`
+          : 'کار تازه ساخته شد',
+        lines: [],
+        isError: false,
+      };
+    case 'update_task':
+      return {
+        headline: typeof (result.task as Record<string, unknown> | undefined)?.title === 'string'
+          ? `«${(result.task as Record<string, unknown>).title}» به‌روزرسانی شد`
+          : 'کار به‌روزرسانی شد',
+        lines: [],
+        isError: false,
+      };
+    case 'set_task_done': {
+      const task = result.task as Record<string, unknown> | undefined;
+      return {
+        headline:
+          task?.done === true
+            ? typeof task.title === 'string'
+              ? `«${task.title}» انجام شد`
+              : 'کار انجام شد'
+            : typeof task?.title === 'string'
+              ? `«${task.title}» دوباره باز شد`
+              : 'کار دوباره باز شد',
+        lines: [],
+        isError: false,
+      };
+    }
+    case 'delete_task':
+      return {
+        headline: typeof result.title === 'string' ? `«${result.title}» حذف شد` : 'کار حذف شد',
+        lines: [],
+        isError: false,
+      };
     case 'export_backup':
       return {
         headline: typeof result.fileName === 'string' ? `پشتیبان ساخته شد: ${result.fileName}` : 'پشتیبان ساخته شد',

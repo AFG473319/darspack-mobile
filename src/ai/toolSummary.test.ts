@@ -31,6 +31,22 @@ describe('summarizeToolResult', () => {
     expect(summary.headline).toBe('این فایل متن خوانا ندارد');
   });
 
+  it('task results summarize counts and titles', () => {
+    const listed = summarizeToolResult(
+      'list_tasks',
+      JSON.stringify({
+        total: 2,
+        sections: [{ id: 'today', title: 'امروز', tasks: [{ title: 'مطالعه ریاضی' }, { title: 'خرید کتاب' }] }],
+      }),
+    );
+    expect(listed.headline).toContain('۲');
+    expect(listed.lines[0]).toContain('امروز');
+    expect(listed.lines).toContain('مطالعه ریاضی');
+
+    const done = summarizeToolResult('set_task_done', JSON.stringify({ task: { title: 'مطالعه ریاضی', done: true } }));
+    expect(done.headline).toContain('انجام شد');
+  });
+
   it('generic results never dump nested objects', () => {
     const summary = summarizeToolResult('something_new', JSON.stringify({ a: 1, nested: { deep: true } }));
     expect(summary.lines.join(' ')).not.toContain('deep');

@@ -229,6 +229,75 @@ export const TOOL_DEFS: readonly ToolDef[] = [
     ),
   },
   {
+    name: 'list_tasks',
+    labelFa: 'فهرست کارها',
+    category: 'read',
+    description:
+      'List planner to-do tasks grouped into sections (overdue, today, tomorrow, upcoming, no-date, done), Persian-aware title/note search via query. Dates shown as Jalali timing text. Use scope to limit to one section.',
+    parameters: obj(
+      {
+        scope: str('overdue, today, tomorrow, upcoming, nodate, done or all (default all).'),
+        query: str('Title/note search fragment.'),
+        dateKey: str('Gregorian YYYY-MM-DD today reference (defaults to the device today).'),
+      },
+      [],
+    ),
+  },
+  {
+    name: 'get_task',
+    labelFa: 'مشخصات کار',
+    category: 'read',
+    description: 'One planner task by id, including note, due date, planned moment and done state.',
+    parameters: obj({ id: int('Task id (from list_tasks).') }, ['id']),
+  },
+  {
+    name: 'create_task',
+    labelFa: 'کار تازه',
+    category: 'write',
+    description:
+      'Create a planner task. dueDate is a Gregorian YYYY-MM-DD day key or null; plannedAt is a local YYYY-MM-DDTHH:MM moment or null. Convert Jalali dates the user mentions to Gregorian keys before calling.',
+    parameters: obj(
+      {
+        title: str('Task title (required).'),
+        note: str('Optional note.'),
+        dueDate: { type: ['string', 'null'], description: 'YYYY-MM-DD Gregorian due day, or null.' },
+        plannedAt: { type: ['string', 'null'], description: 'YYYY-MM-DDTHH:MM local planned moment, or null.' },
+      },
+      ['title'],
+    ),
+  },
+  {
+    name: 'update_task',
+    labelFa: 'ویرایش کار',
+    category: 'write',
+    description:
+      'Change a planner task. Only provided fields change; null clears dueDate/plannedAt, empty note clears the note. Title must stay non-empty.',
+    parameters: obj(
+      {
+        id: int('Task id.'),
+        title: str('New title.'),
+        note: { type: ['string', 'null'], description: 'Note text, or null/empty to clear.' },
+        dueDate: { type: ['string', 'null'], description: 'YYYY-MM-DD Gregorian due day, or null to clear.' },
+        plannedAt: { type: ['string', 'null'], description: 'YYYY-MM-DDTHH:MM local moment, or null to clear.' },
+      },
+      ['id'],
+    ),
+  },
+  {
+    name: 'set_task_done',
+    labelFa: 'انجام کار',
+    category: 'write',
+    description: 'Mark a planner task done (true) or reopen it (false).',
+    parameters: obj({ id: int('Task id.'), done: bool('True to complete, false to reopen.') }, ['id', 'done']),
+  },
+  {
+    name: 'delete_task',
+    labelFa: 'حذف کار',
+    category: 'destructive',
+    description: 'Delete one planner task permanently. Only for an explicit user request naming that task.',
+    parameters: obj({ id: int('Task id.') }, ['id']),
+  },
+  {
     name: 'export_backup',
     labelFa: 'ساخت پشتیبان',
     category: 'outward',

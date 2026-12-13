@@ -1890,6 +1890,48 @@ function AppShell(): JSX.Element {
         setLibraryBusy(null);
       }
     },
+    getTaskStore: () => taskStoreRef.current,
+    todayKey: () => todayDateKey(),
+    createTaskRecord: (values) => {
+      const clean = normalizeTaskValues(values);
+      const id = taskStoreRef.current.nextId;
+      const task: PlannerTask = {
+        id,
+        title: clean.title,
+        dueDate: clean.dueDate,
+        plannedAt: clean.plannedAt,
+        done: false,
+        createdAt: new Date().toISOString(),
+      };
+      if (clean.note) task.note = clean.note;
+      persistTasks({ tasks: [...taskStoreRef.current.tasks, task], nextId: id + 1 });
+      return task;
+    },
+    updateTaskRecord: (id, values) => {
+      const existing = taskStoreRef.current.tasks.find((t) => t.id === id) as PlannerTask;
+      const updated = applyTaskValues(existing, values);
+      persistTasks({
+        tasks: taskStoreRef.current.tasks.map((t) => (t.id === id ? updated : t)),
+        nextId: taskStoreRef.current.nextId,
+      });
+      return updated;
+    },
+    setTaskDoneRecord: (id, done) => {
+      const stamp = new Date().toISOString();
+      const existing = taskStoreRef.current.tasks.find((t) => t.id === id) as PlannerTask;
+      const updated = withTaskDone(existing, done, stamp);
+      persistTasks({
+        tasks: taskStoreRef.current.tasks.map((t) => (t.id === id ? updated : t)),
+        nextId: taskStoreRef.current.nextId,
+      });
+      return updated;
+    },
+    deleteTaskRecord: (id) => {
+      persistTasks({
+        tasks: taskStoreRef.current.tasks.filter((t) => t.id !== id),
+        nextId: taskStoreRef.current.nextId,
+      });
+    },
     readStoredFilePart: async (file) => {
       if (file.size > 18 * 1024 * 1024) {
         throw new Error('فایل برای ارسال مستقیم بزرگ است (بیش از ۱۸ مگابایت).');

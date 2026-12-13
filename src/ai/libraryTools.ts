@@ -22,6 +22,18 @@ import {
   storedFileFor,
   type PickedSource,
 } from '../library/files';
+import { isValidDateKey } from '../core/jalali';
+import {
+  describeTaskTiming,
+  groupTasks,
+  isValidPlannedAt,
+  searchTasks,
+  taskValuesFromTask,
+  type PlannerTask,
+  type TaskSectionId,
+  type TaskStore,
+  type TaskValues,
+} from '../planner/tasks';
 import type { ThemeFamily } from '../ui/theme';
 import type { ToolCall } from './types';
 
@@ -52,6 +64,13 @@ export interface AiToolContext {
   moveLibrary: (destination: 'picked' | 'internal') => Promise<{ location: string }>;
   /** Raw bytes (base64) of a stored file for read_file_content / replay. */
   readStoredFilePart: (file: LibraryFile) => Promise<{ name: string; mimeType: string; dataBase64: string }>;
+  // Planner tasks (برنامه‌ریزی)
+  getTaskStore: () => TaskStore;
+  todayKey: () => string;
+  createTaskRecord: (values: TaskValues) => PlannerTask;
+  updateTaskRecord: (id: number, values: TaskValues) => PlannerTask;
+  setTaskDoneRecord: (id: number, done: boolean) => PlannerTask;
+  deleteTaskRecord: (id: number) => void;
 }
 
 export function summarizeFile(file: LibraryFile): Record<string, unknown> {
@@ -109,6 +128,51 @@ function mustFind(ctx: AiToolContext, id: number): LibraryFile {
   const file = ctx.findFile(id);
   if (!file) throw new Error(`no library file with id ${id}`);
   return file;
+}
+
+export function summarizeTask(task: PlannerTask, todayKey: string): Record<string, unknown> {
+  return {
+    id: task.id,
+    title: task.title,
+    note: task.note ?? null,
+    dueDate: task.dueDate,
+    plannedAt: task.plannedAt,
+    done: task.done,
+    timing: describeTaskTiming(task, todayKey),
+  };
+}
+
+function mustFindTask(ctx: AiToolContext, id: number): PlannerTask {
+  const task = ctx.getTaskStore().tasks.find((t) => t.id === id);
+  if (!task) throw new Error(`no planner task with id ${id}`);
+  return task;
+}
+
+const TASK_SCOPES: readonly TaskSectionId[] = ['overdue', 'today', 'tomorrow', 'upcoming', 'nodate', 'done'];
+
+function taskValuesFromArgs(
+  args: Record<string, unknown>,
+  base: TaskValues,
+): TaskValues {
+  const values: TaskValues = { ...base };
+  if (Object.prototype.hasOwnProperty.call(args, 'title')) {
+    const title = reqString(args, 'title');
+    values.title = title;
+  }
+  if (Object.prototype.hasOwnProperty.call(args, 'note')) {
+    values.note = args.note === null ? '' : reqString(args, 'note');
+  }
+  if (Object.prototype.hasOwnProperty.call(args, 'dueDate')) {
+    if (args.dueDate === null) values.dueDate = null;
+    else if (typeof args.dueDate === 'string' && isValidDateKey(args.dueDate)) values.dueDate = args.dueDate;
+    else throw new Error('argument "dueDate" must be a YYYY-MM-DD Gregorian date key or null');
+  }
+  if (Object.prototype.hasOwnProperty.call(args, 'plannedAt')) {
+    if (args.plannedAt === null) values.plannedAt = null;
+    else if (typeof args.plannedAt === 'string' && isValidPlannedAt(args.plannedAt)) values.plannedAt = args.plannedAt;
+    else throw new Error('argument "plannedAt" must be YYYY-MM-DDTHH:MM or null');
+  }
+  return values;
 }
 
 export function createLibraryToolExecutor(
@@ -296,6 +360,62 @@ export function createLibraryToolExecutor(
         ctx.setTheme(patch);
         return { theme: patch };
       }
+      case 'list_tasks': {
+        const today = typeof args.dateKey === 'string' && isValidDateKey(args.dateKey) ? args.dateKey : ctx.todayKey();
+        const scope = typeof args.scope === 'string' ? args.scope : 'all';
+        if (scope !== 'all' && !(TASK_SCOPES as readonly string[]).includes(scope)) {
+          throw new Error('scope must be overdue, today, tomorrow, upcoming, nodate, done or all');
+        }
+        const tasks = searchTasks(
+          ctx.getTaskStore().tasks,
+          typeof args.query === 'string' ? args.query : '',
+        );
+        const sections = groupTasks(tasks, today)
+          .filter((s) => scope === 'all' || s.id === scope)
+          .map((s) => ({
+            id: s.id,
+            title: s.title,
+            tasks: s.tasks.map((t) => summarizeTask(t, today)),
+          }));
+        return {
+          today,
+          total: sections.reduce((sum, s) => sum + s.tasks.length, 0),
+          sections,
+        };
+      }
+      case 'get_task': {
+        const task = mustFindTask(ctx, reqInt(args, 'id'));
+        return summarizeTask(task, ctx.todayKey());
+      }
+      case 'create_task': {
+        const values = taskValuesFromArgs(args, { title: '', note: '', dueDate: null, plannedAt: null });
+        if (!values.title.trim()) throw new Error('argument "title" must be a non-empty string');
+        const task = ctx.createTaskRecord(values);
+        return { task: summarizeTask(task, ctx.todayKey()) };
+      }
+      case 'update_task': {
+        const id = reqInt(args, 'id');
+        const existing = mustFindTask(ctx, id);
+        const values = taskValuesFromArgs(args, taskValuesFromTask(existing));
+        if (!values.title.trim()) throw new Error('title must stay non-empty');
+        const task = ctx.updateTaskRecord(id, values);
+        return { task: summarizeTask(task, ctx.todayKey()) };
+      }
+      case 'set_task_done': {
+        const id = reqInt(args, 'id');
+        mustFindTask(ctx, id);
+        if (!Object.prototype.hasOwnProperty.call(args, 'done') || typeof args.done !== 'boolean') {
+          throw new Error('argument "done" must be a boolean');
+        }
+        const task = ctx.setTaskDoneRecord(id, args.done);
+        return { task: summarizeTask(task, ctx.todayKey()) };
+      }
+      case 'delete_task': {
+        const id = reqInt(args, 'id');
+        const task = mustFindTask(ctx, id);
+        ctx.deleteTaskRecord(id);
+        return { deleted: id, title: task.title };
+      }
       case 'export_backup': {
         return ctx.exportBackup();
       }
@@ -385,6 +505,15 @@ export function describeToolAction(ctx: AiToolContext, call: ToolCall): string[]
     }
     case 'set_detect_from_content':
       return [args.enabled === true ? 'تشخیص از متن فایل: روشن' : 'تشخیص از متن فایل: خاموش'];
+    case 'create_task':
+      return [typeof args.title === 'string' ? `«${args.title}»` : 'کار تازه'];
+    case 'update_task':
+    case 'set_task_done':
+    case 'delete_task': {
+      if (typeof args.id !== 'number') return null;
+      const task = ctx.getTaskStore().tasks.find((t) => t.id === Math.trunc(args.id));
+      return task ? [`«${task.title}»`] : [`کار ${args.id}`];
+    }
     default:
       return null;
   }

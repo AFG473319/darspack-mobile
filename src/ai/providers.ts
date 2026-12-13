@@ -21,6 +21,7 @@ export const SYSTEM_PROMPT = [
   'Deletion is permanent only via erase tools; trash/restore are reversible. When the user’s request is ambiguous (which file, which subject, whether destructive), ask one short clarifying question in plain text and stop — do not guess a destructive or outward action. In particular, when you are not sure an action is what the user wants, ask instead of calling the tool.',
   'New files reach the library only as chat attachments: when the user attaches files, they are imported before their message arrives and listed in that message with their ids — read and classify those ids like any other file. There is no folder browsing: never claim you can see folders or files the user did not attach or that are not in the library.',
   'Many files have no text layer (scans, images): read_file_text then returns empty text — say so plainly instead of guessing content.',
+  'The planner (Tasks) is available through the task tools: list_tasks shows today/overdue/upcoming work, and you can create, update, complete and delete tasks. Dates are Gregorian YYYY-MM-DD keys (plannedAt: YYYY-MM-DDTHH:MM local); convert Jalali dates the user mentions.',
 ].join('\n');
 
 export interface ProviderTurnResult {
