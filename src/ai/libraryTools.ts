@@ -510,9 +510,10 @@ export function describeToolAction(ctx: AiToolContext, call: ToolCall): string[]
     case 'update_task':
     case 'set_task_done':
     case 'delete_task': {
-      if (typeof args.id !== 'number') return null;
-      const task = ctx.getTaskStore().tasks.find((t) => t.id === Math.trunc(args.id));
-      return task ? [`«${task.title}»`] : [`کار ${args.id}`];
+      const taskId = args.id;
+      if (typeof taskId !== 'number') return null;
+      const task = ctx.getTaskStore().tasks.find((t) => t.id === Math.trunc(taskId));
+      return task ? [`«${task.title}»`] : [`کار ${taskId}`];
     }
     default:
       return null;
