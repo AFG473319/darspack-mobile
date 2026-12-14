@@ -39,7 +39,7 @@ DarsPack Mobile is the standalone Android app of the [DarsPack](https://github.c
 | <img src="docs/screenshots/settings.png" width="330" alt="Settings"> | <img src="docs/screenshots/sync-preview.png" width="330" alt="Sync preview"> |
 | Settings · تنظیمات | Sync preview · پیش‌نمایش همگام‌سازی |
 
-Captures are produced from fixed scenes by the **Screenshots** workflow (see below); the full set of 52 captures is available as that workflow's artifact.
+Captures are produced from fixed scenes by the **Screenshots** workflow (see below); the full set of 59 captures is available as that workflow's artifact.
 
 ## Development · توسعه
 
