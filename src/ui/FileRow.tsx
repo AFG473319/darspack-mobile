@@ -1,6 +1,7 @@
 /**
- * One library file as a ruled-list row: name, then a single quiet meta
- * line (subject · position · size). Rows are separated by a hairline
+ * One library file as a ruled-list row: name on a single line (the
+ * full name is on the detail screen), then a single quiet meta line
+ * (subject · position · size). Rows are separated by a hairline
  * like lines in a notebook; the file's kind shows as a short coloured
  * spine at the start edge rather than a badge nobody needs to read.
  * Rows rise in with a capped stagger, scale slightly toward the finger
@@ -90,7 +91,7 @@ export function FileRow({ file, issueKind, index = 0, selected = false, onPress,
       >
         <View style={[styles.spine, badgeColor ? { backgroundColor: badgeColor } : null]} />
         <View style={styles.main}>
-          <Text numberOfLines={2} style={[styles.name, file.available ? null : styles.nameUnavailable]}>
+          <Text numberOfLines={1} style={[styles.name, file.available ? null : styles.nameUnavailable]}>
             {file.name}
           </Text>
           <View style={styles.metaRow}>
@@ -120,7 +121,7 @@ function createStyles(theme: ThemeTokens) {
       borderBottomColor: theme.borderSoft,
       borderBottomWidth: 1,
       paddingHorizontal: theme.spacing.lg,
-      paddingVertical: theme.spacing.md + 2,
+      paddingVertical: theme.spacing.sm,
       gap: theme.spacing.md,
     },
     rowPressed: {
@@ -152,8 +153,8 @@ function createStyles(theme: ThemeTokens) {
     name: {
       color: theme.text,
       fontFamily: theme.font.semiBold,
-      fontSize: 15,
-      lineHeight: 26,
+      fontSize: 14.5,
+      lineHeight: 23,
       textAlign: 'right',
     },
     nameUnavailable: {
@@ -163,28 +164,28 @@ function createStyles(theme: ThemeTokens) {
       flexDirection: 'row-reverse',
       flexWrap: 'wrap',
       alignItems: 'center',
-      marginTop: 3,
+      marginTop: 2,
       gap: theme.spacing.sm,
     },
     meta: {
       color: theme.muted,
       fontFamily: theme.font.regular,
-      fontSize: 12.5,
-      lineHeight: 21,
+      fontSize: 12,
+      lineHeight: 19,
       textAlign: 'right',
     },
     issue: {
       color: theme.warning,
       fontFamily: theme.font.semiBold,
       fontSize: 12,
-      lineHeight: 20,
+      lineHeight: 18,
       textAlign: 'right',
     },
     missing: {
       color: theme.danger,
       fontFamily: theme.font.semiBold,
       fontSize: 12,
-      lineHeight: 20,
+      lineHeight: 18,
       textAlign: 'right',
     },
   });
