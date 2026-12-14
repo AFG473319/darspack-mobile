@@ -4,8 +4,9 @@
  * Nothing here deletes without an explicit confirmation tap.
  */
 import { useEffect, useMemo, useState } from 'react';
-import type { JSX } from 'react';
+import type { JSX, ReactNode } from 'react';
 import {
+  Animated,
   BackHandler,
   FlatList,
   Pressable,
@@ -18,7 +19,7 @@ import { formatBytes } from '../core/format';
 import { persianDigits } from '../core/normalize';
 import type { LibraryFile } from '../core/types';
 import { BackBar } from './BackBar';
-import { AnimatedPressable, FadeRise } from './motion';
+import { AnimatedPressable, FadeRise, useActiveFade } from './motion';
 import { SelectionDock } from './SelectionDock';
 import { useTheme } from './ThemeContext';
 import type { ThemeTokens } from './theme';
@@ -86,6 +87,17 @@ function ConfirmBox({
       </View>
     </FadeRise>
   );
+}
+
+/** Row surface whose selected tint fades in and out with the selection. */
+function SelectedSurface({ selected, children }: { selected: boolean; children: ReactNode }): JSX.Element {
+  const { theme } = useTheme();
+  const fade = useActiveFade(selected, { enterMs: 160, exitMs: 190 });
+  const backgroundColor = fade.value.interpolate({
+    inputRange: [0, 1],
+    outputRange: [theme.background, theme.accentDim],
+  });
+  return <Animated.View style={{ backgroundColor }}>{children}</Animated.View>;
 }
 
 export function TrashScreen({ files, onBack, onRestore, onRestoreMany, onErase, onEraseMany, onEraseAll, initialConfirmId, initialSelectedIds, initialConfirmClear, initialConfirmBulk }: TrashScreenProps): JSX.Element {
@@ -195,6 +207,7 @@ export function TrashScreen({ files, onBack, onRestore, onRestoreMany, onErase, 
           const selected = selectionMode && selectedIds.has(item.id);
           return (
             <FadeRise delay={Math.min(index, 8) * 35}>
+            <SelectedSurface selected={selected}>
             <Pressable
               accessibilityRole="button"
               accessibilityState={{ selected }}
@@ -207,7 +220,6 @@ export function TrashScreen({ files, onBack, onRestore, onRestoreMany, onErase, 
               style={({ pressed }) => [
                 styles.row,
                 pressed && selectionMode ? styles.rowPressed : null,
-                selected ? styles.rowSelected : null,
               ]}
             >
               <View style={styles.rowMain}>
@@ -267,47 +279,48 @@ export function TrashScreen({ files, onBack, onRestore, onRestoreMany, onErase, 
                 </>
               ) : null}
             </Pressable>
+            </SelectedSurface>
             </FadeRise>
           );
         }}
       />
 
-      {/* After the list so the dock is never covered by opaque rows. */}
-      {selectionMode ? (
-        <SelectionDock
-          count={selectedIds.size}
-          onClose={exitSelection}
-          actions={[
-            {
-              key: 'selectAll',
-              label: 'همه',
-              accessibilityLabel: 'انتخاب همه',
-              Icon: CheckCheck,
-              disabled: selectedIds.size === files.length,
-              onPress: () => setSelectedIds(new Set(files.map((f) => f.id))),
+      {/* After the list so the dock is never covered by opaque rows;
+          kept mounted while hidden so its dismissal can animate out. */}
+      <SelectionDock
+        visible={selectionMode}
+        count={selectedIds.size}
+        onClose={exitSelection}
+        actions={[
+          {
+            key: 'selectAll',
+            label: 'همه',
+            accessibilityLabel: 'انتخاب همه',
+            Icon: CheckCheck,
+            disabled: selectedIds.size === files.length,
+            onPress: () => setSelectedIds(new Set(files.map((f) => f.id))),
+          },
+          {
+            key: 'restore',
+            label: 'بازیابی',
+            Icon: RotateCcw,
+            disabled: selectedIds.size === 0,
+            onPress: () => {
+              onRestoreMany([...selectedIds]);
+              exitSelection();
             },
-            {
-              key: 'restore',
-              label: 'بازیابی',
-              Icon: RotateCcw,
-              disabled: selectedIds.size === 0,
-              onPress: () => {
-                onRestoreMany([...selectedIds]);
-                exitSelection();
-              },
-            },
-            {
-              key: 'erase',
-              label: 'حذف',
-              accessibilityLabel: 'حذف همیشگی',
-              Icon: Trash2,
-              danger: true,
-              disabled: selectedIds.size === 0,
-              onPress: () => setConfirmBulk(true),
-            },
-          ]}
-        />
-      ) : null}
+          },
+          {
+            key: 'erase',
+            label: 'حذف',
+            accessibilityLabel: 'حذف همیشگی',
+            Icon: Trash2,
+            danger: true,
+            disabled: selectedIds.size === 0,
+            onPress: () => setConfirmBulk(true),
+          },
+        ]}
+      />
     </View>
   );
 }
@@ -434,7 +447,6 @@ function createStyles(theme: ThemeTokens) {
       lineHeight: 24,
     },
     row: {
-      backgroundColor: theme.background,
       borderBottomColor: theme.borderSoft,
       borderBottomWidth: 1,
       paddingHorizontal: theme.spacing.lg,
@@ -442,9 +454,6 @@ function createStyles(theme: ThemeTokens) {
     },
     rowPressed: {
       backgroundColor: theme.surface2,
-    },
-    rowSelected: {
-      backgroundColor: theme.accentDim,
     },
     rowMain: {
       flexDirection: 'row-reverse',

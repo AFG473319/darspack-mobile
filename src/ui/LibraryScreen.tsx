@@ -672,43 +672,43 @@ export function LibraryScreen({
         onClose={() => setFilterOpen(false)}
       />
 
-      {/* Mounted last so the dock draws above the list's opaque rows. */}
-      {selectionMode ? (
-        <SelectionDock
-          count={selectedIds.size}
-          onClose={exitSelection}
-          actions={[
-            {
-              key: 'selectAll',
-              label: 'همه',
-              accessibilityLabel: 'انتخاب همه',
-              Icon: CheckCheck,
-              disabled: selectedIds.size === visibleFiles.length,
-              onPress: selectAllVisible,
+      {/* Mounted last so the dock draws above the list's opaque rows;
+          kept mounted while hidden so its dismissal can animate out. */}
+      <SelectionDock
+        visible={selectionMode}
+        count={selectedIds.size}
+        onClose={exitSelection}
+        actions={[
+          {
+            key: 'selectAll',
+            label: 'همه',
+            accessibilityLabel: 'انتخاب همه',
+            Icon: CheckCheck,
+            disabled: selectedIds.size === visibleFiles.length,
+            onPress: selectAllVisible,
+          },
+          {
+            key: 'edit',
+            label: 'ویرایش',
+            accessibilityLabel: 'ویرایش گروهی',
+            Icon: Pencil,
+            disabled: selectedIds.size === 0,
+            onPress: () => onBulkEdit([...selectedIds]),
+          },
+          {
+            key: 'trash',
+            label: 'حذف',
+            accessibilityLabel: 'انتقال به سطل زباله',
+            Icon: Trash2,
+            danger: true,
+            disabled: selectedIds.size === 0,
+            onPress: () => {
+              onBulkTrash([...selectedIds]);
+              exitSelection();
             },
-            {
-              key: 'edit',
-              label: 'ویرایش',
-              accessibilityLabel: 'ویرایش گروهی',
-              Icon: Pencil,
-              disabled: selectedIds.size === 0,
-              onPress: () => onBulkEdit([...selectedIds]),
-            },
-            {
-              key: 'trash',
-              label: 'حذف',
-              accessibilityLabel: 'انتقال به سطل زباله',
-              Icon: Trash2,
-              danger: true,
-              disabled: selectedIds.size === 0,
-              onPress: () => {
-                onBulkTrash([...selectedIds]);
-                exitSelection();
-              },
-            },
-          ]}
-        />
-      ) : null}
+          },
+        ]}
+      />
     </View>
   );
 }
