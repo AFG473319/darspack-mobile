@@ -13,6 +13,8 @@
   { "id": "detail-conflict", "palette": "dark" },
   { "id": "detail-missing", "palette": "dark" },
   { "id": "detail-minimal", "palette": "dark" },
+  { "id": "detail-downloads-notice", "palette": "dark" },
+  { "id": "detail-downloads-notice", "palette": "light" },
   { "id": "edit-filled", "palette": "dark" },
   { "id": "edit-empty", "palette": "dark" },
   { "id": "import-review", "palette": "dark" },

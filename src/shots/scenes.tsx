@@ -11,7 +11,9 @@ import { EditScreen } from '../ui/EditScreen';
 import { FileDetail } from '../ui/FileDetail';
 import { ImportReviewScreen } from '../ui/ImportReviewScreen';
 import { LibraryScreen } from '../ui/LibraryScreen';
+import { NoticeSheet } from '../ui/NoticeSheet';
 import { OnboardingScreen } from '../ui/OnboardingScreen';
+import { ltr } from '../ui/bidi';
 import { PlannerScreen } from '../ui/PlannerScreen';
 import { TaskFormScreen } from '../ui/TaskFormScreen';
 import type { LibraryScreenProps } from '../ui/LibraryScreen';
@@ -184,6 +186,19 @@ export function renderShotScene(id: ShotSceneId): JSX.Element {
       return detailScene(SHOT_FILE_MISSING);
     case 'detail-minimal':
       return detailScene(SHOT_FILE_MINIMAL);
+    case 'detail-downloads-notice':
+      return (
+        <>
+          {detailScene(SHOT_FILE_FULL)}
+          <NoticeSheet
+            visible
+            title="ذخیره در دانلودها"
+            message={`فایل در پوشهٔ ${ltr('DarsPack')} داخل دانلودها ذخیره شد:`}
+            detail="biology-final-exam-chapter-14-answers-1029384756.pdf"
+            onClose={noop}
+          />
+        </>
+      );
     case 'edit-filled':
       return <EditScreen file={SHOT_FILE_FULL} subjects={SHOT_SUBJECTS} onSave={noop} onBack={noop} />;
     case 'edit-empty':

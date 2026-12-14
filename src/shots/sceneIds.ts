@@ -22,6 +22,7 @@ export const SHOT_SCENE_IDS = [
   'detail-conflict',
   'detail-missing',
   'detail-minimal',
+  'detail-downloads-notice',
   'edit-filled',
   'edit-empty',
   'import-review',
