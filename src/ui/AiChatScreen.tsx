@@ -459,37 +459,6 @@ export function AiChatScreen(props: AiChatScreenProps): JSX.Element {
             </View>
           </FadeRise>
         ) : null}
-        {tierMenuOpen ? (
-          <FadeRise rise={10} scaleFrom={0.96} style={styles.tierMenu}>
-            {TIER_ORDER.map((tier) => {
-              const active = props.tier === tier;
-              return (
-                <Pressable
-                  key={tier}
-                  accessibilityRole="radio"
-                  accessibilityState={{ selected: active }}
-                  onPress={() => {
-                    props.onTierChange(tier);
-                    setTierMenuOpen(false);
-                  }}
-                  style={[styles.tierMenuRow, active ? styles.tierMenuRowActive : null]}
-                >
-                  <View style={[styles.tierMenuIcon, { backgroundColor: active ? theme.accentDim : theme.surface2 }]}>
-                    <TierIcon tier={tier} size={16} color={tierColor(tier, theme)} />
-                  </View>
-                  <View style={styles.tierMenuTextWrap}>
-                    <Text style={[styles.tierMenuLabel, active ? styles.tierMenuLabelActive : null]}>
-                      {TIER_META[tier].label}
-                    </Text>
-                    <Text style={styles.tierMenuHint} numberOfLines={2}>{TIER_META[tier].hint}</Text>
-                  </View>
-                  {active ? <Check size={16} color={theme.accent} strokeWidth={2.4} /> : null}
-                </Pressable>
-              );
-            })}
-          </FadeRise>
-        ) : null}
-
         {staged.length > 0 ? (
           <View style={styles.stagedRow}>
             {staged.map((file) => (
@@ -512,17 +481,6 @@ export function AiChatScreen(props: AiChatScreenProps): JSX.Element {
 
         <View style={styles.chatbox}>
           <View style={styles.inputRow}>
-            <TextInput
-              value={draft}
-              onChangeText={setDraft}
-              placeholder="از دستیار بپرسید…"
-              placeholderTextColor={theme.faint}
-              multiline
-              textAlign="right"
-              textAlignVertical="top"
-              style={styles.composerInput}
-              onSubmitEditing={() => void send()}
-            />
             {props.running ? (
               <Pressable accessibilityLabel="توقف دستیار" onPress={props.onStop} style={[styles.sendButton, styles.stopButton]}>
                 <Square size={16} color={theme.danger} strokeWidth={2.2} />
@@ -543,6 +501,17 @@ export function AiChatScreen(props: AiChatScreenProps): JSX.Element {
                 </Pressable>
               </Animated.View>
             )}
+            <TextInput
+              value={draft}
+              onChangeText={setDraft}
+              placeholder="از دستیار بپرسید…"
+              placeholderTextColor={theme.faint}
+              multiline
+              textAlign="right"
+              textAlignVertical="top"
+              style={styles.composerInput}
+              onSubmitEditing={() => void send()}
+            />
           </View>
           <View style={styles.chatboxActions}>
             <Animated.View style={attachPop}>
@@ -555,29 +524,61 @@ export function AiChatScreen(props: AiChatScreenProps): JSX.Element {
                 <Paperclip size={19} color={staged.length > 0 ? theme.accent : theme.muted} strokeWidth={2} />
               </Pressable>
             </Animated.View>
-            <Pressable
-              accessibilityLabel={`سطح دسترسی: ${tierMeta.label}`}
-              accessibilityState={{ expanded: tierMenuOpen }}
-              onPress={() => setTierMenuOpen((open) => !open)}
-              style={styles.tierButton}
-            >
-              <TierIcon tier={props.tier} size={15} color={tierColor(props.tier, theme)} />
-              <Text style={styles.tierButtonText}>{tierMeta.label}</Text>
-              <Animated.View
-                style={{
-                  transform: [
-                    {
-                      rotate: chevAnim.interpolate({
-                        inputRange: [0, 1],
-                        outputRange: ['0deg', '180deg'],
-                      }),
-                    },
-                  ],
-                }}
+            <View style={styles.tierAnchor}>
+              <Pressable
+                accessibilityLabel={`سطح دسترسی: ${tierMeta.label}`}
+                accessibilityState={{ expanded: tierMenuOpen }}
+                onPress={() => setTierMenuOpen((open) => !open)}
+                style={styles.tierButton}
               >
-                <ChevronUp size={13} color={theme.muted} strokeWidth={2.2} />
-              </Animated.View>
-            </Pressable>
+                <TierIcon tier={props.tier} size={15} color={tierColor(props.tier, theme)} />
+                <Text style={styles.tierButtonText}>{tierMeta.label}</Text>
+                <Animated.View
+                  style={{
+                    transform: [
+                      {
+                        rotate: chevAnim.interpolate({
+                          inputRange: [0, 1],
+                          outputRange: ['0deg', '180deg'],
+                        }),
+                      },
+                    ],
+                  }}
+                >
+                  <ChevronUp size={13} color={theme.muted} strokeWidth={2.2} />
+                </Animated.View>
+              </Pressable>
+              {tierMenuOpen ? (
+                <FadeRise rise={10} scaleFrom={0.92} style={styles.tierMenu}>
+                  {TIER_ORDER.map((tier) => {
+                    const active = props.tier === tier;
+                    return (
+                      <Pressable
+                        key={tier}
+                        accessibilityRole="radio"
+                        accessibilityState={{ selected: active }}
+                        onPress={() => {
+                          props.onTierChange(tier);
+                          setTierMenuOpen(false);
+                        }}
+                        style={[styles.tierMenuRow, active ? styles.tierMenuRowActive : null]}
+                      >
+                        <View style={[styles.tierMenuIcon, { backgroundColor: active ? theme.accentDim : theme.surface2 }]}>
+                          <TierIcon tier={tier} size={16} color={tierColor(tier, theme)} />
+                        </View>
+                        <View style={styles.tierMenuTextWrap}>
+                          <Text style={[styles.tierMenuLabel, active ? styles.tierMenuLabelActive : null]}>
+                            {TIER_META[tier].label}
+                          </Text>
+                          <Text style={styles.tierMenuHint} numberOfLines={2}>{TIER_META[tier].hint}</Text>
+                        </View>
+                        {active ? <Check size={16} color={theme.accent} strokeWidth={2.4} /> : null}
+                      </Pressable>
+                    );
+                  })}
+                </FadeRise>
+              ) : null}
+            </View>
             <View style={styles.actionsSpacer} />
           </View>
         </View>
@@ -921,13 +922,13 @@ function createStyles(theme: ThemeTokens) {
       backgroundColor: theme.background,
       zIndex: 21,
     },
+    tierAnchor: { position: 'relative' },
     tierMenu: {
       position: 'absolute',
       bottom: '100%',
-      marginBottom: theme.spacing.sm,
-      right: theme.spacing.md,
+      marginBottom: theme.spacing.xs,
+      right: 0,
       width: 264,
-      maxWidth: '85%',
       backgroundColor: theme.surface,
       borderRadius: theme.radius.lg,
       borderWidth: 1,
