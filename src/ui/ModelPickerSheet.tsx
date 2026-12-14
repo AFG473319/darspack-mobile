@@ -36,6 +36,13 @@ export interface ModelPickerSheetProps {
   onSelect: (provider: AiProviderId, model: string) => void;
   onClose: () => void;
   onOpenSettings?: () => void;
+  /**
+   * Screenshot-harness fixture list: when set, the sheet renders it
+   * verbatim instead of loading the catalog (defaults keep the
+   * production loading behavior).
+   */
+  initialModels?: readonly AiModelOption[];
+  initialFetchedAt?: number;
 }
 
 const PROVIDER_LABELS: Record<AiProviderId, string> = {
@@ -65,11 +72,14 @@ export function ModelPickerSheet(props: ModelPickerSheetProps): JSX.Element {
   }, [props.visible, settings.provider]);
 
   const getKey = useCallback(() => loadApiKey(provider), [provider]);
-  const { models, fetchedAt, loading, refreshing, error, refresh } = useModelCatalog(
-    provider,
-    getKey,
-    props.visible,
-  );
+  const hasFixture = props.initialModels !== undefined;
+  const catalog = useModelCatalog(provider, getKey, props.visible && !hasFixture);
+  const models = hasFixture ? props.initialModels : catalog.models;
+  const fetchedAt = hasFixture ? (props.initialFetchedAt ?? null) : catalog.fetchedAt;
+  const loading = hasFixture ? false : catalog.loading;
+  const refreshing = hasFixture ? false : catalog.refreshing;
+  const error = hasFixture ? null : catalog.error;
+  const refresh = hasFixture ? (): void => undefined : catalog.refresh;
   const busy = loading || refreshing;
 
   const selectedId = provider === 'openrouter' ? settings.openrouterModel : settings.googleModel;

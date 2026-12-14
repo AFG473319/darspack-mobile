@@ -6,6 +6,8 @@
  */
 import type { JSX } from 'react';
 import type { LibraryFile } from '../core/types';
+import { AiChatScreen } from '../ui/AiChatScreen';
+import type { AiChatScreenProps } from '../ui/AiChatScreen';
 import { BulkEditScreen } from '../ui/BulkEditScreen';
 import { EditScreen } from '../ui/EditScreen';
 import { FileDetail } from '../ui/FileDetail';
@@ -33,6 +35,10 @@ import {
   SHOT_IMPORT_DETECTIONS,
   SHOT_IMPORT_FILES,
   SHOT_IMPORT_ISSUES,
+  SHOT_AI_CATALOG_FETCHED_AT,
+  SHOT_AI_CHAT_EMPTY,
+  SHOT_AI_MODELS,
+  SHOT_AI_SETTINGS,
   SHOT_IMPORT_SINGLE,
   SHOT_ISSUES,
   SHOT_SUBJECTS,
@@ -144,6 +150,28 @@ function trashScene(extra: Partial<TrashScreenProps> = {}): JSX.Element {
       onErase={noop}
       onEraseMany={noop}
       onEraseAll={noop}
+      {...extra}
+    />
+  );
+}
+
+function aiChatScene(extra: Partial<AiChatScreenProps> = {}): JSX.Element {
+  return (
+    <AiChatScreen
+      chat={SHOT_AI_CHAT_EMPTY}
+      settings={SHOT_AI_SETTINGS}
+      tier={SHOT_AI_CHAT_EMPTY.tier ?? SHOT_AI_SETTINGS.defaultTier}
+      onTierChange={noop}
+      onModelChange={noop}
+      onBack={noop}
+      onOpenHistory={noop}
+      onNewChat={noop}
+      onOpenSettings={noop}
+      running={false}
+      streamingText=""
+      liveTools={[]}
+      onSend={() => Promise.resolve()}
+      onStop={noop}
       {...extra}
     />
   );
@@ -328,6 +356,16 @@ export function renderShotScene(id: ShotSceneId): JSX.Element {
           initialConfirmDelete
         />
       );
+    case 'ai-chat-empty':
+      return aiChatScene();
+    case 'ai-chat-tier-menu':
+      return aiChatScene({ initialTierMenuOpen: true });
+    case 'ai-chat-model-picker':
+      return aiChatScene({
+        initialModelSheetOpen: true,
+        initialModels: SHOT_AI_MODELS,
+        initialFetchedAt: SHOT_AI_CATALOG_FETCHED_AT,
+      });
   }
   return libraryScene();
 }

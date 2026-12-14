@@ -19,6 +19,7 @@ import { planSync } from '../library/syncPlan';
 import type { RemoteManifest, SyncPlan, SyncProgress, SyncResult } from '../library/syncPlan';
 import { syncErrorFa } from '../library/syncClient';
 import type { PlannerTask } from '../planner/tasks';
+import type { AiChat, AiModelOption, AiSettings } from '../ai/types';
 
 /** 64-char fake SHA-256 hex (deterministic, distinct per pair). */
 function fakeHash(pair: string): string {
@@ -568,3 +569,37 @@ export const SHOT_TASKS: PlannerTask[] = [
 ];
 
 export const SHOT_TASK_FORM: PlannerTask = taskTodayPlanned;
+
+// --- ai chat ------------------------------------------------------------------
+
+export const SHOT_AI_SETTINGS: AiSettings = {
+  provider: 'google',
+  openrouterModel: 'anthropic/claude-sonnet-4.5',
+  googleModel: 'gemini-3.5-flash-lite',
+  defaultTier: 'strict',
+  titleProvider: 'openrouter',
+  titleModel: null,
+};
+
+export const SHOT_AI_CHAT_EMPTY: AiChat = {
+  id: 'shot-chat-1',
+  title: 'گفتگوی تازه',
+  createdAt: Date.parse('2026-10-01T08:00:00.000Z'),
+  updatedAt: Date.parse('2026-10-01T08:00:00.000Z'),
+  tier: 'full',
+  messages: [],
+};
+
+/** Catalog fixture for the model-picker scene (same shape the providers return). */
+export const SHOT_AI_MODELS: AiModelOption[] = [
+  { id: 'gemini-3.5-flash-lite', label: 'Gemini 3.5 Flash-Lite', detail: '1,048,576 توکن ورودی' },
+  { id: 'gemini-3.5-flash', label: 'Gemini 3.5 Flash', detail: '1,048,576 توکن ورودی' },
+  { id: 'gemini-2.5-pro', label: 'Gemini 2.5 Pro', detail: '1,048,576 توکن ورودی' },
+  { id: 'gemini-2.5-flash', label: 'Gemini 2.5 Flash', detail: '1,048,576 توکن ورودی' },
+  { id: 'gemini-2.5-flash-lite', label: 'Gemini 2.5 Flash-Lite', detail: '1,048,576 توکن ورودی' },
+  { id: 'gemma-3-27b-it', label: 'Gemma 3 27B', detail: '131,072 توکن ورودی' },
+  { id: 'gemma-3-12b-it', label: 'Gemma 3 12B', detail: '131,072 توکن ورودی' },
+];
+
+/** Fixture catalog fetch time, about two hours before capture. */
+export const SHOT_AI_CATALOG_FETCHED_AT = Date.now() - 2 * 3600000;

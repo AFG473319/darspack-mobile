@@ -49,7 +49,7 @@ import {
 } from 'lucide-react-native';
 import { summarizeToolResult, type ToolResultSummary } from '../ai/toolSummary';
 import { TOOL_MAP } from '../ai/tools';
-import type { AiAccessTier, AiChat, AiChatMessage, AiProviderId, AiSettings } from '../ai/types';
+import type { AiAccessTier, AiChat, AiChatMessage, AiModelOption, AiProviderId, AiSettings } from '../ai/types';
 import type { PickedSource } from '../library/files';
 import { pickFiles } from '../library/files';
 import { alignFor, ltr } from './bidi';
@@ -84,6 +84,11 @@ export interface AiChatScreenProps {
   /** Import attachments, append the user message and start the run (App). */
   onSend: (text: string, attachments: readonly PickedSource[]) => Promise<void>;
   onStop: () => void;
+  /** Screenshot-harness fixtures for the initially-open surfaces. */
+  initialTierMenuOpen?: boolean;
+  initialModelSheetOpen?: boolean;
+  initialModels?: readonly AiModelOption[];
+  initialFetchedAt?: number;
 }
 
 interface Step {
@@ -201,8 +206,8 @@ export function AiChatScreen(props: AiChatScreenProps): JSX.Element {
 
   const [draft, setDraft] = useState('');
   const [staged, setStaged] = useState<PickedSource[]>([]);
-  const [tierMenuOpen, setTierMenuOpen] = useState(false);
-  const [modelSheetOpen, setModelSheetOpen] = useState(false);
+  const [tierMenuOpen, setTierMenuOpen] = useState(props.initialTierMenuOpen ?? false);
+  const [modelSheetOpen, setModelSheetOpen] = useState(props.initialModelSheetOpen ?? false);
   const [sendError, setSendError] = useState<string | null>(null);
   const [newChatNotice, setNewChatNotice] = useState(false);
   const newChatNoticeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -581,6 +586,8 @@ export function AiChatScreen(props: AiChatScreenProps): JSX.Element {
       <ModelPickerSheet
         visible={modelSheetOpen}
         settings={settings}
+        initialModels={props.initialModels}
+        initialFetchedAt={props.initialFetchedAt}
         onSelect={(provider, model) => {
           props.onModelChange(provider, model);
           setModelSheetOpen(false);
