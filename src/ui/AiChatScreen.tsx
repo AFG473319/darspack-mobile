@@ -10,7 +10,8 @@
  * screen); this screen only sends text/attachments, shows streaming
  * text and live steps, and offers Stop. The access tier is chosen
  * from the composer's upward menu; files are attached with the
- * paperclip and imported by App before the message is sent.
+ * paperclip and imported by App before the message is sent. The
+ * header's model pill opens the model picker sheet.
  */
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { JSX } from 'react';
@@ -33,6 +34,7 @@ import {
   Bot,
   Check,
   ChevronDown,
+  ChevronLeft,
   ChevronRight,
   ChevronUp,
   History,
@@ -296,7 +298,11 @@ export function AiChatScreen(props: AiChatScreenProps): JSX.Element {
       behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
     >
       <View style={styles.header}>
-        <Pressable accessibilityLabel="بازگشت" onPress={props.onBack} style={styles.headerButton}>
+        <Pressable
+          accessibilityLabel="بازگشت"
+          onPress={props.onBack}
+          style={({ pressed }) => [styles.headerButton, pressed ? styles.headerButtonPressed : null]}
+        >
           <ChevronRight size={22} color={theme.text} strokeWidth={2.2} />
         </Pressable>
         <Pressable
@@ -318,7 +324,23 @@ export function AiChatScreen(props: AiChatScreenProps): JSX.Element {
             </View>
           </View>
         </Pressable>
-        <Pressable accessibilityLabel="گفتگوهای قبلی" onPress={props.onOpenHistory} style={styles.headerButton}>
+        <Pressable
+          accessibilityLabel="گفتگوی تازه"
+          disabled={props.running}
+          onPress={pressNewChat}
+          style={({ pressed }) => [
+            styles.headerButton,
+            isEmptyChat ? styles.headerButtonDimmed : null,
+            pressed ? styles.headerButtonPressed : null,
+          ]}
+        >
+          <Plus size={20} color={theme.text} strokeWidth={2.2} />
+        </Pressable>
+        <Pressable
+          accessibilityLabel="گفتگوهای قبلی"
+          onPress={props.onOpenHistory}
+          style={({ pressed }) => [styles.headerButton, pressed ? styles.headerButtonPressed : null]}
+        >
           <History size={19} color={theme.text} strokeWidth={2} />
         </Pressable>
       </View>
@@ -335,26 +357,29 @@ export function AiChatScreen(props: AiChatScreenProps): JSX.Element {
         {turns.length === 0 && !showTrailing ? (
           <FadeRise>
             <View style={styles.empty}>
-              <View style={styles.emptyRule} />
-              <Sparkles size={26} color={theme.accent} strokeWidth={1.8} />
+              <View style={styles.emptyIconWrap}>
+                <Sparkles size={26} color={theme.accent} strokeWidth={1.8} />
+              </View>
               <Text style={styles.emptyTitle}>دستیار کتابخانهٔ درس‌پک</Text>
               <Text style={styles.emptyHint}>
-                کتابخانه‌ات را جست‌وجو می‌کند، متن فایل‌ها را می‌خواند و دسته‌بندی‌شان می‌کند. با
-                گیرهٔ کاغذ می‌توانی فایل تازه پیوست کنی تا به کتابخانه افزوده شود؛ سطح دسترسی را هم از
-                نوار نوشتن می‌شود عوض کرد.
+                کتابخانه‌ات را جست‌وجو می‌کند، متن فایل‌ها را می‌خواند و دسته‌بندی‌شان می‌کند. فایل
+                تازه را هم با گیرهٔ کاغذ می‌توانی پیوست کنی تا به کتابخانه افزوده شود.
               </Text>
+              <Text style={styles.suggestionsLabel}>پیشنهاد برای شروع</Text>
               <View style={styles.suggestionWrap}>
                 {SUGGESTIONS.map((s) => (
                   <Pressable
                     key={s}
                     accessibilityRole="button"
+                    accessibilityLabel={s}
                     disabled={props.running}
                     onPress={() => void props.onSend(s, []).catch((e: unknown) => {
                       setSendError(e instanceof Error ? e.message : String(e));
                     })}
-                    style={styles.suggestionRow}
+                    style={({ pressed }) => [styles.suggestionRow, pressed ? styles.suggestionRowPressed : null]}
                   >
                     <Text style={styles.suggestionText}>{s}</Text>
+                    <ChevronLeft size={16} color={theme.faint} strokeWidth={2.2} />
                   </Pressable>
                 ))}
               </View>
@@ -447,9 +472,12 @@ export function AiChatScreen(props: AiChatScreenProps): JSX.Element {
                   <View style={[styles.tierMenuIcon, { backgroundColor: active ? theme.accentDim : theme.surface2 }]}>
                     <TierIcon tier={tier} size={16} color={tierColor(tier, theme)} />
                   </View>
-                  <Text style={[styles.tierMenuLabel, active ? styles.tierMenuLabelActive : null]}>
-                    {TIER_META[tier].label}
-                  </Text>
+                  <View style={styles.tierMenuTextWrap}>
+                    <Text style={[styles.tierMenuLabel, active ? styles.tierMenuLabelActive : null]}>
+                      {TIER_META[tier].label}
+                    </Text>
+                    <Text style={styles.tierMenuHint} numberOfLines={2}>{TIER_META[tier].hint}</Text>
+                  </View>
                   {active ? <Check size={16} color={theme.accent} strokeWidth={2.4} /> : null}
                 </Pressable>
               );
@@ -478,25 +506,40 @@ export function AiChatScreen(props: AiChatScreenProps): JSX.Element {
         ) : null}
 
         <View style={styles.chatbox}>
-          <TextInput
-            value={draft}
-            onChangeText={setDraft}
-            placeholder="از دستیار بپرسید…"
-            placeholderTextColor={theme.faint}
-            multiline
-            textAlign="right"
-            style={styles.composerInput}
-            onSubmitEditing={() => void send()}
-          />
+          <View style={styles.inputRow}>
+            <TextInput
+              value={draft}
+              onChangeText={setDraft}
+              placeholder="از دستیار بپرسید…"
+              placeholderTextColor={theme.faint}
+              multiline
+              textAlign="right"
+              textAlignVertical="top"
+              style={styles.composerInput}
+              onSubmitEditing={() => void send()}
+            />
+            {props.running ? (
+              <Pressable accessibilityLabel="توقف دستیار" onPress={props.onStop} style={[styles.sendButton, styles.stopButton]}>
+                <Square size={16} color={theme.danger} strokeWidth={2.2} />
+              </Pressable>
+            ) : (
+              <Animated.View style={sendPop}>
+                <Pressable
+                  accessibilityLabel="ارسال"
+                  disabled={(!draft.trim() && staged.length === 0) || sending}
+                  onPress={() => void send()}
+                  style={[styles.sendButton, !draft.trim() && staged.length === 0 ? styles.sendButtonDisabled : null]}
+                >
+                  <Send
+                    size={17}
+                    color={!draft.trim() && staged.length === 0 ? theme.faint : theme.onAccent}
+                    strokeWidth={2.2}
+                  />
+                </Pressable>
+              </Animated.View>
+            )}
+          </View>
           <View style={styles.chatboxActions}>
-            <Pressable
-              accessibilityLabel="گفتگوی تازه"
-              disabled={props.running}
-              onPress={pressNewChat}
-              style={[styles.composerIconButton, isEmptyChat ? styles.composerIconButtonDimmed : null]}
-            >
-              <Plus size={19} color={theme.muted} strokeWidth={2.2} />
-            </Pressable>
             <Animated.View style={attachPop}>
               <Pressable
                 accessibilityLabel="پیوست کردن فایل"
@@ -531,22 +574,6 @@ export function AiChatScreen(props: AiChatScreenProps): JSX.Element {
               </Animated.View>
             </Pressable>
             <View style={styles.actionsSpacer} />
-            {props.running ? (
-              <Pressable accessibilityLabel="توقف دستیار" onPress={props.onStop} style={[styles.sendButton, styles.stopButton]}>
-                <Square size={16} color={theme.danger} strokeWidth={2.2} />
-              </Pressable>
-            ) : (
-              <Animated.View style={sendPop}>
-                <Pressable
-                  accessibilityLabel="ارسال"
-                  disabled={(!draft.trim() && staged.length === 0) || sending}
-                  onPress={() => void send()}
-                  style={[styles.sendButton, !draft.trim() && staged.length === 0 ? styles.sendButtonDisabled : null]}
-                >
-                  <Send size={17} color={theme.onAccent} strokeWidth={2.2} />
-                </Pressable>
-              </Animated.View>
-            )}
           </View>
         </View>
       </View>
@@ -664,7 +691,15 @@ function createStyles(theme: ThemeTokens) {
       borderBottomColor: theme.borderSoft,
       borderBottomWidth: 1,
     },
-    headerButton: { width: 42, height: 42, alignItems: 'center', justifyContent: 'center' },
+    headerButton: {
+      width: 44,
+      height: 44,
+      borderRadius: theme.radius.pill,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    headerButtonPressed: { backgroundColor: theme.surface2 },
+    headerButtonDimmed: { opacity: 0.4 },
     headerModelButton: {
       flex: 1,
       minHeight: 48,
@@ -716,10 +751,17 @@ function createStyles(theme: ThemeTokens) {
     empty: {
       alignItems: 'center',
       gap: theme.spacing.sm,
-      paddingTop: theme.spacing.xl,
+      paddingTop: theme.spacing.lg,
       paddingHorizontal: theme.spacing.sm,
     },
-    emptyRule: { width: 36, height: 3, borderRadius: 2, backgroundColor: theme.accent },
+    emptyIconWrap: {
+      width: 56,
+      height: 56,
+      borderRadius: theme.radius.pill,
+      backgroundColor: theme.accentDim,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
     emptyTitle: {
       color: theme.text,
       fontFamily: theme.font.semiBold,
@@ -733,14 +775,31 @@ function createStyles(theme: ThemeTokens) {
       lineHeight: 23,
       textAlign: 'center',
     },
-    suggestionWrap: { alignSelf: 'stretch', gap: theme.spacing.xs, marginTop: theme.spacing.md },
+    suggestionsLabel: {
+      alignSelf: 'stretch',
+      color: theme.muted,
+      fontFamily: theme.font.medium,
+      fontSize: 12.5,
+      lineHeight: 21,
+      textAlign: 'right',
+      marginTop: theme.spacing.md,
+    },
+    suggestionWrap: { alignSelf: 'stretch', gap: theme.spacing.xs, marginTop: theme.spacing.xs },
     suggestionRow: {
+      flexDirection: 'row-reverse',
+      alignItems: 'center',
+      gap: theme.spacing.sm,
+      minHeight: 52,
       backgroundColor: theme.surface,
+      borderWidth: 1,
+      borderColor: theme.borderSoft,
       borderRadius: theme.radius.md,
       paddingHorizontal: theme.spacing.md,
       paddingVertical: theme.spacing.sm,
     },
+    suggestionRowPressed: { backgroundColor: theme.surface2 },
     suggestionText: {
+      flex: 1,
       color: theme.text,
       fontFamily: theme.font.regular,
       fontSize: 13,
@@ -857,9 +916,11 @@ function createStyles(theme: ThemeTokens) {
     },
     tierMenu: {
       position: 'absolute',
-      bottom: 118,
-      right: theme.spacing.lg,
-      width: 200,
+      bottom: '100%',
+      marginBottom: theme.spacing.sm,
+      right: theme.spacing.md,
+      width: 264,
+      maxWidth: '85%',
       backgroundColor: theme.surface,
       borderRadius: theme.radius.lg,
       borderWidth: 1,
@@ -888,14 +949,22 @@ function createStyles(theme: ThemeTokens) {
       alignItems: 'center',
       justifyContent: 'center',
     },
+    tierMenuTextWrap: { flex: 1 },
     tierMenuLabel: {
-      flex: 1,
       color: theme.muted,
       fontFamily: theme.font.medium,
       fontSize: 13,
       textAlign: 'right',
     },
     tierMenuLabelActive: { color: theme.text },
+    tierMenuHint: {
+      color: theme.faint,
+      fontFamily: theme.font.regular,
+      fontSize: 11.5,
+      lineHeight: 18,
+      textAlign: 'right',
+      marginTop: 1,
+    },
     stagedRow: {
       flexDirection: 'row-reverse',
       flexWrap: 'wrap',
@@ -926,12 +995,21 @@ function createStyles(theme: ThemeTokens) {
       borderRadius: theme.radius.lg,
       paddingHorizontal: theme.spacing.sm,
       paddingTop: theme.spacing.xs,
-      paddingBottom: 4,
+      paddingBottom: theme.spacing.xs,
+    },
+    inputRow: {
+      flexDirection: 'row-reverse',
+      alignItems: 'flex-end',
+      gap: theme.spacing.sm,
     },
     chatboxActions: {
       flexDirection: 'row-reverse',
       alignItems: 'center',
       gap: theme.spacing.xs,
+      borderTopColor: theme.borderSoft,
+      borderTopWidth: 1,
+      marginTop: theme.spacing.xs,
+      paddingTop: theme.spacing.xs,
     },
     actionsSpacer: { flex: 1 },
     composerIconButton: {
@@ -942,7 +1020,6 @@ function createStyles(theme: ThemeTokens) {
       justifyContent: 'center',
     },
     composerIconButtonActive: { backgroundColor: theme.accentDim },
-    composerIconButtonDimmed: { opacity: 0.4 },
     newChatNotice: {
       flexDirection: 'row-reverse',
       alignItems: 'center',
@@ -962,11 +1039,12 @@ function createStyles(theme: ThemeTokens) {
       textAlign: 'right',
     },
     composerInput: {
-      width: '100%',
-      minHeight: 42,
-      maxHeight: 110,
+      flex: 1,
+      minHeight: 44,
+      maxHeight: 120,
       paddingHorizontal: theme.spacing.xs,
-      paddingVertical: theme.spacing.xs,
+      paddingTop: theme.spacing.sm,
+      paddingBottom: theme.spacing.xs,
       color: theme.text,
       fontFamily: theme.font.regular,
       fontSize: 14,
@@ -988,14 +1066,15 @@ function createStyles(theme: ThemeTokens) {
       fontSize: 12,
     },
     sendButton: {
-      width: 38,
-      height: 38,
+      width: 40,
+      height: 40,
+      marginBottom: 2,
       borderRadius: theme.radius.pill,
       backgroundColor: theme.accent,
       alignItems: 'center',
       justifyContent: 'center',
     },
-    sendButtonDisabled: { opacity: 0.4 },
+    sendButtonDisabled: { backgroundColor: theme.surface2 },
     stopButton: { backgroundColor: theme.dangerBg },
   });
 }
