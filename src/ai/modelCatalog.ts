@@ -109,10 +109,14 @@ function keyFingerprint(apiKey: string | null): string {
   return `k${apiKey.length}-${(hash >>> 0).toString(36)}`;
 }
 
+export type ModelCatalogChange = 'stored' | 'invalidated';
+
 export interface ModelCatalogStore {
   get(provider: AiProviderId, apiKey: string | null, opts?: { forceRefresh?: boolean }): Promise<ModelCatalogResult>;
   peek(provider: AiProviderId): ModelCatalogEntry | null;
   invalidate(provider: AiProviderId): Promise<void>;
+  /** Observe cache writes/invalidations for one provider; returns an unsubscribe fn. */
+  subscribe(provider: AiProviderId, listener: (change: ModelCatalogChange) => void): () => void;
 }
 
 export function createModelCatalogStore(deps: ModelCatalogDeps): ModelCatalogStore {
@@ -121,6 +125,17 @@ export function createModelCatalogStore(deps: ModelCatalogDeps): ModelCatalogSto
   const memory = new Map<AiProviderId, ModelCatalogEntry>();
   const persistedLoaded = new Set<AiProviderId>();
   const inFlight = new Map<string, Promise<ModelCatalogResult>>();
+  const listeners = new Map<AiProviderId, Set<(change: ModelCatalogChange) => void>>();
+
+  const notify = (provider: AiProviderId, change: ModelCatalogChange): void => {
+    for (const listener of listeners.get(provider) ?? []) {
+      try {
+        listener(change);
+      } catch {
+        // A broken listener must not break the cache write.
+      }
+    }
+  };
 
   const loadPersisted = async (provider: AiProviderId): Promise<ModelCatalogEntry | null> => {
     if (memory.has(provider)) return memory.get(provider) ?? null;
@@ -137,6 +152,7 @@ export function createModelCatalogStore(deps: ModelCatalogDeps): ModelCatalogSto
 
   const store = (provider: AiProviderId, entry: ModelCatalogEntry): void => {
     memory.set(provider, entry);
+    notify(provider, 'stored');
     void deps.storage
       .setItem(KEYS[provider], JSON.stringify(entry))
       .catch(() => undefined);
@@ -189,6 +205,18 @@ export function createModelCatalogStore(deps: ModelCatalogDeps): ModelCatalogSto
       } catch {
         // Best-effort: the in-memory entry is already gone.
       }
+      notify(provider, 'invalidated');
+    },
+    subscribe: (provider, listener) => {
+      let set = listeners.get(provider);
+      if (!set) {
+        set = new Set();
+        listeners.set(provider, set);
+      }
+      set.add(listener);
+      return () => {
+        set.delete(listener);
+      };
     },
   };
 }
@@ -216,4 +244,11 @@ export function peekModelCatalog(provider: AiProviderId): ModelCatalogEntry | nu
 
 export function invalidateModelCatalog(provider: AiProviderId): Promise<void> {
   return defaultStore.invalidate(provider);
+}
+
+export function subscribeModelCatalog(
+  provider: AiProviderId,
+  listener: (change: ModelCatalogChange) => void,
+): () => void {
+  return defaultStore.subscribe(provider, listener);
 }

@@ -195,6 +195,22 @@ describe('model catalog store', () => {
     expect(calls).toBe(2);
   });
 
+  it('notifies subscribers when an entry is stored and when it is invalidated', async () => {
+    const { storage } = fakeStorage();
+    const store = createModelCatalogStore({
+      storage,
+      now: () => 1000,
+      fetchModels: async () => MODELS,
+    });
+    const events: string[] = [];
+    const unsubscribe = store.subscribe('openrouter', (change) => events.push(change));
+    await store.get('openrouter', 'k');
+    await store.invalidate('openrouter');
+    unsubscribe();
+    await store.get('openrouter', 'k');
+    expect(events).toEqual(['stored', 'invalidated']);
+  });
+
   it('invalidate clears memory and storage so the next get refetches', async () => {
     const { map, storage } = fakeStorage();
     let calls = 0;

@@ -7,7 +7,12 @@
  * key) without retriggering loads on every render.
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { getModelCatalog, peekModelCatalog, type ModelCatalogEntry } from '../ai/modelCatalog';
+import {
+  getModelCatalog,
+  peekModelCatalog,
+  subscribeModelCatalog,
+  type ModelCatalogEntry,
+} from '../ai/modelCatalog';
 import type { AiProviderId } from '../ai/types';
 
 export interface ModelCatalogState {
@@ -83,6 +88,23 @@ export function useModelCatalog(
     return () => {
       cancelled = true;
     };
+  }, [provider, load, enabled]);
+
+  // Stay in sync with other consumers of the shared cache: adopt a
+  // list another picker just fetched, and reload from scratch when
+  // the cache is invalidated (e.g. the provider key changed).
+  useEffect(() => {
+    if (!enabled) return undefined;
+    return subscribeModelCatalog(provider, (change) => {
+      if (change === 'stored') {
+        const peeked = peekModelCatalog(provider);
+        if (peeked) setEntry(peeked);
+        return;
+      }
+      setEntry(null);
+      setError(null);
+      void load(false, () => !aliveRef.current);
+    });
   }, [provider, load, enabled]);
 
   const refresh = useCallback(() => {
