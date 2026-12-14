@@ -141,21 +141,21 @@ describe('model catalog store', () => {
   it('shares one in-flight fetch between concurrent callers', async () => {
     const { storage } = fakeStorage();
     let calls = 0;
-    let release: ((models: AiModelOption[]) => void) | null = null;
+    const flight: { resolve: ((models: AiModelOption[]) => void) | null } = { resolve: null };
     const store = createModelCatalogStore({
       storage,
       now: () => 1000,
       fetchModels: () => {
         calls += 1;
         return new Promise<AiModelOption[]>((resolve) => {
-          release = resolve;
+          flight.resolve = resolve;
         });
       },
     });
     const a = store.get('openrouter', 'k');
     const b = store.get('openrouter', 'k');
     for (let i = 0; i < 20 && calls === 0; i += 1) await Promise.resolve();
-    release?.(MODELS);
+    flight.resolve?.(MODELS);
     const [ra, rb] = await Promise.all([a, b]);
     expect(calls).toBe(1);
     expect(ra.models).toEqual(MODELS);
