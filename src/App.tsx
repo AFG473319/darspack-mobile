@@ -120,6 +120,7 @@ import {
 import { runAgentTurn, type AgentEvent } from './ai/agent';
 import { loadAiChats, saveAiChats, autoTitle, settleDanglingToolCalls } from './ai/chatStore';
 import { loadApiKey, saveApiKey } from './ai/keyStore';
+import { invalidateModelCatalog } from './ai/modelCatalog';
 import { createLibraryToolExecutor, describeToolAction, type AiToolContext } from './ai/libraryTools';
 import { generateChatTitle } from './ai/providers';
 import { TOOL_MAP } from './ai/tools';
@@ -2164,6 +2165,8 @@ function AppShell(): JSX.Element {
               },
               onSaveKey: async (provider, key) => {
                 await saveApiKey(provider, key);
+                // A changed key can expose a different model list.
+                await invalidateModelCatalog(provider);
                 setAiKeyPresent((prev) => ({ ...prev, [provider]: Boolean(key && key.trim()) }));
               },
             }}

@@ -1,0 +1,92 @@
+/**
+ * React binding for the shared model catalog (see ai/modelCatalog):
+ * shows the cached list instantly when one exists, refreshes it in
+ * the background once it is stale, and only blocks on the network
+ * when nothing is cached yet. `getKey` is kept in a ref so callers
+ * can pass a fresh closure (e.g. one preferring a just-typed draft
+ * key) without retriggering loads on every render.
+ */
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { getModelCatalog, peekModelCatalog, type ModelCatalogEntry } from '../ai/modelCatalog';
+import type { AiProviderId } from '../ai/types';
+
+export interface ModelCatalogState {
+  models: ModelCatalogEntry['models'] | null;
+  fetchedAt: number | null;
+  /** True while the first (uncached) load is running. */
+  loading: boolean;
+  /** True while a background/forced refresh runs with a list on screen. */
+  refreshing: boolean;
+  error: string | null;
+  refresh: () => void;
+}
+
+export function useModelCatalog(
+  provider: AiProviderId,
+  getKey: () => Promise<string | null>,
+): ModelCatalogState {
+  const getKeyRef = useRef(getKey);
+  getKeyRef.current = getKey;
+  const aliveRef = useRef(true);
+  useEffect(() => () => {
+    aliveRef.current = false;
+  }, []);
+
+  const [entry, setEntry] = useState<ModelCatalogEntry | null>(() => peekModelCatalog(provider));
+  const [loading, setLoading] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const load = useCallback(
+    async (forceRefresh: boolean, cancelled: () => boolean): Promise<void> => {
+      setError(null);
+      if (forceRefresh || peekModelCatalog(provider)) {
+        setRefreshing(true);
+      } else {
+        setLoading(true);
+      }
+      try {
+        const apiKey = await getKeyRef.current();
+        const result = await getModelCatalog(provider, apiKey, { forceRefresh });
+        if (cancelled()) return;
+        setEntry({ fetchedAt: result.fetchedAt, models: result.models });
+        if (!result.fresh) {
+          setError('به‌روزرسانی فهرست مدل‌ها ناموفق بود؛ فهرست قبلی نشان داده می‌شود.');
+        }
+      } catch (e) {
+        if (cancelled()) return;
+        setError(e instanceof Error ? e.message : 'دریافت فهرست مدل‌ها ناموفق بود.');
+      } finally {
+        if (!cancelled()) {
+          setLoading(false);
+          setRefreshing(false);
+        }
+      }
+    },
+    [provider],
+  );
+
+  useEffect(() => {
+    let cancelled = false;
+    const cached = peekModelCatalog(provider);
+    setEntry(cached);
+    setError(null);
+    void load(false, () => cancelled);
+    return () => {
+      cancelled = true;
+    };
+  }, [provider, load]);
+
+  const refresh = useCallback(() => {
+    void load(true, () => !aliveRef.current);
+  }, [load]);
+
+  return {
+    models: entry?.models ?? null,
+    fetchedAt: entry?.fetchedAt ?? null,
+    loading,
+    refreshing,
+    error,
+    refresh,
+  };
+}
