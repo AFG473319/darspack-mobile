@@ -30,7 +30,7 @@ import type { FileIssue } from '../core/dedupe';
 import { CheckCheck, ChevronLeft, FileUp, FolderOpen, Pencil, Plus, Search, Settings as SettingsIcon, SlidersHorizontal, Sparkles, Trash2, X } from 'lucide-react-native';
 import { FileRow } from './FileRow';
 import { AnimatedPressable, FadeRise } from './motion';
-import { SectionSwitch } from './SectionSwitch';
+import { SECTION_SWITCH_HEIGHT, SectionSwitch } from './SectionSwitch';
 import { SelectionDock } from './SelectionDock';
 import { FilterSheet } from './FilterSheet';
 import type { SubjectFilter } from './FilterSheet';
@@ -64,6 +64,18 @@ export interface LibraryScreenProps {
   initialFilterOpen?: boolean;
   initialAddPanelOpen?: boolean;
   initialSelectedIds?: readonly number[];
+  /**
+   * Whether this section is the visible one. An inactive section
+   * ignores hardware back; omitted in previews (treated as active).
+   */
+  active?: boolean;
+  /**
+   * Reserve the section-switch slot without rendering the switch:
+   * the app shell draws one shared switch over both home sections.
+   */
+  hideSectionSwitch?: boolean;
+  /** Reports the reserved slot's Y offset within this screen. */
+  onSectionSwitchLayout?: (y: number) => void;
 }
 
 function fa(n: number): string {
@@ -137,6 +149,9 @@ export function LibraryScreen({
   initialFilterOpen,
   initialAddPanelOpen,
   initialSelectedIds,
+  active = true,
+  hideSectionSwitch = false,
+  onSectionSwitchLayout,
 }: LibraryScreenProps): JSX.Element {
   const { theme } = useTheme();
   const styles = useMemo(() => createStyles(theme), [theme]);
@@ -214,13 +229,13 @@ export function LibraryScreen({
   // Back with the filter sheet open only closes the sheet — it must
   // never fall through to the app-level handler and exit the app.
   useEffect(() => {
-    if (!filterOpen) return;
+    if (!filterOpen || !active) return;
     const subscription = BackHandler.addEventListener('hardwareBackPress', () => {
       setFilterOpen(false);
       return true;
     });
     return () => subscription.remove();
-  }, [filterOpen]);
+  }, [filterOpen, active]);
 
   // Multi-selection: long-press a row to enter, taps toggle. Hardware
   // back exits selection mode (never the app from here).
@@ -229,6 +244,7 @@ export function LibraryScreen({
       endScrub();
       return;
     }
+    if (!active) return undefined;
     const subscription = BackHandler.addEventListener('hardwareBackPress', () => {
       setSelectionMode(false);
       setSelectedIds(new Set());
@@ -236,7 +252,7 @@ export function LibraryScreen({
     });
     return () => subscription.remove();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selectionMode]);
+  }, [selectionMode, active]);
 
   // Prune stale ids (files trashed/edited away) so the bar never counts ghosts.
   useEffect(() => {
@@ -448,13 +464,20 @@ export function LibraryScreen({
         </AnimatedPressable>
       </View>
 
-      <FadeRise delay={30} style={styles.switchMount}>
-        <SectionSwitch
-          active="library"
-          onSelect={(section) => { if (section === 'planner') onOpenPlanner(); }}
-          plannerBadge={plannerBadge}
+      {hideSectionSwitch ? (
+        <View
+          style={[styles.switchMount, styles.switchSpacer]}
+          onLayout={(event) => onSectionSwitchLayout?.(event.nativeEvent.layout.y)}
         />
-      </FadeRise>
+      ) : (
+        <FadeRise delay={30} style={styles.switchMount}>
+          <SectionSwitch
+            active="library"
+            onSelect={(section) => { if (section === 'planner') onOpenPlanner(); }}
+            plannerBadge={plannerBadge}
+          />
+        </FadeRise>
+      )}
 
       {addPanelMounted ? (
         <Animated.View
@@ -804,6 +827,9 @@ function createStyles(theme: ThemeTokens) {
     switchMount: {
       marginHorizontal: theme.spacing.lg,
       marginTop: theme.spacing.sm,
+    },
+    switchSpacer: {
+      height: SECTION_SWITCH_HEIGHT,
     },
     searchMount: {
       marginHorizontal: theme.spacing.lg,
