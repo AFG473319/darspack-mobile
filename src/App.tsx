@@ -2083,6 +2083,15 @@ function AppShell(): JSX.Element {
                 settings={aiSettings}
                 tier={chat.tier ?? aiSettings.defaultTier}
                 onTierChange={(tier) => patchAiChat(chat.id, { tier })}
+                onModelChange={(provider, model) => {
+                  setAiSettings((s) =>
+                    provider === 'openrouter'
+                      ? { ...s, provider, openrouterModel: model }
+                      : { ...s, provider, googleModel: model },
+                  );
+                  saveAiProvider(provider);
+                  saveAiModel(provider, model);
+                }}
                 onBack={goBack}
                 onOpenHistory={() => {
                   setCurrentAiChatId(chat.id);
@@ -2147,8 +2156,11 @@ function AppShell(): JSX.Element {
               },
               onModelChange: (provider, model) => {
                 setAiSettings((s) =>
-                  provider === 'openrouter' ? { ...s, openrouterModel: model } : { ...s, googleModel: model },
+                  provider === 'openrouter'
+                    ? { ...s, provider, openrouterModel: model }
+                    : { ...s, provider, googleModel: model },
                 );
+                saveAiProvider(provider);
                 saveAiModel(provider, model);
               },
               onDefaultTierChange: (tier: AiAccessTier) => {

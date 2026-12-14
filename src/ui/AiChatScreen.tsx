@@ -32,6 +32,7 @@ import {
 import {
   Bot,
   Check,
+  ChevronDown,
   ChevronRight,
   ChevronUp,
   History,
@@ -46,12 +47,13 @@ import {
 } from 'lucide-react-native';
 import { summarizeToolResult, type ToolResultSummary } from '../ai/toolSummary';
 import { TOOL_MAP } from '../ai/tools';
-import type { AiAccessTier, AiChat, AiChatMessage, AiSettings } from '../ai/types';
+import type { AiAccessTier, AiChat, AiChatMessage, AiProviderId, AiSettings } from '../ai/types';
 import type { PickedSource } from '../library/files';
 import { pickFiles } from '../library/files';
 import { alignFor, ltr } from './bidi';
 import { FadeRise, usePop, useReducedMotion } from './motion';
 import { MarkdownText } from './MarkdownText';
+import { ModelPickerSheet } from './ModelPickerSheet';
 import { TIER_META, TIER_ORDER } from './tierMeta';
 import { useTheme } from './ThemeContext';
 import type { ThemeTokens } from './theme';
@@ -67,6 +69,8 @@ export interface AiChatScreenProps {
   settings: AiSettings;
   tier: AiAccessTier;
   onTierChange: (tier: AiAccessTier | null) => void;
+  /** Switch the active provider/model (applies from the next run). */
+  onModelChange: (provider: AiProviderId, model: string | null) => void;
   onBack: () => void;
   onOpenHistory: () => void;
   onNewChat: () => void;
@@ -196,6 +200,7 @@ export function AiChatScreen(props: AiChatScreenProps): JSX.Element {
   const [draft, setDraft] = useState('');
   const [staged, setStaged] = useState<PickedSource[]>([]);
   const [tierMenuOpen, setTierMenuOpen] = useState(false);
+  const [modelSheetOpen, setModelSheetOpen] = useState(false);
   const [sendError, setSendError] = useState<string | null>(null);
   const [newChatNotice, setNewChatNotice] = useState(false);
   const newChatNoticeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -294,12 +299,25 @@ export function AiChatScreen(props: AiChatScreenProps): JSX.Element {
         <Pressable accessibilityLabel="بازگشت" onPress={props.onBack} style={styles.headerButton}>
           <ChevronRight size={22} color={theme.text} strokeWidth={2.2} />
         </Pressable>
-        <View style={styles.headerTextWrap}>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={`مدل گفتگو: ${providerLabel}${modelLabel ? `، ${modelLabel}` : '، مدلی انتخاب نشده است'}؛ برای تغییر مدل لمس کنید`}
+          accessibilityState={{ expanded: modelSheetOpen }}
+          onPress={() => setModelSheetOpen(true)}
+          style={({ pressed }) => [styles.headerModelButton, pressed ? styles.headerModelButtonPressed : null]}
+        >
           <Text style={styles.headerTitle} numberOfLines={1}>{chat.title}</Text>
-          <Text style={styles.headerSub} numberOfLines={1}>
-            {`${providerLabel} · ${modelLabel ? ltr(modelLabel) : 'مدلی انتخاب نشده است'}`}
-          </Text>
-        </View>
+          <View style={styles.headerModelRow}>
+            <View style={styles.modelPill}>
+              <Text style={styles.headerSub} numberOfLines={1}>{providerLabel}</Text>
+              <Text style={styles.headerSub}>·</Text>
+              <Text style={styles.headerModel} numberOfLines={1}>
+                {modelLabel ? ltr(modelLabel) : 'مدلی انتخاب نشده است'}
+              </Text>
+              <ChevronDown size={13} color={theme.muted} strokeWidth={2.2} />
+            </View>
+          </View>
+        </Pressable>
         <Pressable accessibilityLabel="گفتگوهای قبلی" onPress={props.onOpenHistory} style={styles.headerButton}>
           <History size={19} color={theme.text} strokeWidth={2} />
         </Pressable>
@@ -532,6 +550,20 @@ export function AiChatScreen(props: AiChatScreenProps): JSX.Element {
           </View>
         </View>
       </View>
+
+      <ModelPickerSheet
+        visible={modelSheetOpen}
+        settings={settings}
+        onSelect={(provider, model) => {
+          props.onModelChange(provider, model);
+          setModelSheetOpen(false);
+        }}
+        onClose={() => setModelSheetOpen(false)}
+        onOpenSettings={() => {
+          setModelSheetOpen(false);
+          props.onOpenSettings();
+        }}
+      />
     </KeyboardAvoidingView>
   );
 }
@@ -633,18 +665,47 @@ function createStyles(theme: ThemeTokens) {
       borderBottomWidth: 1,
     },
     headerButton: { width: 42, height: 42, alignItems: 'center', justifyContent: 'center' },
-    headerTextWrap: { flex: 1, paddingHorizontal: theme.spacing.sm },
+    headerModelButton: {
+      flex: 1,
+      minHeight: 48,
+      justifyContent: 'center',
+      paddingHorizontal: theme.spacing.sm,
+      borderRadius: theme.radius.md,
+      gap: 2,
+    },
+    headerModelButtonPressed: { backgroundColor: theme.surface2 },
     headerTitle: {
       color: theme.text,
       fontFamily: theme.font.semiBold,
       fontSize: 15,
       textAlign: 'right',
     },
+    headerModelRow: {
+      flexDirection: 'row-reverse',
+      alignSelf: 'stretch',
+    },
+    modelPill: {
+      flexDirection: 'row-reverse',
+      alignItems: 'center',
+      gap: 4,
+      maxWidth: '100%',
+      backgroundColor: theme.surface2,
+      borderRadius: theme.radius.pill,
+      paddingHorizontal: theme.spacing.sm,
+      paddingVertical: 3,
+    },
     headerSub: {
       color: theme.muted,
       fontFamily: theme.font.regular,
       fontSize: 11,
       textAlign: 'right',
+    },
+    headerModel: {
+      flexShrink: 1,
+      color: theme.text,
+      fontFamily: theme.font.regular,
+      fontSize: 11,
+      textAlign: 'left',
     },
     messages: {
       paddingHorizontal: theme.spacing.md,

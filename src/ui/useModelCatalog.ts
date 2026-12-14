@@ -24,6 +24,7 @@ export interface ModelCatalogState {
 export function useModelCatalog(
   provider: AiProviderId,
   getKey: () => Promise<string | null>,
+  enabled: boolean = true,
 ): ModelCatalogState {
   const getKeyRef = useRef(getKey);
   getKeyRef.current = getKey;
@@ -71,11 +72,18 @@ export function useModelCatalog(
     const cached = peekModelCatalog(provider);
     setEntry(cached);
     setError(null);
+    if (!enabled) {
+      setLoading(false);
+      setRefreshing(false);
+      return () => {
+        cancelled = true;
+      };
+    }
     void load(false, () => cancelled);
     return () => {
       cancelled = true;
     };
-  }, [provider, load]);
+  }, [provider, load, enabled]);
 
   const refresh = useCallback(() => {
     void load(true, () => !aliveRef.current);
