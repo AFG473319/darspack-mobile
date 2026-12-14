@@ -74,7 +74,7 @@ export function ModelPickerSheet(props: ModelPickerSheetProps): JSX.Element {
   const getKey = useCallback(() => loadApiKey(provider), [provider]);
   const hasFixture = props.initialModels !== undefined;
   const catalog = useModelCatalog(provider, getKey, props.visible && !hasFixture);
-  const models = hasFixture ? props.initialModels : catalog.models;
+  const models = hasFixture ? (props.initialModels ?? null) : catalog.models;
   const fetchedAt = hasFixture ? (props.initialFetchedAt ?? null) : catalog.fetchedAt;
   const loading = hasFixture ? false : catalog.loading;
   const refreshing = hasFixture ? false : catalog.refreshing;
