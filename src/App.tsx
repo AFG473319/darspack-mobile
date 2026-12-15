@@ -41,7 +41,7 @@ import {
 import type { PlannerTask, TaskStore, TaskValues } from './planner/tasks';
 import { canonicalSubject, subjectChoices, hintTokensFor } from './library/classify';
 import type { BulkApplyValues, ClassifyValues } from './library/classify';
-import { buildBackupZip, parseBackupZip } from './library/backup';
+import { openBackup } from './library/backup';
 import { bytesToBase64 } from './ai/base64';
 import { extensionForMime, sniffMimeType } from './ai/mimeSniff';
 import {
@@ -57,8 +57,11 @@ import {
 import type { PickedSource } from './library/files';
 import {
   IMPORT_CANCELLED,
+  chunkPullForFile,
   copyIntoLibrary,
   eraseRecordFile,
+  exportBackupToDirectory,
+  fileRangeReader,
   hashOf,
   libraryDir,
   migrateLibrary,
@@ -69,11 +72,15 @@ import {
   isDarsPackDownloadsUri,
   pickDownloadsDirectory,
   openRecordFile,
+  openStoredFileChunks,
+  openStoredFileWriter,
   pickFiles,
   pickFolderFilesDetailed,
   isMigratingLibrary,
   reconcileLibraryFiles,
   raceWithCancellation,
+  removeStoredCopy,
+  restoreBackupEntryToStored,
   readFileBytes,
   readStoredBytes,
   recordExists,
@@ -83,8 +90,6 @@ import {
   shareRecordFile,
   storedFileFor,
   sweepOrphanedStoredFiles,
-  writeBytesToDirectory,
-  writeStoredFile,
 } from './library/files';
 import {
   applyMetaFillLocal,
@@ -97,13 +102,13 @@ import type { SyncPlan, SyncProgress, SyncResult, SyncSelection } from './librar
 import {
   MAX_SYNC_UPLOAD_BYTES,
   SyncError,
-  downloadRemoteFile,
+  downloadRemoteFileToSink,
   fetchManifest,
   isLocalSyncAddress,
   parseSyncAddress,
   postSyncMeta,
   syncErrorFa,
-  uploadLocalFile,
+  uploadLocalFileFromSource,
 } from './library/syncClient';
 import {
   loadAppSettingsDetailed,
@@ -128,12 +133,12 @@ import { runAgentTurn, type AgentEvent } from './ai/agent';
 import { loadAiChatsDetailed, saveAiChat, saveAiChats, autoTitle, settleDanglingToolCalls } from './ai/chatStore';
 import { loadApiKey, saveApiKey } from './ai/keyStore';
 import { invalidateModelCatalog } from './ai/modelCatalog';
-import { createLibraryToolExecutor, describeToolAction, type AiToolContext } from './ai/libraryTools';
+import { assertNotAborted, createLibraryToolExecutor, describeToolAction, type AiToolContext } from './ai/libraryTools';
 import { generateChatTitle } from './ai/providers';
 import { TOOL_MAP } from './ai/tools';
 import type { AiAccessTier, AiChat, AiChatMessage, AiProviderId, AiSettings, ToolCall } from './ai/types';
 import { DEFAULT_AI_SETTINGS, newAiId } from './ai/types';
-import type { ParsedBackup } from './library/backup';
+import type { OpenBackup } from './library/backup';
 import { AiChatListScreen } from './ui/AiChatListScreen';
 import { AiChatScreen, type AiLiveTool } from './ui/AiChatScreen';
 import { AiConfirmCard, AiPinCard, confirmFallbackText } from './ui/AiConfirmCard';
@@ -305,7 +310,7 @@ function AppShell(): JSX.Element {
     address: string;
     pin: string;
   } | null>(null);
-  const pendingBackupRef = useRef<Map<string, ParsedBackup>>(new Map());
+  const pendingBackupRef = useRef<Map<string, OpenBackup>>(new Map());
   const [noticeQueue, setNoticeQueue] = useState<NoticeRequest[]>([]);
   const noticeIdRef = useRef(0);
   const [downloadsConfirmOpen, setDownloadsConfirmOpen] = useState(false);
@@ -482,10 +487,6 @@ function AppShell(): JSX.Element {
     });
   }
   const catalogStore = catalogStoreRef.current;
-
-  const persist = (next: Catalog): void => {
-    catalogStore.replace(next);
-  };
 
   /** Remove stored files no record references; only when no import is running. */
   const sweepOrphansIfIdle = (): void => {
@@ -1362,19 +1363,16 @@ function AppShell(): JSX.Element {
   };
 
   /** Backup export core shared by the settings button and the AI tool. */
-  const runExportBackup = async (): Promise<{
+  const runExportBackup = async (token?: { cancelled: boolean }): Promise<{
     fileName: string;
     included: number;
     missing: number;
     taskCount: number;
   }> => {
-    const { bytes, included, missing } = await buildBackupZip(
-      catalogRef.current,
-      readStoredBytes,
-      taskStoreRef.current,
-    );
+    const catalog = catalogRef.current;
     const taskCount = taskStoreRef.current.tasks.length;
-    if (included === 0 && taskCount === 0) throw new Error('فایلی برای پشتیبان‌گیری پیدا نشد.');
+    const includedEstimate = catalog.files.filter((file) => recordExists(file)).length;
+    if (includedEstimate === 0 && taskCount === 0) throw new Error('فایلی برای پشتیبان‌گیری پیدا نشد.');
     let uri = backupUri;
     if (!uri) {
       if (!(await confirmPickBackupFolder())) throw new Error('انتخاب پوشهٔ پشتیبان لغو شد.');
@@ -1382,18 +1380,16 @@ function AppShell(): JSX.Element {
       if (!dir) throw new Error('انتخاب پوشهٔ پشتیبان لغو شد.');
       uri = dir.uri;
       setBackupUriState(uri);
-      await saveBackupUri(uri);
+      if (!(await saveBackupUri(uri))) setStorageError(SETTINGS_SAVE_ERROR);
     }
-    const stamp = new Date().toISOString().slice(0, 10);
-    const name = `darspack-backup-${stamp}.zip`;
     try {
-      const dest = await writeBytesToDirectory(uri, name, bytes, 'application/zip');
-      return { fileName: dest.name, included, missing, taskCount };
+      const result = await exportBackupToDirectory(uri, catalog, taskStoreRef.current, { token });
+      return { fileName: result.file.name, included: result.included, missing: result.missing, taskCount };
     } catch (e) {
       // The picked folder may have lost access; forget it so the
       // next export asks for the folder again.
       setBackupUriState(null);
-      await saveBackupUri(null);
+      if (!(await saveBackupUri(null))) setStorageError(SETTINGS_SAVE_ERROR);
       const message = e instanceof Error ? e.message : String(e);
       throw new Error(
         `ذخیرهٔ پشتیبان ناموفق بود؛ پوشهٔ انتخاب‌شده در دسترس نیست و دفعهٔ بعد دوباره انتخابش می‌کنی.\n\n${message.slice(0, 200)}`,
@@ -1430,51 +1426,55 @@ function AppShell(): JSX.Element {
 
   /** Restore core shared by the settings button and the AI tools. */
   const applyBackupRestore = async (
-    parsed: ParsedBackup,
+    opened: OpenBackup,
     token: { cancelled: boolean },
   ): Promise<{ restored: number; failed: number; restoredTasks: number; cancelled: boolean }> => {
-    let nextId = catalogRef.current.nextId;
+    const entryNames = new Set(opened.entries.map((entry) => entry.name));
     const restored: LibraryFile[] = [];
-    let failed = parsed.missing;
+    let failed = opened.missing;
     let cancelled = false;
-    for (const record of parsed.catalog.files) {
+    for (const record of opened.catalog.files) {
       if (token.cancelled) {
         cancelled = true;
         break;
       }
       const oldStoredName = record.storedName ?? `${record.id}-file`;
-      const data = parsed.files.get(oldStoredName);
-      if (!data) continue; // already counted in missing
-      const newId = nextId;
-      nextId += 1;
+      if (!entryNames.has(`files/${oldStoredName}`)) continue; // already counted in missing
+      const newId = catalogStore.reserveId();
       const storedName = storedNameFor(newId, originalNameOfRecord(record));
       try {
-        const dest = await writeStoredFile(storedName, Boolean(record.deletedAt), data);
+        const dest = await restoreBackupEntryToStored(
+          opened,
+          oldStoredName,
+          storedName,
+          Boolean(record.deletedAt),
+          token,
+        );
         if (record.hash) {
           const digest = await hashOf(dest);
           if (!digest || digest.toLowerCase() !== record.hash.toLowerCase()) {
-            try {
-              dest.delete();
-            } catch {
-              // Best-effort cleanup of the corrupt copy.
-            }
+            removeStoredCopy(storedName, Boolean(record.deletedAt));
             failed += 1;
             continue;
           }
         }
         const restoredRecord = { ...record, id: newId, storedName, available: true };
         restored.push(restoredRecord);
-        persist({ files: [...catalogRef.current.files, restoredRecord], nextId });
+        catalogStore.appendFiles([restoredRecord]);
       } catch {
+        if (token.cancelled) {
+          cancelled = true;
+          break;
+        }
         failed += 1;
       }
     }
     // Tasks travel as one JSON entry; merge them atomically (fresh
     // ids, existing tasks kept) once the files are done.
     let restoredTasks = 0;
-    if (!cancelled && parsed.tasks && parsed.tasks.tasks.length > 0) {
+    if (!cancelled && opened.tasks && opened.tasks.tasks.length > 0) {
       let taskNextId = taskStoreRef.current.nextId;
-      const incoming = parsed.tasks.tasks.map((task: PlannerTask) => {
+      const incoming = opened.tasks.tasks.map((task: PlannerTask) => {
         const withId: PlannerTask = { ...task, id: taskNextId };
         taskNextId += 1;
         return withId;
@@ -1485,6 +1485,7 @@ function AppShell(): JSX.Element {
         nextId: taskNextId,
       });
     }
+    sweepOrphansIfIdle();
     return { restored: restored.length, failed, restoredTasks, cancelled };
   };
 
@@ -1501,9 +1502,8 @@ function AppShell(): JSX.Element {
           if (pickedFile.size > 512 * 1024 * 1024) {
             throw new Error('فایل پشتیبان بزرگ‌تر از حد مجاز (۵۱۲ مگابایت) است.');
           }
-          const bytes = await readFileBytes(pickedFile, 512 * 1024 * 1024);
-          const parsed = parseBackupZip(bytes);
-          const { restored, failed, restoredTasks, cancelled } = await applyBackupRestore(parsed, token);
+          const opened = await openBackup(fileRangeReader(pickedFile), { token });
+          const { restored, failed, restoredTasks, cancelled } = await applyBackupRestore(opened, token);
           const taskSuffix =
             restoredTasks > 0
               ? `\n${persianDigits(String(restoredTasks))} برنامه هم بازیابی شد.`
@@ -1552,8 +1552,12 @@ function AppShell(): JSX.Element {
     );
   };
 
-  const handleSyncConnect = async (baseUrl: string, pin: string): Promise<SyncPlan> => {
-    await backfillLocalHashes();
+  const handleSyncConnect = async (
+    baseUrl: string,
+    pin: string,
+    token?: { cancelled: boolean },
+  ): Promise<SyncPlan> => {
+    await backfillLocalHashes(token);
     const remote = await fetchManifest(baseUrl, pin);
     return planSync(catalogRef.current.files, remote);
   };
@@ -1566,6 +1570,7 @@ function AppShell(): JSX.Element {
   const handleExecuteSync = async (
     selection: SyncSelection,
     onProgress: (progress: SyncProgress) => void,
+    externalSignal?: AbortSignal,
   ): Promise<SyncResult> => {
     if (isMigratingLibrary()) {
       throw new Error('انتقال کتابخانه در حال انجام است؛ کمی صبر کنید.');
@@ -1575,6 +1580,16 @@ function AppShell(): JSX.Element {
     syncTokenRef.current = token;
     syncAbortRef.current = controller;
     const signal = controller.signal;
+    const onExternalAbort = (): void => {
+      token.cancelled = true;
+      controller.abort();
+    };
+    if (externalSignal) {
+      if (externalSignal.aborted) onExternalAbort();
+      else if (typeof externalSignal.addEventListener === 'function') {
+        externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+      }
+    }
     const result: SyncResult = {
       downloaded: 0,
       uploaded: 0,
@@ -1620,34 +1635,33 @@ function AppShell(): JSX.Element {
         }
         const id = catalogStore.reserveId();
         try {
-          const bytes = await downloadRemoteFile(selection.baseUrl, selection.pin, candidate.remoteId, {
-            signal,
-          });
-          if (token.cancelled) {
-            result.cancelled = true;
-            break;
-          }
           // The record keeps the manifest's name for this file as both
           // display and original name; the stored name stays internal.
           const recordName = recordNameFrom(candidate.remote.name);
           const storedName = storedNameFor(id, recordName);
-          const dest = await writeStoredFile(storedName, false, bytes);
+          const writer = await openStoredFileWriter(storedName, false, token);
+          let dest: File;
+          try {
+            await downloadRemoteFileToSink(
+              selection.baseUrl,
+              selection.pin,
+              candidate.remoteId,
+              (chunk) => writer.write(chunk),
+              { signal },
+            );
+            dest = await writer.finish();
+          } catch (e) {
+            await writer.abort();
+            throw e;
+          }
           if (token.cancelled) {
-            try {
-              dest.delete();
-            } catch {
-              // Best-effort cleanup of the partial copy.
-            }
+            removeStoredCopy(storedName, false);
             result.cancelled = true;
             break;
           }
           const digest = await hashOf(dest);
           if (!digest || digest.toLowerCase() !== candidate.sha256) {
-            try {
-              dest.delete();
-            } catch {
-              // Best-effort cleanup of the corrupt copy.
-            }
+            removeStoredCopy(storedName, false);
             result.failed.push({
               name: candidate.name,
               reason: 'شناسهٔ محتوای فایل دریافتی با شناسهٔ روی رایانه نمی‌خواند.',
@@ -1686,8 +1700,9 @@ function AppShell(): JSX.Element {
         done += 1;
       }
 
-      // Uploads: one file in memory at a time, raw bytes + metadata.
+      // Uploads: streamed from the stored copies, raw bytes + metadata.
       if (!result.cancelled) {
+        const filesById = new Map(catalogStore.getSnapshot().files.map((f) => [f.id, f]));
         for (const candidate of selection.uploads) {
           if (token.cancelled) {
             result.cancelled = true;
@@ -1695,7 +1710,7 @@ function AppShell(): JSX.Element {
           }
           report('در حال ارسال به رایانه…', candidate.name);
           try {
-            const file = catalogRef.current.files.find((f) => f.id === candidate.localId);
+            const file = filesById.get(candidate.localId);
             if (!file || file.deletedAt) {
               result.failed.push({ name: candidate.name, reason: 'فایل در کتابخانه پیدا نشد یا پس از برنامه‌ریزی حذف شده است.' });
             } else if (normalizeHash(file.hash) !== normalizeHash(candidate.sha256)) {
@@ -1705,11 +1720,11 @@ function AppShell(): JSX.Element {
             } else if (file.size > MAX_SYNC_UPLOAD_BYTES) {
               result.failed.push({ name: candidate.name, reason: syncErrorFa('too-large') });
             } else {
-              const bytes = await readStoredBytes(file);
-              if (!bytes) {
+              const source = await openStoredFileChunks(file, token);
+              if (!source) {
                 result.failed.push({ name: candidate.name, reason: 'فایل روی گوشی پیدا نشد.' });
               } else {
-                await uploadLocalFile(
+                await uploadLocalFileFromSource(
                   selection.baseUrl,
                   selection.pin,
                   {
@@ -1719,7 +1734,7 @@ function AppShell(): JSX.Element {
                     sha256: candidate.sha256,
                     meta: metaValuesOfFile(file),
                   },
-                  bytes,
+                  { size: source.size, pull: chunkPullForFile(storedFileFor(file), token) },
                   { signal },
                 );
                 result.uploaded += 1;
@@ -1796,9 +1811,13 @@ function AppShell(): JSX.Element {
         }
       }
     } finally {
+      if (externalSignal && typeof externalSignal.removeEventListener === 'function') {
+        externalSignal.removeEventListener('abort', onExternalAbort);
+      }
       if (syncTokenRef.current === token) syncTokenRef.current = null;
       if (syncAbortRef.current === controller) syncAbortRef.current = null;
     }
+    sweepOrphansIfIdle();
     return result;
   };
 
@@ -2194,41 +2213,51 @@ function AppShell(): JSX.Element {
       if (patch.followSystem !== undefined) setFollowSystem(patch.followSystem);
       if (patch.dark !== undefined) setScheme(patch.dark ? 'dark' : 'light');
     },
-    exportBackup: () => runExportBackup(),
-    prepareBackupRestore: async () => {
-      const picked = await pickBackupFile();
-      if (!picked) throw new Error('انتخاب فایل پشتیبان لغو شد.');
-      const pickedFile = new File(picked.uri);
-      if (pickedFile.size > 512 * 1024 * 1024) {
-        throw new Error('فایل پشتیبان بزرگ‌تر از حد مجاز (۵۱۲ مگابایت) است.');
+    exportBackup: (signal) => runExportBackup(tokenFromSignal(signal)),
+    prepareBackupRestore: async (signal) => {
+      pendingBackupRef.current.clear();
+      assertNotAborted(signal);
+      const token = tokenFromSignal(signal);
+      try {
+        const picked = await pickBackupFile();
+        assertNotAborted(signal);
+        if (!picked) throw new Error('انتخاب فایل پشتیبان لغو شد.');
+        const pickedFile = new File(picked.uri);
+        if (pickedFile.size > 512 * 1024 * 1024) {
+          throw new Error('فایل پشتیبان بزرگ‌تر از حد مجاز (۵۱۲ مگابایت) است.');
+        }
+        const opened = await openBackup(fileRangeReader(pickedFile), { token });
+        assertNotAborted(signal);
+        const backupId = newAiId('backup');
+        pendingBackupRef.current.set(backupId, opened);
+        return {
+          backupId,
+          files: opened.catalog.files.length,
+          withData: opened.catalog.files.length - opened.missing,
+          missing: opened.missing,
+          trashed: opened.catalog.files.filter((f) => f.deletedAt).length,
+          sampleNames: opened.catalog.files.slice(0, 10).map((f) => f.name),
+        };
+      } catch (e) {
+        pendingBackupRef.current.clear();
+        throw e;
       }
-      const bytes = await readFileBytes(pickedFile, 512 * 1024 * 1024);
-      const parsed = parseBackupZip(bytes);
-      const backupId = newAiId('backup');
-      pendingBackupRef.current.set(backupId, parsed);
-      return {
-        backupId,
-        files: parsed.catalog.files.length,
-        withData: parsed.files.size,
-        missing: parsed.missing,
-        trashed: parsed.catalog.files.filter((f) => f.deletedAt).length,
-        sampleNames: parsed.catalog.files.slice(0, 10).map((f) => f.name),
-      };
     },
-    executeBackupRestore: async (backupId) => {
-      const parsed = pendingBackupRef.current.get(backupId);
-      if (!parsed) throw new Error('پشتیبان آماده‌شده پیدا نشد؛ prepare_backup_restore را دوباره صدا بزنید.');
+    executeBackupRestore: async (backupId, signal) => {
+      const opened = pendingBackupRef.current.get(backupId);
+      if (!opened) throw new Error('پشتیبان آماده‌شده پیدا نشد؛ prepare_backup_restore را دوباره صدا بزنید.');
       pendingBackupRef.current.delete(backupId);
-      const result = await applyBackupRestore(parsed, { cancelled: false });
+      assertNotAborted(signal);
+      const result = await applyBackupRestore(opened, tokenFromSignal(signal));
       return result;
     },
     describeBackupRestore: (backupId) => {
-      const parsed = pendingBackupRef.current.get(backupId);
-      if (!parsed) return null;
+      const opened = pendingBackupRef.current.get(backupId);
+      if (!opened) return null;
       return [
-        `${persianDigits(String(parsed.catalog.files.length))} رکورد در پشتیبان`,
-        `${persianDigits(String(parsed.missing))} فایل ناقص یا گمشده`,
-        ...parsed.catalog.files.slice(0, 5).map((f) => `«${f.name}»`),
+        `${persianDigits(String(opened.catalog.files.length))} رکورد در پشتیبان`,
+        `${persianDigits(String(opened.missing))} فایل ناقص یا گمشده`,
+        ...opened.catalog.files.slice(0, 5).map((f) => `«${f.name}»`),
       ];
     },
     prepareSync: async (address) => {
