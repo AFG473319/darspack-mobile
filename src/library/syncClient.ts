@@ -981,7 +981,7 @@ export async function uploadLocalFileFromSource(
   if (source.size > MAX_SYNC_UPLOAD_BYTES) {
     throw new SyncError('too-large');
   }
-  if (opts?.allowStreamingBody && typeof Symbol.asyncIterator === 'function') {
+  if (opts?.allowStreamingBody && typeof Symbol.asyncIterator === 'symbol') {
     let streamed = 0;
     let finished = false;
     const body = {
