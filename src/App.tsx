@@ -194,6 +194,17 @@ interface NoticeRequest {
   detail?: string;
 }
 
+/** Handlers bound to one chat id, cached so their identity is stable. */
+interface AiChatBoundCallbacks {
+  onTierChange: (tier: AiAccessTier | null) => void;
+  onSend: (text: string, attachments: readonly PickedSource[]) => Promise<void>;
+  onStop: () => void;
+  onOpenHistory: () => void;
+  onDraftChange: (draft: string) => void;
+  onStagedChange: (staged: readonly PickedSource[]) => void;
+  onScrollOffsetChange: (offset: number) => void;
+}
+
 /** Detected chapter/lesson/kind at or above this score are stored at
  * import; filename-only hits stay suggestions. Subject never stores. */
 const STORE_CONFIDENCE = 0.6;
@@ -296,6 +307,7 @@ function AppShell(): JSX.Element {
   // Per-chat composer state (draft, staged files, scroll), held across
   // unmounts in a ref keyed by chat id; deleted chats drop their entry.
   const aiChatUiStateRef = useRef<Map<string, AiChatScreenUiState>>(new Map());
+  const aiChatBoundRef = useRef<Map<string, AiChatBoundCallbacks>>(new Map());
   const [currentAiChatId, setCurrentAiChatId] = useState<string | null>(null);
   // Agent runs live at App level so leaving the chat screen never
   // stops them; streaming/live/confirm state is keyed by chat id.
@@ -1161,18 +1173,18 @@ function AppShell(): JSX.Element {
     })();
   };
 
-  const handleCancelImport = (): void => {
+  const handleCancelImport = useCallback((): void => {
     if (importTokenRef.current && !importTokenRef.current.cancelled) {
       importTokenRef.current.cancelled = true;
       setImportCancelling(true);
     }
-  };
+  }, []);
 
   const handleCancelOperation = (): void => {
     if (operationTokenRef.current) operationTokenRef.current.cancelled = true;
   };
 
-  const handleBulkTrash = (ids: number[]): void => {
+  const handleBulkTrash = useCallback((ids: number[]): void => {
     void (async () => {
       const now = new Date().toISOString();
       const idSet = new Set(ids);
@@ -1191,7 +1203,7 @@ function AppShell(): JSX.Element {
         files.map((entry) => (succeeded.has(entry.id) ? { ...entry, deletedAt: now } : entry)),
       );
     })();
-  };
+  }, [catalogStore]);
 
   const handleBulkApply = (ids: number[], values: BulkApplyValues): void => {
     const idSet = new Set(ids);
@@ -1280,14 +1292,14 @@ function AppShell(): JSX.Element {
     handleEraseMany(catalogRef.current.files.filter((f) => f.deletedAt).map((f) => f.id));
   };
 
-  const handleRevalidate = (): void => {
+  const handleRevalidate = useCallback((): void => {
     catalogStore.mutateFiles((files) =>
       files.map((file) => ({
         ...file,
         available: recordExists(file),
       })),
     );
-  };
+  }, [catalogStore]);
 
   // ----- file actions from the detail screen -----
   const handleShareFile = async (file: LibraryFile): Promise<void> => {
@@ -1969,6 +1981,7 @@ function AppShell(): JSX.Element {
     stopAiRun(id);
     aiRunsRef.current.delete(id);
     aiChatUiStateRef.current.delete(id);
+    aiChatBoundRef.current.delete(id);
     discardAiStreaming(id);
     setAiRunningByChat((prev) => ({ ...prev, [id]: false }));
     setAiStreamingByChat((prev) => ({ ...prev, [id]: '' }));
@@ -2643,6 +2656,106 @@ function AppShell(): JSX.Element {
     return () => subscription.remove();
   }, [screen, showOnboarding]);
 
+  // Stable handlers for the library and chat screens, whose rows and
+  // turns are memoized. Flows that read wider state delegate to the
+  // latest implementation through a ref; navigation-only handlers
+  // depend on stable setters alone.
+  const handleAddFilesRef = useRef(handleAddFiles);
+  handleAddFilesRef.current = handleAddFiles;
+  const stableOnAddFiles = useCallback((): void => handleAddFilesRef.current(), []);
+  const handleAddFolderRef = useRef(handleAddFolder);
+  handleAddFolderRef.current = handleAddFolder;
+  const stableOnAddFolder = useCallback((): void => handleAddFolderRef.current(), []);
+  const createAiChatRef = useRef(createAiChat);
+  createAiChatRef.current = createAiChat;
+  const stableOnNewChat = useCallback((): void => createAiChatRef.current(), []);
+  const goBackRef = useRef(goBack);
+  goBackRef.current = goBack;
+  const stableGoBack = useCallback((): void => goBackRef.current(), []);
+  const openTrash = useCallback((): void => {
+    setScreen({ name: 'trash' });
+  }, []);
+  const openSettingsFromHome = useCallback((): void => {
+    settingsOriginRef.current = 'home';
+    setScreen({ name: 'settings' });
+  }, []);
+  const openPlanner = useCallback((): void => {
+    setScreen({ name: 'planner' });
+  }, []);
+  const openSettingsFromChat = useCallback((): void => {
+    setScreen({ name: 'settings' });
+  }, []);
+  const selectLibraryFile = useCallback((file: LibraryFile): void => {
+    setScreen({ name: 'detail', id: file.id });
+  }, []);
+  const openBulkEdit = useCallback((ids: number[]): void => {
+    setScreen({ name: 'bulkEdit', ids });
+  }, []);
+  const handleSectionSwitchLayout = useCallback((y: number): void => {
+    setSectionSwitchTop(y);
+  }, []);
+  const handleAiModelChange = useCallback((provider: AiProviderId, model: string | null): void => {
+    setAiSettings((s) =>
+      provider === 'openrouter'
+        ? { ...s, provider, openrouterModel: model }
+        : { ...s, provider, googleModel: model },
+    );
+    void Promise.all([saveAiProvider(provider), saveAiModel(provider, model)]).then(
+      ([providerOk, modelOk]) => {
+        if (!providerOk || !modelOk) setStorageError(SETTINGS_SAVE_ERROR);
+      },
+    );
+  }, []);
+  const patchAiChatRef = useRef(patchAiChat);
+  patchAiChatRef.current = patchAiChat;
+  const startAiRunRef = useRef(startAiRun);
+  startAiRunRef.current = startAiRun;
+  const stopAiRunRef = useRef(stopAiRun);
+  stopAiRunRef.current = stopAiRun;
+  // Per-chat bound handlers, cached by chat id: switching chats
+  // remounts the chat screen (keyed by id), so each chat keeps
+  // handlers bound to its own id, and a leaving instance's unmount
+  // flush still writes to the right composer entry.
+  const boundCallbacksForChat = (chatId: string): AiChatBoundCallbacks => {
+    const existing = aiChatBoundRef.current.get(chatId);
+    if (existing) return existing;
+    const bound: AiChatBoundCallbacks = {
+      onTierChange: (tier) => patchAiChatRef.current(chatId, { tier }),
+      onSend: (text, attachments) => startAiRunRef.current(chatId, text, attachments),
+      onStop: () => stopAiRunRef.current(chatId),
+      onOpenHistory: () => {
+        setCurrentAiChatId(chatId);
+        setScreen({ name: 'aiList' });
+      },
+      onDraftChange: (draft) => {
+        const prev = aiChatUiStateRef.current.get(chatId);
+        aiChatUiStateRef.current.set(chatId, {
+          draft,
+          staged: prev?.staged ?? [],
+          scrollOffset: prev?.scrollOffset ?? 0,
+        });
+      },
+      onStagedChange: (staged) => {
+        const prev = aiChatUiStateRef.current.get(chatId);
+        aiChatUiStateRef.current.set(chatId, {
+          draft: prev?.draft ?? '',
+          staged,
+          scrollOffset: prev?.scrollOffset ?? 0,
+        });
+      },
+      onScrollOffsetChange: (scrollOffset) => {
+        const prev = aiChatUiStateRef.current.get(chatId);
+        aiChatUiStateRef.current.set(chatId, {
+          draft: prev?.draft ?? '',
+          staged: prev?.staged ?? [],
+          scrollOffset,
+        });
+      },
+    };
+    aiChatBoundRef.current.set(chatId, bound);
+    return bound;
+  };
+
   // ----- render -----
   const detailFile = screen.name === 'detail' ? findFile(screen.id) : undefined;
   const editFile = screen.name === 'edit' ? findFile(screen.id) : undefined;
@@ -2737,64 +2850,30 @@ function AppShell(): JSX.Element {
             const chat = aiChats.find((c) => c.id === screen.id);
             if (!chat) return <View style={styles.loading}><Text style={styles.loadingText}>گفتگو پیدا نشد.</Text></View>;
             const chatUiState = aiChatUiStateRef.current.get(chat.id);
+            const bound = boundCallbacksForChat(chat.id);
             return (
               <AiChatScreen
                 key={chat.id}
                 chat={chat}
                 settings={aiSettings}
                 tier={chat.tier ?? aiSettings.defaultTier}
-                onTierChange={(tier) => patchAiChat(chat.id, { tier })}
-                onModelChange={(provider, model) => {
-                  setAiSettings((s) =>
-                    provider === 'openrouter'
-                      ? { ...s, provider, openrouterModel: model }
-                      : { ...s, provider, googleModel: model },
-                  );
-                  void Promise.all([saveAiProvider(provider), saveAiModel(provider, model)]).then(
-                    ([providerOk, modelOk]) => {
-                      if (!providerOk || !modelOk) setStorageError(SETTINGS_SAVE_ERROR);
-                    },
-                  );
-                }}
-                onBack={goBack}
-                onOpenHistory={() => {
-                  setCurrentAiChatId(chat.id);
-                  setScreen({ name: 'aiList' });
-                }}
-                onNewChat={createAiChat}
-                onOpenSettings={() => setScreen({ name: 'settings' })}
+                onTierChange={bound.onTierChange}
+                onModelChange={handleAiModelChange}
+                onBack={stableGoBack}
+                onOpenHistory={bound.onOpenHistory}
+                onNewChat={stableOnNewChat}
+                onOpenSettings={openSettingsFromChat}
                 running={Boolean(aiRunningByChat[chat.id])}
                 streamingText={aiStreamingByChat[chat.id] ?? ''}
                 liveTools={aiLiveByChat[chat.id] ?? []}
-                onSend={(text, attachments) => startAiRun(chat.id, text, attachments)}
-                onStop={() => stopAiRun(chat.id)}
+                onSend={bound.onSend}
+                onStop={bound.onStop}
                 initialDraft={chatUiState?.draft}
                 initialStaged={chatUiState?.staged}
                 initialScrollOffset={chatUiState?.scrollOffset}
-                onDraftChange={(draft) => {
-                  const prev = aiChatUiStateRef.current.get(chat.id);
-                  aiChatUiStateRef.current.set(chat.id, {
-                    draft,
-                    staged: prev?.staged ?? [],
-                    scrollOffset: prev?.scrollOffset ?? 0,
-                  });
-                }}
-                onStagedChange={(staged) => {
-                  const prev = aiChatUiStateRef.current.get(chat.id);
-                  aiChatUiStateRef.current.set(chat.id, {
-                    draft: prev?.draft ?? '',
-                    staged,
-                    scrollOffset: prev?.scrollOffset ?? 0,
-                  });
-                }}
-                onScrollOffsetChange={(scrollOffset) => {
-                  const prev = aiChatUiStateRef.current.get(chat.id);
-                  aiChatUiStateRef.current.set(chat.id, {
-                    draft: prev?.draft ?? '',
-                    staged: prev?.staged ?? [],
-                    scrollOffset,
-                  });
-                }}
+                onDraftChange={bound.onDraftChange}
+                onStagedChange={bound.onStagedChange}
+                onScrollOffsetChange={bound.onScrollOffsetChange}
               />
             );
           })()
@@ -2958,19 +3037,16 @@ function AppShell(): JSX.Element {
                 issues={issues}
                 trashCount={trashedFiles.length}
                 busy={busy}
-                onAddFiles={handleAddFiles}
-                onAddFolder={handleAddFolder}
-                onOpenTrash={() => setScreen({ name: 'trash' })}
-                onOpenSettings={() => {
-                  settingsOriginRef.current = 'home';
-                  setScreen({ name: 'settings' });
-                }}
-                onOpenAiChat={createAiChat}
-                onOpenPlanner={() => setScreen({ name: 'planner' })}
+                onAddFiles={stableOnAddFiles}
+                onAddFolder={stableOnAddFolder}
+                onOpenTrash={openTrash}
+                onOpenSettings={openSettingsFromHome}
+                onOpenAiChat={stableOnNewChat}
+                onOpenPlanner={openPlanner}
                 plannerBadge={plannerBadge}
-                onSelectFile={(file) => setScreen({ name: 'detail', id: file.id })}
+                onSelectFile={selectLibraryFile}
                 onRevalidate={handleRevalidate}
-                onBulkEdit={(ids) => setScreen({ name: 'bulkEdit', ids })}
+                onBulkEdit={openBulkEdit}
                 onBulkTrash={handleBulkTrash}
                 onCancelImport={handleCancelImport}
                 importCancelling={importCancelling}
@@ -2990,7 +3066,7 @@ function AppShell(): JSX.Element {
                 onScrollOffsetChange={handleLibraryScrollOffsetChange}
                 active={screen.name === 'home'}
                 hideSectionSwitch
-                onSectionSwitchLayout={(y) => setSectionSwitchTop(y)}
+                onSectionSwitchLayout={handleSectionSwitchLayout}
               />
             </Animated.View>
             <Animated.View
