@@ -197,13 +197,14 @@ export async function loadCatalogDetailed(): Promise<LoadedCatalog> {
   // read successfully and is known to be missing, corrupt or older.
   // A slot that could not be read is left alone: its unreadable
   // content may be newer than the copy that was loaded.
-  if (chosen && chosen.read.text) {
+  const chosenText = chosen?.read.text ?? null;
+  if (chosen && chosenText) {
     const other = source === 'primary' ? backup : primary;
     const otherGeneration = other.generation ?? -1;
     const chosenGeneration = chosen.generation ?? 0;
     if (!other.read.readFailed && (!other.valid || otherGeneration < chosenGeneration)) {
       try {
-        await AsyncStorage.setItem(other.read.key, chosen.read.text);
+        await AsyncStorage.setItem(other.read.key, chosenText);
       } catch {
         // Repair is best-effort; the loaded catalog stays authoritative.
       }
@@ -259,7 +260,8 @@ async function existingMaxGeneration(): Promise<number> {
   ]);
   let max = 0;
   for (const read of [primaryRead, backupRead]) {
-    if (read.text) max = Math.max(max, extractGeneration(read.text));
+    const text = read.text;
+    if (text) max = Math.max(max, extractGeneration(text));
   }
   return max;
 }

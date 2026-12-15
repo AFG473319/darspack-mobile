@@ -8,7 +8,7 @@ const storageMocks = vi.hoisted(() => ({
 
 vi.mock('@react-native-async-storage/async-storage', () => ({ default: storageMocks }));
 
-import { serializeCatalog, type Catalog } from './catalog';
+import { parseCatalog, serializeCatalog, type Catalog } from './catalog';
 import {
   CATALOG_BACKUP_KEY,
   CATALOG_CORRUPT_KEY,
@@ -287,6 +287,8 @@ describe('loadCatalogDetailed', () => {
     expect(loaded.recoveredFromBackup).toBe(true);
     expect(loaded.corrupt).toBe(false);
     expect(loaded.generation).toBe(200);
+    // The stale primary slot is refilled from the newer backup copy.
+    expect(store.get(CATALOG_KEY)).toBe(tagged(otherCatalog, 200));
   });
 
   it('prefers a newer primary copy over an older backup', async () => {
@@ -336,6 +338,8 @@ describe('saveCatalog', () => {
       nextId: sampleCatalog.nextId,
     });
     expect(generationOf(primaryText)).toBeGreaterThan(0);
+    // A plain legacy parse still reads the tagged payload.
+    expect(parseCatalog(primaryText)).toEqual(sampleCatalog);
     expect(storageMocks.setItem.mock.calls.map((call) => call[0])).toEqual([
       CATALOG_KEY,
       CATALOG_BACKUP_KEY,
@@ -438,6 +442,27 @@ describe('saveCatalog', () => {
       const loaded = await loadCatalogDetailed();
       expect(loaded.catalog).toEqual(otherCatalog);
       expect(loaded.source).toBe('primary');
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it('issues distinct generations for concurrent saves', async () => {
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(5000);
+    try {
+      const [first, second] = await Promise.all([
+        saveCatalogDetailed(sampleCatalog),
+        saveCatalogDetailed(otherCatalog),
+      ]);
+      expect(first.ok).toBe(true);
+      expect(second.ok).toBe(true);
+      expect(second.generation).not.toBe(first.generation);
+      const storedGenerations = [CATALOG_KEY, CATALOG_BACKUP_KEY].map((key) =>
+        generationOf(store.get(key)),
+      );
+      for (const generation of storedGenerations) {
+        expect([first.generation, second.generation]).toContain(generation);
+      }
     } finally {
       clock.mockRestore();
     }
