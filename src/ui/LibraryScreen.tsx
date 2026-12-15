@@ -317,8 +317,8 @@ export function LibraryScreen({
     const scrubFiles = scrubFilesRef.current;
     if (scrubFiles.length === 0) return 0;
     const measured = [...rowHeightsRef.current.values()];
-    const fallback = measured.length > 0 ? measured.reduce((a, b) => a + b, 0) / measured.length : 88;
-    let y = theme.spacing.sm; // listContent paddingTop
+    const fallback = measured.length > 0 ? measured.reduce((a, b) => a + b, 0) / measured.length : 61;
+    let y = theme.spacing.xs; // listContent paddingTop
     for (let i = 0; i < scrubFiles.length; i += 1) {
       const h = rowHeightsRef.current.get(scrubFiles[i].id) ?? fallback;
       if (contentY < y + h) return i;
@@ -747,8 +747,8 @@ function createStyles(theme: ThemeTokens) {
       alignItems: 'flex-end',
       backgroundColor: theme.background,
       paddingHorizontal: theme.spacing.lg,
-      paddingTop: theme.spacing.md,
-      paddingBottom: theme.spacing.sm,
+      paddingTop: theme.spacing.sm,
+      paddingBottom: theme.spacing.xs,
       gap: theme.spacing.xs,
     },
     headerText: {
@@ -758,15 +758,15 @@ function createStyles(theme: ThemeTokens) {
     title: {
       color: theme.text,
       fontFamily: theme.font.bold,
-      fontSize: 25,
-      lineHeight: 40,
+      fontSize: 23,
+      lineHeight: 34,
       textAlign: 'right',
     },
     subtitle: {
       color: theme.muted,
       fontFamily: theme.font.regular,
-      fontSize: 12.5,
-      lineHeight: 21,
+      fontSize: 12,
+      lineHeight: 19,
       textAlign: 'right',
     },
     iconButton: {
@@ -819,29 +819,29 @@ function createStyles(theme: ThemeTokens) {
       textAlign: 'right',
     },
     listContentSelected: {
-      paddingBottom: 120,
+      paddingBottom: 96,
     },
     listWrap: {
       flex: 1,
     },
     switchMount: {
       marginHorizontal: theme.spacing.lg,
-      marginTop: theme.spacing.sm,
+      marginTop: theme.spacing.xs,
     },
     switchSpacer: {
       height: SECTION_SWITCH_HEIGHT,
     },
     searchMount: {
       marginHorizontal: theme.spacing.lg,
-      marginTop: theme.spacing.md,
+      marginTop: theme.spacing.sm,
     },
     filterMount: {
       marginHorizontal: theme.spacing.lg,
-      marginTop: theme.spacing.xs,
+      marginTop: 2,
     },
     nudgeMount: {
       marginHorizontal: theme.spacing.lg,
-      marginTop: theme.spacing.xs,
+      marginTop: 2,
     },
     addPanel: {
       backgroundColor: theme.surface,
@@ -925,7 +925,7 @@ function createStyles(theme: ThemeTokens) {
       gap: theme.spacing.sm,
       backgroundColor: theme.surface2,
       borderRadius: theme.radius.md,
-      minHeight: 54,
+      minHeight: 48,
       paddingHorizontal: theme.spacing.md,
     },
     searchInput: {
@@ -934,7 +934,7 @@ function createStyles(theme: ThemeTokens) {
       fontFamily: theme.font.regular,
       fontSize: 15.5,
       lineHeight: 26,
-      minHeight: 54,
+      minHeight: 48,
       textAlign: 'right',
       paddingVertical: theme.spacing.sm,
     },
@@ -948,7 +948,7 @@ function createStyles(theme: ThemeTokens) {
       flexDirection: 'row-reverse',
       alignItems: 'center',
       gap: theme.spacing.sm,
-      minHeight: 48,
+      minHeight: 44,
       paddingHorizontal: theme.spacing.xs,
     },
     filterBarPressed: {
@@ -983,7 +983,7 @@ function createStyles(theme: ThemeTokens) {
       textAlign: 'right',
     },
     listContent: {
-      paddingTop: theme.spacing.sm,
+      paddingTop: theme.spacing.xs,
       paddingBottom: theme.spacing.xl,
     },
     emptyBox: {
