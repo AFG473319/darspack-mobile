@@ -26,7 +26,7 @@ import { persianDigits } from './core/normalize';
 import { loadHintsFromVotes, voteHint } from './core/suggest';
 import type { HintVotes } from './core/suggest';
 import type { LibraryFile } from './core/types';
-import { loadCatalog, saveCatalog } from './library/catalogStorage';
+import { loadCatalogDetailed, saveCatalog } from './library/catalogStorage';
 import type { Catalog } from './library/catalog';
 import { todayDateKey } from './core/jalali';
 import { loadTaskStore, saveTaskStore } from './planner/tasksStorage';
@@ -69,7 +69,9 @@ import {
   pickDownloadsDirectory,
   openRecordFile,
   pickFiles,
-  pickFolderFiles,
+  pickFolderFilesDetailed,
+  isMigratingLibrary,
+  reconcileLibraryFiles,
   raceWithCancellation,
   readFileBytes,
   readStoredBytes,
@@ -86,6 +88,7 @@ import {
   applyMetaFillLocal,
   fillIsEmpty,
   metaValuesOfFile,
+  normalizeHash,
   planSync,
 } from './library/syncPlan';
 import type { SyncPlan, SyncProgress, SyncResult, SyncSelection } from './library/syncPlan';
@@ -94,6 +97,8 @@ import {
   SyncError,
   downloadRemoteFile,
   fetchManifest,
+  isLocalSyncAddress,
+  parseSyncAddress,
   postSyncMeta,
   syncErrorFa,
   uploadLocalFile,
@@ -234,9 +239,43 @@ function AppShell(): JSX.Element {
     call: ToolCall;
     lines: string[] | null;
   } | null>(null);
-  const aiConfirmResolveRef = useRef<((allowed: boolean) => void) | null>(null);
+  const aiConfirmQueueRef = useRef<
+    Array<{ chatId: string; call: ToolCall; lines: string[] | null; resolve: (allowed: boolean) => void }>
+  >([]);
+  const pumpAiConfirmQueue = (): void => {
+    const head = aiConfirmQueueRef.current[0];
+    setPendingAiConfirm(head ? { chatId: head.chatId, call: head.call, lines: head.lines } : null);
+  };
   const [aiPinOpen, setAiPinOpen] = useState(false);
-  const aiPinResolveRef = useRef<((pin: string | null) => void) | null>(null);
+  const [aiPinAddress, setAiPinAddress] = useState<string | null>(null);
+  const aiPinQueueRef = useRef<
+    Array<{ chatId: string | null; address: string | null; resolve: (pin: string | null) => void }>
+  >([]);
+  const pumpAiPinQueue = (): void => {
+    const head = aiPinQueueRef.current[0];
+    setAiPinAddress(head ? head.address : null);
+    setAiPinOpen(Boolean(head));
+  };
+  const dropQueuedAiPromptsForChat = (chatId: string): void => {
+    const droppedConfirms = aiConfirmQueueRef.current.filter((entry) => entry.chatId === chatId);
+    if (droppedConfirms.length > 0) {
+      aiConfirmQueueRef.current = aiConfirmQueueRef.current.filter((entry) => entry.chatId !== chatId);
+      for (const entry of droppedConfirms) entry.resolve(false);
+      pumpAiConfirmQueue();
+    }
+    const droppedPins = aiPinQueueRef.current.filter((entry) => entry.chatId === chatId);
+    if (droppedPins.length > 0) {
+      aiPinQueueRef.current = aiPinQueueRef.current.filter((entry) => entry.chatId !== chatId);
+      for (const entry of droppedPins) entry.resolve(null);
+      pumpAiPinQueue();
+    }
+  };
+  const [storageError, setStorageError] = useState<string | null>(null);
+  const [catalogRecoveredWarning, setCatalogRecoveredWarning] = useState(false);
+  const [catalogCorruptOpen, setCatalogCorruptOpen] = useState(false);
+  const catalogCorruptBlockedRef = useRef(false);
+  const persistChainRef = useRef<Promise<void>>(Promise.resolve());
+  const pendingShareRef = useRef<PickedSource[]>([]);
   const [aiNotice, setAiNotice] = useState<{ chatId: string } | null>(null);
   const screenRef = useRef<Screen>({ name: 'home' });
   screenRef.current = screen;
@@ -310,20 +349,30 @@ function AppShell(): JSX.Element {
   const persist = (next: Catalog): void => {
     catalogRef.current = next;
     setCatalog(next);
-    saveCatalog(next);
+    if (catalogCorruptBlockedRef.current) return;
+    persistChainRef.current = persistChainRef.current.then(async () => {
+      try {
+        await saveCatalog(catalogRef.current);
+        setStorageError(null);
+      } catch {
+        setStorageError('ذخیرهٔ فهرست کتابخانه ناموفق بود؛ تغییرات فقط در حافظهٔ این جلسه مانده است.');
+      }
+    });
   };
 
   const persistTasks = (next: TaskStore): void => {
     taskStoreRef.current = next;
     setTaskStore(next);
-    saveTaskStore(next);
+    void saveTaskStore(next).then((ok) => {
+      if (!ok) setStorageError('ذخیرهٔ برنامه‌ها ناموفق بود؛ تغییرات فقط در حافظهٔ این جلسه مانده است.');
+    });
   };
 
   // ----- load -----
   useEffect(() => {
     let cancelled = false;
     Promise.all([
-      loadCatalog(),
+      loadCatalogDetailed(),
       loadAppSettings(),
       loadHintVotes(),
       loadTaskStore(),
@@ -332,7 +381,7 @@ function AppShell(): JSX.Element {
       loadApiKey('openrouter'),
       loadApiKey('google'),
     ])
-      .then(([saved, settings, votes, tasks, ai, chats, openRouterKey, googleKey]) => {
+      .then(async ([detailed, settings, votes, tasks, ai, chats, openRouterKey, googleKey]) => {
         if (cancelled) return;
         setLibraryRoot(settings.libraryUri);
         setLibraryUriState(settings.libraryUri);
@@ -349,12 +398,17 @@ function AppShell(): JSX.Element {
         const settledChats = settleDanglingToolCalls(chats);
         aiChatsRef.current = settledChats;
         setAiChats(settledChats);
-        if (settledChats !== chats) saveAiChats(settledChats);
-        const files = saved.files.map((file) => ({
-          ...file,
-          available: recordExists(file),
-        }));
-        const next: Catalog = { files, nextId: saved.nextId };
+        if (settledChats !== chats) void saveAiChats(settledChats);
+        if (detailed.corrupt && detailed.recoveredFromBackup) {
+          setCatalogRecoveredWarning(true);
+        }
+        if (detailed.corrupt && !detailed.recoveredFromBackup) {
+          setCatalogCorruptOpen(true);
+          catalogCorruptBlockedRef.current = true;
+        }
+        const files = await reconcileLibraryFiles(detailed.catalog.files);
+        if (cancelled) return;
+        const next: Catalog = { files, nextId: detailed.catalog.nextId };
         catalogRef.current = next;
         setCatalog(next);
       })
@@ -393,6 +447,10 @@ function AppShell(): JSX.Element {
   // reading, and native copy/digest waits are raced against the
   // token so cancel responds immediately even mid-operation.
   const addSources = async (sources: PickedSource[]): Promise<void> => {
+    if (isMigratingLibrary()) {
+      Alert.alert('انتقال کتابخانه', 'انتقال کتابخانه در حال انجام است؛ کمی صبر کنید.');
+      return;
+    }
     if (sources.length === 0 || importingRef.current) return;
     importingRef.current = true;
     const token = { cancelled: false };
@@ -477,7 +535,7 @@ function AppShell(): JSX.Element {
           foundDetections.set(id, detected);
         }
 
-        slots[index] = {
+        const slotRecord: LibraryFile = {
           id,
           name: recordName,
           originalName: recordName,
@@ -491,6 +549,8 @@ function AppShell(): JSX.Element {
           available: true,
           importedAt: new Date().toISOString(),
         };
+        slots[index] = slotRecord;
+        persist({ files: [...catalogRef.current.files, slotRecord], nextId });
       } catch (e) {
         if (e instanceof Error && e.message === IMPORT_CANCELLED) {
           cancelled = true;
@@ -529,10 +589,6 @@ function AppShell(): JSX.Element {
 
     const added = slots.filter((slot): slot is LibraryFile => slot !== null);
     if (added.length > 0) {
-      persist({
-        files: [...catalogRef.current.files, ...added],
-        nextId,
-      });
       if (foundDetections.size > 0) {
         setDetections((prev) => new Map([...prev, ...foundDetections]));
       }
@@ -580,10 +636,22 @@ function AppShell(): JSX.Element {
     }
   };
 
+  const drainPendingShares = async (): Promise<void> => {
+    while (pendingShareRef.current.length > 0 && !importingRef.current) {
+      const batch = pendingShareRef.current.splice(0, pendingShareRef.current.length);
+      await addSources(batch);
+      try {
+        Sharing.clearSharedPayloads();
+      } catch {
+        // Nothing to clear anymore.
+      }
+    }
+  };
+
   const handleAddFiles = (): void => {
     pickFiles()
       .then((sources) => {
-        if (sources) return addSources(sources);
+        if (sources) return addSources(sources).then(() => drainPendingShares());
         return undefined;
       })
       .catch(() => {
@@ -592,14 +660,21 @@ function AppShell(): JSX.Element {
   };
 
   const handleAddFolder = (): void => {
-    pickFolderFiles()
-      .then((sources) => {
-        if (sources === null) return undefined;
+    pickFolderFilesDetailed()
+      .then((picked) => {
+        if (picked === null) return undefined;
+        const sources = picked.sources;
         if (sources.length === 0) {
           Alert.alert('افزودن پوشه', 'فایلی داخل این پوشه پیدا نشد.');
           return undefined;
         }
-        return addSources(sources);
+        if (picked.truncated) {
+          Alert.alert(
+            'افزودن پوشه',
+            `فقط ${persianDigits(String(sources.length))} فایل اول پوشه افزوده می‌شود (سقف ۵۰۰ فایل و عمق پوشه)؛ بقیهٔ فایل‌ها نادیده گرفته می‌شوند.`,
+          );
+        }
+        return addSources(sources).then(() => drainPendingShares());
       })
       .catch(() => {
         Alert.alert('افزودن پوشه', 'خواندن پوشه ناموفق بود؛ دوباره تلاش کنید.');
@@ -619,16 +694,22 @@ function AppShell(): JSX.Element {
       sources.push(source);
     });
     if (sources.length === 0) return;
+    if (importingRef.current) {
+      pendingShareRef.current.push(...sources);
+      return;
+    }
     // Clear only after the import copy has read the shared content:
     // clearing first can invalidate access to the shared URIs.
-    void addSources(sources).finally(() => {
-      try {
-        Sharing.clearSharedPayloads();
-      } catch {
-        // Nothing to clear anymore — the consumed set above still
-        // prevents a duplicate import.
-      }
-    });
+    void addSources(sources)
+      .finally(() => {
+        try {
+          Sharing.clearSharedPayloads();
+        } catch {
+          // Nothing to clear anymore — the consumed set above still
+          // prevents a duplicate import.
+        }
+      })
+      .then(() => drainPendingShares());
   };
 
   useEffect(() => {
@@ -756,31 +837,54 @@ function AppShell(): JSX.Element {
 
   // ----- trash -----
   const handleTrash = (id: number): void => {
-    const file = findFile(id);
-    if (!file) return;
-    void moveRecordFile(file, true).catch(() => undefined);
-    const files = catalogRef.current.files.map((entry) =>
-      entry.id === id ? { ...entry, deletedAt: new Date().toISOString() } : entry,
-    );
-    persist({ ...catalogRef.current, files });
-    setScreen({ name: 'home' });
+    void (async () => {
+      const file = findFile(id);
+      if (!file) return;
+      try {
+        await moveRecordFile(file, true);
+      } catch {
+        Alert.alert('انتقال به سطل زباله', 'انتقال فایل ناموفق بود؛ فایل سر جایش ماند.');
+        return;
+      }
+      const files = catalogRef.current.files.map((entry) =>
+        entry.id === id ? { ...entry, deletedAt: new Date().toISOString() } : entry,
+      );
+      persist({ ...catalogRef.current, files });
+      setScreen({ name: 'home' });
+    })();
   };
 
   const handleRestore = (id: number): void => {
-    const file = findFile(id);
-    if (!file) return;
-    void moveRecordFile(file, false).catch(() => undefined);
-    const files = catalogRef.current.files.map((entry) =>
-      entry.id === id ? { ...entry, deletedAt: null } : entry,
-    );
-    persist({ ...catalogRef.current, files });
+    void (async () => {
+      const file = findFile(id);
+      if (!file) return;
+      try {
+        await moveRecordFile(file, false);
+      } catch {
+        Alert.alert('بازگردانی فایل', 'بازگردانی فایل ناموفق بود؛ فایل در سطل زباله ماند.');
+        return;
+      }
+      const files = catalogRef.current.files.map((entry) =>
+        entry.id === id ? { ...entry, deletedAt: null } : entry,
+      );
+      persist({ ...catalogRef.current, files });
+    })();
   };
 
   const handleErase = (id: number): void => {
-    const file = findFile(id);
-    if (file) eraseRecordFile(file);
-    const files = catalogRef.current.files.filter((entry) => entry.id !== id);
-    persist({ ...catalogRef.current, files });
+    void (async () => {
+      const file = findFile(id);
+      if (file) {
+        try {
+          await eraseRecordFile(file);
+        } catch {
+          Alert.alert('حذف قطعی فایل', 'حذف فایل ناموفق بود؛ فایل ماند.');
+          return;
+        }
+      }
+      const files = catalogRef.current.files.filter((entry) => entry.id !== id);
+      persist({ ...catalogRef.current, files });
+    })();
   };
 
   const handleCancelImport = (): void => {
@@ -795,15 +899,25 @@ function AppShell(): JSX.Element {
   };
 
   const handleBulkTrash = (ids: number[]): void => {
-    const now = new Date().toISOString();
-    const idSet = new Set(ids);
-    for (const file of catalogRef.current.files) {
-      if (idSet.has(file.id)) void moveRecordFile(file, true).catch(() => undefined);
-    }
-    const files = catalogRef.current.files.map((entry) =>
-      idSet.has(entry.id) ? { ...entry, deletedAt: now } : entry,
-    );
-    persist({ ...catalogRef.current, files });
+    void (async () => {
+      const now = new Date().toISOString();
+      const idSet = new Set(ids);
+      const targets = catalogRef.current.files.filter((file) => idSet.has(file.id));
+      const results = await Promise.allSettled(targets.map((file) => moveRecordFile(file, true)));
+      const succeeded = new Set<number>();
+      results.forEach((result, index) => {
+        const target = targets[index];
+        if (result.status === 'fulfilled' && target) succeeded.add(target.id);
+      });
+      if (succeeded.size < targets.length) {
+        Alert.alert('انتقال به سطل زباله', 'انتقال بعضی فایل‌ها ناموفق بود؛ آن فایل‌ها سر جایشان ماندند.');
+      }
+      if (succeeded.size === 0) return;
+      const files = catalogRef.current.files.map((entry) =>
+        succeeded.has(entry.id) ? { ...entry, deletedAt: now } : entry,
+      );
+      persist({ ...catalogRef.current, files });
+    })();
   };
 
   const handleBulkApply = (ids: number[], values: BulkApplyValues): void => {
@@ -846,23 +960,47 @@ function AppShell(): JSX.Element {
   };
 
   const handleRestoreMany = (ids: number[]): void => {
-    const idSet = new Set(ids);
-    for (const file of catalogRef.current.files) {
-      if (idSet.has(file.id)) void moveRecordFile(file, false).catch(() => undefined);
-    }
-    const files = catalogRef.current.files.map((entry) =>
-      idSet.has(entry.id) ? { ...entry, deletedAt: null } : entry,
-    );
-    persist({ ...catalogRef.current, files });
+    void (async () => {
+      const idSet = new Set(ids);
+      const targets = catalogRef.current.files.filter((file) => idSet.has(file.id));
+      const results = await Promise.allSettled(targets.map((file) => moveRecordFile(file, false)));
+      const succeeded = new Set<number>();
+      results.forEach((result, index) => {
+        const target = targets[index];
+        if (result.status === 'fulfilled' && target) succeeded.add(target.id);
+      });
+      if (succeeded.size < targets.length) {
+        Alert.alert('بازگردانی فایل‌ها', 'بازگردانی بعضی فایل‌ها ناموفق بود؛ آن فایل‌ها در سطل زباله ماندند.');
+      }
+      if (succeeded.size === 0) return;
+      const files = catalogRef.current.files.map((entry) =>
+        succeeded.has(entry.id) ? { ...entry, deletedAt: null } : entry,
+      );
+      persist({ ...catalogRef.current, files });
+    })();
   };
 
   const handleEraseMany = (ids: number[]): void => {
-    const idSet = new Set(ids);
-    for (const file of catalogRef.current.files) {
-      if (idSet.has(file.id)) eraseRecordFile(file);
-    }
-    const files = catalogRef.current.files.filter((entry) => !idSet.has(entry.id));
-    persist({ ...catalogRef.current, files });
+    void (async () => {
+      const idSet = new Set(ids);
+      const targets = catalogRef.current.files.filter((file) => idSet.has(file.id));
+      const results = await Promise.allSettled(
+        targets.map(async (file) => {
+          await eraseRecordFile(file);
+          return file.id;
+        }),
+      );
+      const succeeded = new Set<number>();
+      results.forEach((result) => {
+        if (result.status === 'fulfilled') succeeded.add(result.value);
+      });
+      if (succeeded.size < targets.length) {
+        Alert.alert('حذف قطعی فایل‌ها', 'حذف بعضی فایل‌ها ناموفق بود؛ آن فایل‌ها ماندند.');
+      }
+      if (succeeded.size === 0) return;
+      const files = catalogRef.current.files.filter((entry) => !succeeded.has(entry.id));
+      persist({ ...catalogRef.current, files });
+    })();
   };
 
   const handleEraseAllTrash = (): void => {
@@ -973,9 +1111,13 @@ function AppShell(): JSX.Element {
         const uri = dir.uri;
         setLibraryBusy('در حال انتقال کتابخانه…');
         try {
-          await migrateLibrary(catalogRef.current.files, uri);
-          setLibraryUriState(uri);
-          await saveLibraryUri(uri);
+          await migrateLibrary(catalogRef.current.files, uri, {
+            persistNewRoot: async () => {
+              const ok = await saveLibraryUri(uri);
+              if (!ok) throw new Error('ذخیرهٔ پوشهٔ کتابخانه ناموفق بود.');
+              setLibraryUriState(uri);
+            },
+          });
           handleRevalidate();
           Alert.alert('پوشهٔ کتابخانه', 'کتابخانه به پوشهٔ انتخابی منتقل شد.');
         } catch (e) {
@@ -992,10 +1134,14 @@ function AppShell(): JSX.Element {
 
   const handleResetLibraryDirectory = (): void => {
     setLibraryBusy('در حال انتقال کتابخانه…');
-    migrateLibrary(catalogRef.current.files, null)
-      .then(async () => {
+    migrateLibrary(catalogRef.current.files, null, {
+      persistNewRoot: async () => {
+        const ok = await saveLibraryUri(null);
+        if (!ok) throw new Error('ذخیرهٔ پوشهٔ کتابخانه ناموفق بود.');
         setLibraryUriState(null);
-        await saveLibraryUri(null);
+      },
+    })
+      .then(async () => {
         handleRevalidate();
         Alert.alert('پوشهٔ کتابخانه', 'کتابخانه به فضای داخلی برنامه برگشت.');
       })
@@ -1107,13 +1253,12 @@ function AppShell(): JSX.Element {
             continue;
           }
         }
-        restored.push({ ...record, id: newId, storedName, available: true });
+        const restoredRecord = { ...record, id: newId, storedName, available: true };
+        restored.push(restoredRecord);
+        persist({ files: [...catalogRef.current.files, restoredRecord], nextId });
       } catch {
         failed += 1;
       }
-    }
-    if (restored.length > 0) {
-      persist({ files: [...catalogRef.current.files, ...restored], nextId });
     }
     // Tasks travel as one JSON entry; merge them atomically (fresh
     // ids, existing tasks kept) once the files are done.
@@ -1143,7 +1288,11 @@ function AppShell(): JSX.Element {
         operationTokenRef.current = token;
         setBusyCancellable(true);
         try {
-          const bytes = await readFileBytes(new File(picked.uri), 512 * 1024 * 1024);
+          const pickedFile = new File(picked.uri);
+          if (pickedFile.size > 512 * 1024 * 1024) {
+            throw new Error('فایل پشتیبان بزرگ‌تر از حد مجاز (۵۱۲ مگابایت) است.');
+          }
+          const bytes = await readFileBytes(pickedFile, 512 * 1024 * 1024);
           const parsed = parseBackupZip(bytes);
           const { restored, failed, restoredTasks, cancelled } = await applyBackupRestore(parsed, token);
           const taskSuffix =
@@ -1211,6 +1360,9 @@ function AppShell(): JSX.Element {
     selection: SyncSelection,
     onProgress: (progress: SyncProgress) => void,
   ): Promise<SyncResult> => {
+    if (isMigratingLibrary()) {
+      throw new Error('انتقال کتابخانه در حال انجام است؛ کمی صبر کنید.');
+    }
     const token = { cancelled: false };
     const controller = new AbortController();
     syncTokenRef.current = token;
@@ -1246,6 +1398,17 @@ function AppShell(): JSX.Element {
           break;
         }
         report('در حال دریافت از رایانه…', candidate.name);
+        const alreadyHere = catalogRef.current.files.some(
+          (file) => normalizeHash(file.hash) === normalizeHash(candidate.sha256) && normalizeHash(candidate.sha256) !== '',
+        );
+        if (alreadyHere) {
+          result.failed.push({
+            name: candidate.name,
+            reason: 'این فایل پس از برنامه‌ریزی همگام‌سازی در کتابخانه هست یا از آن حذف شده است.',
+          });
+          done += 1;
+          continue;
+        }
         const id = nextId;
         nextId += 1;
         try {
@@ -1330,8 +1493,12 @@ function AppShell(): JSX.Element {
           report('در حال ارسال به رایانه…', candidate.name);
           try {
             const file = catalogRef.current.files.find((f) => f.id === candidate.localId);
-            if (!file) {
-              result.failed.push({ name: candidate.name, reason: 'فایل در کتابخانه پیدا نشد.' });
+            if (!file || file.deletedAt) {
+              result.failed.push({ name: candidate.name, reason: 'فایل در کتابخانه پیدا نشد یا پس از برنامه‌ریزی حذف شده است.' });
+            } else if (normalizeHash(file.hash) !== normalizeHash(candidate.sha256)) {
+              result.failed.push({ name: candidate.name, reason: 'شناسهٔ محتوای فایل با برنامهٔ همگام‌سازی نمی‌خواند یا پس از برنامه‌ریزی تغییر کرده است.' });
+            } else if (!recordExists(file)) {
+              result.failed.push({ name: candidate.name, reason: 'فایل روی گوشی پیدا نشد.' });
             } else if (file.size > MAX_SYNC_UPLOAD_BYTES) {
               result.failed.push({ name: candidate.name, reason: syncErrorFa('too-large') });
             } else {
@@ -1376,10 +1543,20 @@ function AppShell(): JSX.Element {
           }
           report('در حال تکمیل اطلاعات روی رایانه…', entry.name);
           try {
-            const applied = await postSyncMeta(selection.baseUrl, selection.pin, entry.remotePayload, {
-              signal,
-            });
-            if (applied.applied.length > 0) result.metaRemote += 1;
+            const stillHere = catalogRef.current.files.some(
+              (file) => !file.deletedAt && normalizeHash(file.hash) === normalizeHash(entry.sha256) && normalizeHash(entry.sha256) !== '',
+            );
+            if (!stillHere) {
+              result.failed.push({
+                name: entry.name,
+                reason: 'فایل پس از برنامه‌ریزی همگام‌سازی در کتابخانه پیدا نشد.',
+              });
+            } else {
+              const applied = await postSyncMeta(selection.baseUrl, selection.pin, entry.remotePayload, {
+                signal,
+              });
+              if (applied.applied.length > 0) result.metaRemote += 1;
+            }
           } catch (e) {
             if (wasCancelled(e)) {
               result.cancelled = true;
@@ -1424,7 +1601,9 @@ function AppShell(): JSX.Element {
   const persistAiChats = (next: AiChat[]): void => {
     aiChatsRef.current = next;
     setAiChats(next);
-    saveAiChats(next);
+    void saveAiChats(next).then((ok) => {
+      if (!ok) setStorageError('ذخیرهٔ گفتگوها ناموفق بود؛ تغییرات فقط در حافظهٔ این جلسه مانده است.');
+    });
   };
 
   const createAiChat = (): void => {
@@ -1467,6 +1646,7 @@ function AppShell(): JSX.Element {
 
   /** Navigation-free AI import: copy + hash, records start unclassified. */
   const importSourcesForAi = async (sources: readonly PickedSource[]): Promise<LibraryFile[]> => {
+    if (isMigratingLibrary()) throw new Error('انتقال کتابخانه در حال انجام است؛ کمی صبر کنید.');
     if (importingRef.current) throw new Error('یک افزودن دیگر در حال انجام است؛ کمی صبر کنید.');
     importingRef.current = true;
     setBusy('در حال افزودن فایل‌ها با دستیار…');
@@ -1494,7 +1674,7 @@ function AppShell(): JSX.Element {
               // Sniffing is best-effort; the copy above already succeeded.
             }
           }
-          imported.push({
+          const importedRecord: LibraryFile = {
             id,
             name: named,
             originalName: named,
@@ -1507,8 +1687,10 @@ function AppShell(): JSX.Element {
             hash: hash?.toLowerCase() ?? null,
             available: true,
             importedAt: new Date().toISOString(),
-          });
+          };
+          imported.push(importedRecord);
           nextId += 1;
+          persist({ files: [...catalogRef.current.files, importedRecord], nextId });
         } catch {
           try {
             const target = new File(libraryDir(), storedName);
@@ -1518,9 +1700,6 @@ function AppShell(): JSX.Element {
           }
         }
       }
-      if (imported.length > 0) {
-        persist({ files: [...catalogRef.current.files, ...imported], nextId });
-      }
       return imported;
     } finally {
       importingRef.current = false;
@@ -1529,30 +1708,30 @@ function AppShell(): JSX.Element {
   };
 
   /** App-level sync PIN prompt: resolves when the PIN card is answered. */
-  const requestAiPin = (): Promise<string | null> =>
+  const requestAiPin = (address: string, chatId: string | null = null): Promise<string | null> =>
     new Promise((resolve) => {
-      aiPinResolveRef.current = resolve;
-      setAiPinOpen(true);
+      aiPinQueueRef.current.push({ chatId, address, resolve });
+      pumpAiPinQueue();
     });
 
   const answerAiPin = (pin: string | null): void => {
-    const resolve = aiPinResolveRef.current;
-    aiPinResolveRef.current = null;
+    const head = aiPinQueueRef.current.shift();
     setAiPinOpen(false);
-    resolve?.(pin && pin.trim() ? pin.trim() : null);
+    setAiPinAddress(null);
+    head?.resolve(pin && pin.trim() ? pin.trim() : null);
+    pumpAiPinQueue();
   };
 
   const answerAiConfirm = (allowed: boolean): void => {
-    const resolve = aiConfirmResolveRef.current;
-    aiConfirmResolveRef.current = null;
+    const head = aiConfirmQueueRef.current.shift();
     setPendingAiConfirm(null);
-    resolve?.(allowed);
+    head?.resolve(allowed);
+    pumpAiConfirmQueue();
   };
 
   const stopAiRun = (chatId: string): void => {
     aiRunsRef.current.get(chatId)?.controller.abort();
-    if (pendingAiConfirm?.chatId === chatId) answerAiConfirm(false);
-    if (aiPinOpen) answerAiPin(null);
+    dropQueuedAiPromptsForChat(chatId);
   };
 
   /**
@@ -1569,59 +1748,74 @@ function AppShell(): JSX.Element {
     attachments: readonly PickedSource[],
   ): Promise<void> => {
     if (aiRunsRef.current.has(chatId)) throw new Error('دستیار برای این گفتگو در حال انجام است.');
-    const provider = aiSettings.provider;
-    const model = provider === 'openrouter' ? aiSettings.openrouterModel : aiSettings.googleModel;
-    if (!model) throw new Error('مدلی انتخاب نشده است. از تنظیمات، مدل را انتخاب کنید.');
-    const apiKey = await loadApiKey(provider);
-    if (!apiKey) throw new Error('کلید API وارد نشده است. از تنظیمات کلید ارائه‌دهنده را وارد کنید.');
-
-    let importedNote = '';
-    if (attachments.length > 0) {
-      const imported = await importSourcesForAi(attachments);
-      if (imported.length === 0) {
-        throw new Error('هیچ‌کدام از فایل‌های پیوست‌شده به کتابخانه افزوده نشدند.');
-      }
-      importedNote = `فایل‌های پیوست‌شده که به کتابخانه افزوده شدند: ${imported
-        .map((f) => `«${f.name}» (شناسهٔ ${f.id})`)
-        .join('، ')}`;
-    }
-    const content = [text, importedNote].filter(Boolean).join('\n\n');
-    if (!content.trim()) throw new Error('پیام خالی است.');
-    const chatNow = aiChatsRef.current.find((c) => c.id === chatId);
-    if (!chatNow) throw new Error('گفتگو پیدا نشد.');
-    appendAiMessages(chatId, [
-      { id: newAiId('msg'), role: 'user', content, ts: Date.now() },
-    ]);
-    // Title generation runs beside the conversation using the
-    // dedicated (usually small/fast) model when configured.
-    if (aiSettings.titleModel) {
-      const before = aiChatsRef.current.find((c) => c.id === chatId);
-      if (before && before.messages.filter((m) => m.role === 'user').length === 1) {
-        void (async () => {
-          try {
-            const key = await loadApiKey(aiSettings.titleProvider);
-            if (!key) return;
-            const title = await generateChatTitle({
-              provider: aiSettings.titleProvider,
-              model: aiSettings.titleModel as string,
-              apiKey: key,
-              text: content,
-            });
-            if (title) patchAiChat(chatId, { title });
-          } catch {
-            // Fallback title (first message) already applied by appendAiMessages.
-          }
-        })();
-      }
-    }
-    const history = aiChatsRef.current.find((c) => c.id === chatId)?.messages ?? [];
-    const tier = chatNow.tier ?? aiSettings.defaultTier;
     const controller = new AbortController();
     aiRunsRef.current.set(chatId, { controller });
     setAiRunningByChat((prev) => ({ ...prev, [chatId]: true }));
     setAiStreamingByChat((prev) => ({ ...prev, [chatId]: '' }));
     setAiLiveByChat((prev) => ({ ...prev, [chatId]: [] }));
     setAiNotice((prev) => (prev?.chatId === chatId ? null : prev));
+    let provider: AiProviderId;
+    let model: string;
+    let apiKey: string;
+    let history: AiChatMessage[];
+    let tier: AiAccessTier;
+    try {
+      provider = aiSettings.provider;
+      model = provider === 'openrouter' ? aiSettings.openrouterModel : aiSettings.googleModel;
+      if (!model) throw new Error('مدلی انتخاب نشده است. از تنظیمات، مدل را انتخاب کنید.');
+      const loadedKey = await loadApiKey(provider);
+      if (!loadedKey) throw new Error('کلید API وارد نشده است. از تنظیمات کلید ارائه‌دهنده را وارد کنید.');
+      apiKey = loadedKey;
+
+      let importedNote = '';
+      if (attachments.length > 0) {
+        const imported = await importSourcesForAi(attachments);
+        if (imported.length === 0) {
+          throw new Error('هیچ‌کدام از فایل‌های پیوست‌شده به کتابخانه افزوده نشدند.');
+        }
+        importedNote = `فایل‌های پیوست‌شده که به کتابخانه افزوده شدند: ${imported
+          .map((f) => `«${f.name}» (شناسهٔ ${f.id})`)
+          .join('، ')}`;
+      }
+      const content = [text, importedNote].filter(Boolean).join('\n\n');
+      if (!content.trim()) throw new Error('پیام خالی است.');
+      const chatNow = aiChatsRef.current.find((c) => c.id === chatId);
+      if (!chatNow) throw new Error('گفتگو پیدا نشد.');
+      appendAiMessages(chatId, [
+        { id: newAiId('msg'), role: 'user', content, ts: Date.now() },
+      ]);
+      // Title generation runs beside the conversation using the
+      // dedicated (usually small/fast) model when configured.
+      if (aiSettings.titleModel) {
+        const before = aiChatsRef.current.find((c) => c.id === chatId);
+        if (before && before.messages.filter((m) => m.role === 'user').length === 1) {
+          void (async () => {
+            try {
+              const key = await loadApiKey(aiSettings.titleProvider);
+              if (!key) return;
+              const title = await generateChatTitle({
+                provider: aiSettings.titleProvider,
+                model: aiSettings.titleModel as string,
+                apiKey: key,
+                text: content,
+              });
+              if (title) patchAiChat(chatId, { title });
+            } catch {
+              // Fallback title (first message) already applied by appendAiMessages.
+            }
+          })();
+        }
+      }
+      history = aiChatsRef.current.find((c) => c.id === chatId)?.messages ?? [];
+      tier = chatNow.tier ?? aiSettings.defaultTier;
+    } catch (e) {
+      aiRunsRef.current.delete(chatId);
+      setAiRunningByChat((prev) => ({ ...prev, [chatId]: false }));
+      setAiLiveByChat((prev) => ({ ...prev, [chatId]: [] }));
+      setAiStreamingByChat((prev) => ({ ...prev, [chatId]: '' }));
+      dropQueuedAiPromptsForChat(chatId);
+      throw e;
+    }
 
     const ctxOf = () => buildAiToolContext(chatId);
     let stopReason: string = 'done';
@@ -1644,14 +1838,14 @@ function AppShell(): JSX.Element {
         },
         authorize: (call) =>
           new Promise<boolean>((resolve) => {
-            aiConfirmResolveRef.current = resolve;
             let lines: string[] | null = null;
             try {
               lines = describeToolAction(ctxOf(), call);
             } catch {
               lines = null;
             }
-            setPendingAiConfirm({ chatId, call, lines });
+            aiConfirmQueueRef.current.push({ chatId, call, lines, resolve });
+            pumpAiConfirmQueue();
           }),
         onTextDelta: (delta) => {
           setAiStreamingByChat((prev) => ({ ...prev, [chatId]: (prev[chatId] ?? '') + delta }));
@@ -1705,8 +1899,7 @@ function AppShell(): JSX.Element {
       setAiRunningByChat((prev) => ({ ...prev, [chatId]: false }));
       setAiLiveByChat((prev) => ({ ...prev, [chatId]: [] }));
       setAiStreamingByChat((prev) => ({ ...prev, [chatId]: '' }));
-      if (pendingAiConfirm?.chatId === chatId) setPendingAiConfirm(null);
-      aiConfirmResolveRef.current = null;
+      dropQueuedAiPromptsForChat(chatId);
       const stillThere = aiChatsRef.current.some((c) => c.id === chatId);
       const viewing = screenRef.current.name === 'aiChat' && screenRef.current.id === chatId;
       if (stillThere && !viewing && stopReason !== 'cancelled') {
@@ -1747,32 +1940,55 @@ function AppShell(): JSX.Element {
       if (count > 0) persist({ ...catalogRef.current, files });
       return count;
     },
-    trashFile: (id) => {
+    trashFile: async (id) => {
       const file = findFile(id);
       if (!file) return;
-      void moveRecordFile(file, true).catch(() => undefined);
+      await moveRecordFile(file, true);
       const now = new Date().toISOString();
       persist({
         ...catalogRef.current,
         files: catalogRef.current.files.map((f) => (f.id === id ? { ...f, deletedAt: now } : f)),
       });
     },
-    restoreFile: (id) => {
+    restoreFile: async (id) => {
       const file = findFile(id);
       if (!file) return;
-      void moveRecordFile(file, false).catch(() => undefined);
+      await moveRecordFile(file, false);
       persist({
         ...catalogRef.current,
         files: catalogRef.current.files.map((f) => (f.id === id ? { ...f, deletedAt: null } : f)),
       });
     },
-    eraseFile: (id) => {
-      handleErase(id);
+    eraseFile: async (id) => {
+      const file = findFile(id);
+      if (file) await eraseRecordFile(file);
+      persist({
+        ...catalogRef.current,
+        files: catalogRef.current.files.filter((f) => f.id !== id),
+      });
     },
-    eraseAllTrash: () => {
-      const count = catalogRef.current.files.filter((f) => f.deletedAt).length;
-      handleEraseAllTrash();
-      return count;
+    eraseAllTrash: async () => {
+      const targets = catalogRef.current.files.filter((f) => f.deletedAt);
+      const results = await Promise.allSettled(
+        targets.map(async (file) => {
+          await eraseRecordFile(file);
+          return file.id;
+        }),
+      );
+      const succeeded = new Set<number>();
+      results.forEach((result) => {
+        if (result.status === 'fulfilled') succeeded.add(result.value);
+      });
+      if (succeeded.size > 0) {
+        persist({
+          ...catalogRef.current,
+          files: catalogRef.current.files.filter((f) => !succeeded.has(f.id)),
+        });
+      }
+      if (succeeded.size < targets.length) {
+        throw new Error('حذف قطعی بعضی فایل‌های سطل زباله ناموفق بود.');
+      }
+      return succeeded.size;
     },
     importSources: importSourcesForAi,
     openFile: (file) => openRecordFile(file),
@@ -1788,7 +2004,11 @@ function AppShell(): JSX.Element {
     prepareBackupRestore: async () => {
       const picked = await pickBackupFile();
       if (!picked) throw new Error('انتخاب فایل پشتیبان لغو شد.');
-      const bytes = await readFileBytes(new File(picked.uri), 512 * 1024 * 1024);
+      const pickedFile = new File(picked.uri);
+      if (pickedFile.size > 512 * 1024 * 1024) {
+        throw new Error('فایل پشتیبان بزرگ‌تر از حد مجاز (۵۱۲ مگابایت) است.');
+      }
+      const bytes = await readFileBytes(pickedFile, 512 * 1024 * 1024);
       const parsed = parseBackupZip(bytes);
       const backupId = newAiId('backup');
       pendingBackupRef.current.set(backupId, parsed);
@@ -1818,9 +2038,13 @@ function AppShell(): JSX.Element {
       ];
     },
     prepareSync: async (address) => {
-      const target = (address && address.trim()) || syncAddress;
+      const normalized = address ? parseSyncAddress(address) : null;
+      const target = normalized ?? (syncAddress ? parseSyncAddress(syncAddress) : null);
       if (!target) throw new Error('نشانی رایانه ثبت نشده است؛ از کاربر نشانی desktop را بپرسید یا تنظیمات همگام‌سازی را باز کند.');
-      const pin = await requestAiPin();
+      if (!isLocalSyncAddress(target)) {
+        throw new Error('نشانی رایانه باید یک نشانی شبکهٔ محلی باشد.');
+      }
+      const pin = await requestAiPin(target, chatId);
       if (!pin) throw new Error('همگام‌سازی لغو شد؛ پین وارد نشد.');
       const plan = await handleSyncConnect(target, pin);
       const planId = newAiId('sync');
@@ -1875,6 +2099,7 @@ function AppShell(): JSX.Element {
       if (!pending || pending.planId !== planId) return null;
       const plan = pending.plan;
       return [
+        `نشانی رایانه: ${pending.address}`,
         `دانلود: ${persianDigits(String(plan.downloads.length))} فایل`,
         ...plan.downloads.slice(0, 5).map((d) => `«${d.name}»`),
         `ارسال: ${persianDigits(String(plan.uploads.length))} فایل`,
@@ -1887,17 +2112,25 @@ function AppShell(): JSX.Element {
       try {
         if (destination === 'internal') {
           if (!libraryUri) return { location: 'internal' };
-          await migrateLibrary(catalogRef.current.files, null);
-          setLibraryUriState(null);
-          await saveLibraryUri(null);
+          await migrateLibrary(catalogRef.current.files, null, {
+            persistNewRoot: async () => {
+              const ok = await saveLibraryUri(null);
+              if (!ok) throw new Error('ذخیرهٔ پوشهٔ کتابخانه ناموفق بود.');
+              setLibraryUriState(null);
+            },
+          });
           handleRevalidate();
           return { location: 'internal' };
         }
         const dir = await Directory.pickDirectoryAsync();
         if (!dir) throw new Error('انتخاب پوشه لغو شد.');
-        await migrateLibrary(catalogRef.current.files, dir.uri);
-        setLibraryUriState(dir.uri);
-        await saveLibraryUri(dir.uri);
+        await migrateLibrary(catalogRef.current.files, dir.uri, {
+          persistNewRoot: async () => {
+            const ok = await saveLibraryUri(dir.uri);
+            if (!ok) throw new Error('ذخیرهٔ پوشهٔ کتابخانه ناموفق بود.');
+            setLibraryUriState(dir.uri);
+          },
+        });
         handleRevalidate();
         return { location: 'picked folder' };
       } finally {
@@ -2047,6 +2280,53 @@ function AppShell(): JSX.Element {
   return (
       <SafeAreaView style={styles.root}>
         <StatusBar style={isLightPalette(paletteName) ? 'dark' : 'light'} />
+        {catalogCorruptOpen ? (
+          <View style={styles.catalogBlocker}>
+            <View style={styles.storageCard}>
+              <Text style={styles.storageCardText}>
+                فهرست ذخیره‌شدهٔ کتابخانه خوانا نبود. برای شروع دوباره، دکمهٔ زیر را بزنید؛ نسخهٔ خوانا‌نشده کنار گذاشته شده و فایل‌های کتابخانه دست‌نخورده می‌مانند.
+              </Text>
+              <Pressable
+                accessibilityRole="button"
+                onPress={() => {
+                  catalogCorruptBlockedRef.current = false;
+                  setCatalogCorruptOpen(false);
+                }}
+                style={styles.storageCardButton}
+              >
+                <Text style={styles.storageCardButtonText}>شروع تازه</Text>
+              </Pressable>
+            </View>
+          </View>
+        ) : null}
+        {catalogRecoveredWarning && !catalogCorruptOpen ? (
+          <View style={styles.storageBanner}>
+            <Text style={styles.storageBannerText}>
+              فهرست ذخیره‌شدهٔ کتابخانه خوانا نبود؛ یک کپی پشتیبان بازیابی شد و نسخهٔ خوانا‌نشده کنار گذاشته شده است.
+            </Text>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="بستن"
+              onPress={() => setCatalogRecoveredWarning(false)}
+              style={styles.storageBannerClose}
+            >
+              <X size={15} color={theme.muted} strokeWidth={2.2} />
+            </Pressable>
+          </View>
+        ) : null}
+        {storageError ? (
+          <View style={styles.storageBanner}>
+            <Text style={styles.storageBannerText}>{storageError}</Text>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="بستن"
+              onPress={() => setStorageError(null)}
+              style={styles.storageBannerClose}
+            >
+              <X size={15} color={theme.muted} strokeWidth={2.2} />
+            </Pressable>
+          </View>
+        ) : null}
         <Animated.View
           style={{
             flex: 1,
@@ -2163,8 +2443,12 @@ function AppShell(): JSX.Element {
                 saveAiTitleModel(model);
               },
               onSaveKey: async (provider, key) => {
-                await saveApiKey(provider, key);
-                setAiKeyPresent((prev) => ({ ...prev, [provider]: Boolean(key && key.trim()) }));
+                const ok = await saveApiKey(provider, key);
+                const actual = await loadApiKey(provider);
+                setAiKeyPresent((prev) => ({ ...prev, [provider]: Boolean(actual) }));
+                if (!ok) {
+                  Alert.alert('ذخیرهٔ کلید', 'ذخیرهٔ امن کلید ناموفق بود.');
+                }
               },
             }}
             onBack={goBack}
@@ -2276,7 +2560,7 @@ function AppShell(): JSX.Element {
         </Animated.View>
         {aiPinOpen ? (
           <View style={styles.aiOverlay}>
-            <AiPinCard onSubmit={(pin) => answerAiPin(pin)} onCancel={() => answerAiPin(null)} />
+            <AiPinCard address={aiPinAddress} onSubmit={(pin) => answerAiPin(pin)} onCancel={() => answerAiPin(null)} />
           </View>
         ) : pendingAiConfirm ? (
           <View style={styles.aiOverlay}>
@@ -2516,6 +2800,67 @@ function createStyles(theme: ThemeTokens) {
   },
   importCancelText: {
     color: theme.danger,
+    fontFamily: theme.font.semiBold,
+    fontSize: 14,
+    lineHeight: 23,
+  },
+  storageBanner: {
+    flexDirection: 'row-reverse',
+    alignItems: 'center',
+    gap: theme.spacing.sm,
+    backgroundColor: theme.surface,
+    borderBottomWidth: 1,
+    borderColor: theme.border,
+    paddingHorizontal: theme.spacing.md,
+    paddingVertical: theme.spacing.sm,
+  },
+  storageBannerText: {
+    flex: 1,
+    color: theme.text,
+    fontFamily: theme.font.regular,
+    fontSize: 13,
+    lineHeight: 21,
+    textAlign: 'right',
+  },
+  storageBannerClose: { padding: theme.spacing.xs },
+  catalogBlocker: {
+    position: 'absolute',
+    zIndex: 60,
+    elevation: 60,
+    left: 0,
+    right: 0,
+    top: 0,
+    bottom: 0,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: theme.background,
+    paddingHorizontal: theme.spacing.lg,
+  },
+  storageCard: {
+    gap: theme.spacing.md,
+    backgroundColor: theme.surface,
+    borderColor: theme.border,
+    borderWidth: 1,
+    borderRadius: theme.radius.lg,
+    padding: theme.spacing.md,
+  },
+  storageCardText: {
+    color: theme.text,
+    fontFamily: theme.font.regular,
+    fontSize: 14,
+    lineHeight: 23,
+    textAlign: 'right',
+  },
+  storageCardButton: {
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderRadius: theme.radius.sm,
+    backgroundColor: theme.accent,
+    minHeight: 48,
+    paddingHorizontal: theme.spacing.md,
+  },
+  storageCardButtonText: {
+    color: theme.background,
     fontFamily: theme.font.semiBold,
     fontSize: 14,
     lineHeight: 23,
