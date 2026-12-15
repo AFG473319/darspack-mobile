@@ -95,12 +95,16 @@ vi.mock('expo-file-system', () => {
       return entry.hash;
     }
 
-    open(_mode: number): {
+    open(mode: number): {
       offset: number;
       readBytes(length: number): Promise<Uint8Array>;
       writeBytes(data: Uint8Array): Promise<void>;
       close(): void;
     } {
+      // A read-open of a missing file fails, like a real filesystem.
+      if (mode === 0 && !registry.get(this.uri)?.exists) {
+        throw new Error('open source missing');
+      }
       const self = this;
       let offset = 0;
       const entryFor = (): FakeEntry => {
@@ -208,6 +212,7 @@ import {
   clampReadChars,
   collectFiles,
   collectFilesWithReport,
+  copyIntoLibrary,
   eraseRecordFile,
   exportBackupToDirectory,
   extractTextDeep,
@@ -219,9 +224,11 @@ import {
   pickFolderFiles,
   pickFolderFilesDetailed,
   raceWithCancellation,
+  readFileBytes,
   readStoredBytes,
   reconcileLibraryFiles,
   restoreBackupEntryToStored,
+  sampleTextFor,
   setLibraryRoot,
   sweepOrphanedStoredFiles,
   textExtractReadBytes,
@@ -230,6 +237,7 @@ import {
   writeStoredFileFromSource,
 } from './files';
 import { buildBackupZip, memoryBackupRangeReader, openBackup } from './backup';
+import { strToU8, zipSync } from 'fflate';
 
 /** A promise the test settles by hand. */
 function deferred<T>() {
@@ -800,5 +808,79 @@ describe('extractTextDeep read bounds', () => {
     await expect(
       extractTextDeep(new File('file:///docs/small.txt'), 'small.txt', 16000, { cancelled: true }),
     ).rejects.toThrow(IMPORT_CANCELLED);
+  });
+});
+
+describe('bounded sampling and Office parts', () => {
+  it('readFileBytes returns at most the requested prefix and honours cancel', async () => {
+    setStored('file:///docs/prefix.txt', { bytes: new TextEncoder().encode('abcdefghij') });
+    const file = new File('file:///docs/prefix.txt');
+    expect(await readFileBytes(file, 4)).toEqual(new TextEncoder().encode('abcd'));
+    expect(await readFileBytes(file, 100)).toEqual(new TextEncoder().encode('abcdefghij'));
+    await expect(readFileBytes(file, 4, { cancelled: true })).rejects.toThrow(IMPORT_CANCELLED);
+  });
+
+  it('sampleTextFor bounds its text read to the sample budget', async () => {
+    const big = new Uint8Array(200_000).fill(97);
+    setStored('file:///docs/big.txt', { bytes: big });
+    const sample = await sampleTextFor(new File('file:///docs/big.txt'), 'big.txt');
+    expect(sample).toHaveLength(4000);
+  });
+
+  it('reads deflated Office parts through the bounded inflater', async () => {
+    const zip = zipSync({
+      'docProps/core.xml': strToU8('<cp:coreProperties><dc:title>علوم</dc:title></cp:coreProperties>'),
+      'word/document.xml': strToU8('<w:document><w:body><w:p><w:r><w:t>فصل ۲ و تمرین</w:t></w:r></w:p></w:body></w:document>'),
+      'word/media/image1.bin': new Uint8Array(64 * 1024).fill(7),
+    });
+    setStored('file:///docs/a.docx', { bytes: zip });
+    const file = new File('file:///docs/a.docx');
+    const sample = await sampleTextFor(file, 'a.docx');
+    expect(sample).toContain('علوم');
+    expect(sample).toContain('فصل ۲');
+    const deep = await extractTextDeep(file, 'a.docx');
+    expect(deep.text).toContain('فصل ۲');
+    expect(deep.truncated).toBe(false);
+  });
+
+  it('reads stored Office parts by slicing the needed prefix', async () => {
+    const zip = zipSync(
+      {
+        'docProps/core.xml': strToU8('<cp:coreProperties><dc:title>ریاضی</dc:title></cp:coreProperties>'),
+        'word/document.xml': strToU8('<w:document><w:p><w:t>تمرین فصل ۳</w:t></w:p></w:document>'),
+      },
+      { level: 0 },
+    );
+    setStored('file:///docs/b.docx', { bytes: zip });
+    const sample = await sampleTextFor(new File('file:///docs/b.docx'), 'b.docx');
+    expect(sample).toContain('ریاضی');
+    expect(sample).toContain('تمرین فصل ۳');
+  });
+});
+
+describe('copyIntoLibrary', () => {
+  const enc = (s: string): Uint8Array => new TextEncoder().encode(s);
+
+  it('publishes the stored copy only after the copy completes', async () => {
+    setStored('file:///picked/source.txt', { bytes: enc('picked-bytes') });
+    const dest = await copyIntoLibrary('file:///picked/source.txt', '1-a.txt');
+    expect(dest.name).toBe('1-a.txt');
+    expect(storedBytes(`${DEFAULT_LIBRARY}/1-a.txt`)).toEqual(enc('picked-bytes'));
+    expect(partialUris()).toEqual([]);
+  });
+
+  it('leaves no stored or partial file when the source is missing', async () => {
+    await expect(copyIntoLibrary('file:///picked/absent.txt', '2-b.txt')).rejects.toThrow();
+    expect(hasStored(`${DEFAULT_LIBRARY}/2-b.txt`)).toBe(false);
+    expect(partialUris()).toEqual([]);
+  });
+
+  it('leaves nothing behind when cancelled', async () => {
+    setStored('file:///picked/source.txt', { bytes: enc('picked-bytes') });
+    await expect(
+      copyIntoLibrary('file:///picked/source.txt', '3-c.txt', { cancelled: true }),
+    ).rejects.toThrow(IMPORT_CANCELLED);
+    expect(hasStored(`${DEFAULT_LIBRARY}/3-c.txt`)).toBe(false);
+    expect(partialUris()).toEqual([]);
   });
 });
