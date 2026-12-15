@@ -436,7 +436,7 @@ export async function loadAiChatsDetailed(): Promise<AiChatLoadResult> {
 
   const loadEntries = async (ids: readonly string[]): Promise<void> => {
     if (ids.length === 0) return;
-    let pairs: Array<[string, string | null]>;
+    let pairs: Awaited<ReturnType<typeof AsyncStorage.multiGet>>;
     try {
       pairs = await AsyncStorage.multiGet(ids.map(chatKey));
     } catch (error) {

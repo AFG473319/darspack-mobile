@@ -331,7 +331,7 @@ export function AiChatScreen(props: AiChatScreenProps): JSX.Element {
         pendingRestoreRef.current = false;
         initialPositionRef.current = false;
         const target = restoreTargetRef.current;
-        scrollRef.current?.scrollToOffset({ offset: target, animated: false });
+        scrollRef.current?.scrollTo({ y: target, animated: false });
         nearBottomRef.current =
           height - (target + layoutHeightRef.current) < 160 ||
           height <= layoutHeightRef.current;

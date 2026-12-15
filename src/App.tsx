@@ -1827,7 +1827,7 @@ function AppShell(): JSX.Element {
                     sha256: candidate.sha256,
                     meta: metaValuesOfFile(file),
                   },
-                  { size: source.size, pull: chunkPullForFile(storedFileFor(file), token) },
+                  { size: source.size ?? file.size, pull: chunkPullForFile(storedFileFor(file), token) },
                   { signal },
                 );
                 result.uploaded += 1;
