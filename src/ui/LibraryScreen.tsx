@@ -285,10 +285,20 @@ export function LibraryScreen({
     }, 400);
   }, []);
 
-  const handleListContentSizeChange = useCallback((_width: number, _height: number): void => {
+  const restoreAttemptsRef = useRef(0);
+  const handleListContentSizeChange = useCallback((_width: number, height: number): void => {
     if (!pendingRestoreRef.current) return;
-    pendingRestoreRef.current = false;
-    listRef.current?.scrollToOffset({ offset: scrollOffsetRef.current, animated: false });
+    // The list only renders a window of cells, so a deep offset is
+    // clamped until scrolling renders enough content: ratchet toward
+    // the target as the content grows, and give up after a few rounds
+    // (the offset may simply no longer exist).
+    restoreAttemptsRef.current += 1;
+    if (height > scrollOffsetRef.current || restoreAttemptsRef.current > 8) {
+      pendingRestoreRef.current = false;
+      listRef.current?.scrollToOffset({ offset: scrollOffsetRef.current, animated: false });
+      return;
+    }
+    listRef.current?.scrollToOffset({ offset: height, animated: false });
   }, []);
 
   useEffect(

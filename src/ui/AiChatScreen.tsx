@@ -282,6 +282,7 @@ export function AiChatScreen(props: AiChatScreenProps): JSX.Element {
   const nearBottomRef = useRef(true);
   const layoutHeightRef = useRef(0);
   const pendingRestoreRef = useRef((props.initialScrollOffset ?? 0) > 0);
+  const initialPositionRef = useRef(true);
   const scrollTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const scrollNotifyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -323,10 +324,16 @@ export function AiChatScreen(props: AiChatScreenProps): JSX.Element {
     (_width: number, height: number): void => {
       if (pendingRestoreRef.current) {
         pendingRestoreRef.current = false;
+        initialPositionRef.current = false;
         scrollRef.current?.scrollToOffset({ offset: scrollOffsetRef.current, animated: false });
         nearBottomRef.current =
           height - (scrollOffsetRef.current + layoutHeightRef.current) < 160 ||
           height <= layoutHeightRef.current;
+        return;
+      }
+      if (initialPositionRef.current) {
+        initialPositionRef.current = false;
+        scrollRef.current?.scrollToEnd({ animated: false });
         return;
       }
       const current = latestPropsRef.current;
