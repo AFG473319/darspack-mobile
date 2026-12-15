@@ -770,8 +770,8 @@ describe('extractTextDeep read bounds', () => {
 
   it('bounds PDF reads between the floor and the ceiling', () => {
     const mib = 1024 * 1024;
-    expect(pdfExtractReadBytes(16000, 100 * mib)).toBe(4 * mib);
-    expect(pdfExtractReadBytes(32000, 100 * mib)).toBe(8 * mib);
+    expect(pdfExtractReadBytes(16000, 100 * mib)).toBe(16000 * 256);
+    expect(pdfExtractReadBytes(32000, 100 * mib)).toBe(32000 * 256);
     expect(pdfExtractReadBytes(1000, 100 * mib)).toBe(2 * mib);
     expect(pdfExtractReadBytes(16000, 500)).toBe(500);
   });
