@@ -96,6 +96,115 @@ describe('runAgentTurn', () => {
     expect(executeTool).toHaveBeenCalledTimes(2);
   });
 
+  it('auto tier asks before a bulk update', async () => {
+    mockSend
+      .mockResolvedValueOnce(turn('', [{ id: 'c1', name: 'bulk_update_files', args: { ids: [1, 2], subject: 'ریاضی' } }]))
+      .mockResolvedValueOnce(turn('تمام'));
+    const authorize = vi.fn(async (_call: ToolCall) => true);
+    const executeTool = vi.fn(async () => ({ updated: 2 }));
+    await runAgentTurn([userMsg], {
+      provider: 'openrouter',
+      model: 'm',
+      apiKey: 'k',
+      tier: 'auto',
+      executeTool,
+      authorize,
+    });
+    expect(authorize).toHaveBeenCalledTimes(1);
+    expect(authorize.mock.calls[0]?.[0]?.name).toBe('bulk_update_files');
+    expect(executeTool).toHaveBeenCalledTimes(1);
+  });
+
+  it('auto tier asks for the first content read', async () => {
+    mockSend
+      .mockResolvedValueOnce(turn('', [{ id: 'c1', name: 'read_file_text', args: { id: 1 } }]))
+      .mockResolvedValueOnce(turn('خواندم'));
+    const authorize = vi.fn(async () => true);
+    const executeTool = vi.fn(async () => ({ text: 'متن' }));
+    await runAgentTurn([userMsg], {
+      provider: 'openrouter',
+      model: 'm',
+      apiKey: 'k',
+      tier: 'auto',
+      executeTool,
+      authorize,
+    });
+    expect(authorize).toHaveBeenCalledTimes(1);
+    expect(executeTool).toHaveBeenCalledTimes(1);
+  });
+
+  it('auto tier does not ask again when history already had a content read', async () => {
+    const history: AiChatMessage[] = [
+      userMsg,
+      {
+        id: 'a1',
+        role: 'assistant',
+        content: '',
+        ts: 0,
+        toolCalls: [{ id: 'prev', name: 'read_file_text', args: { id: 1 } }],
+      },
+      { id: 't1', role: 'tool', toolCallId: 'prev', name: 'read_file_text', content: '{"text":"قبلی"}', ts: 0 },
+      { id: 'u2', role: 'user', content: 'ادامه بده', ts: 0 },
+    ];
+    mockSend
+      .mockResolvedValueOnce(turn('', [{ id: 'c1', name: 'read_file_text', args: { id: 2 } }]))
+      .mockResolvedValueOnce(turn('خواندم'));
+    const authorize = vi.fn(async () => true);
+    const executeTool = vi.fn(async () => ({ text: 'متن' }));
+    await runAgentTurn(history, {
+      provider: 'openrouter',
+      model: 'm',
+      apiKey: 'k',
+      tier: 'auto',
+      executeTool,
+      authorize,
+    });
+    expect(authorize).not.toHaveBeenCalled();
+    expect(executeTool).toHaveBeenCalledTimes(1);
+  });
+
+  it('auto tier asks once for two content reads in the same turn', async () => {
+    mockSend
+      .mockResolvedValueOnce(
+        turn('', [
+          { id: 'c1', name: 'read_file_text', args: { id: 1 } },
+          { id: 'c2', name: 'read_file_text', args: { id: 2 } },
+        ]),
+      )
+      .mockResolvedValueOnce(turn('خواندم'));
+    const authorize = vi.fn(async () => true);
+    const executeTool = vi.fn(async () => ({ text: 'متن' }));
+    await runAgentTurn([userMsg], {
+      provider: 'openrouter',
+      model: 'm',
+      apiKey: 'k',
+      tier: 'auto',
+      executeTool,
+      authorize,
+    });
+    expect(authorize).toHaveBeenCalledTimes(1);
+    expect(executeTool).toHaveBeenCalledTimes(2);
+  });
+
+  it('passes the run signal to executeTool', async () => {
+    const controller = new AbortController();
+    mockSend
+      .mockResolvedValueOnce(turn('', [{ id: 'c1', name: 'search_files', args: {} }]))
+      .mockResolvedValueOnce(turn('تمام'));
+    const executeTool = vi.fn(async (_call: ToolCall, _signal?: AbortSignal) => ({ count: 0 }));
+    await runAgentTurn([userMsg], {
+      provider: 'openrouter',
+      model: 'm',
+      apiKey: 'k',
+      tier: 'full',
+      signal: controller.signal,
+      executeTool,
+      authorize: vi.fn(async () => true),
+    });
+    expect(executeTool).toHaveBeenCalledTimes(1);
+    expect(executeTool.mock.calls[0]?.[1]).toBe(controller.signal);
+  });
+
   it('executor errors become tool results, not crashes', async () => {
     mockSend
       .mockResolvedValueOnce(turn('', [{ id: 'c1', name: 'get_file', args: { id: 99 } }]))

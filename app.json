@@ -45,6 +45,7 @@
     "android": {
       "package": "ir.darspack.mobile",
       "versionCode": 13,
+      "allowBackup": false,
       "adaptiveIcon": {
         "foregroundImage": "./assets/icon.png",
         "backgroundColor": "#121826"

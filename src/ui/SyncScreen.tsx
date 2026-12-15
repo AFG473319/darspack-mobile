@@ -27,6 +27,7 @@ import { Check, QrCode } from 'lucide-react-native';
 import { formatBytes } from '../core/format';
 import { persianDigits } from '../core/normalize';
 import {
+  isLocalSyncAddress,
   parseScannedAddress,
   parseSyncAddress,
   syncErrorFa,
@@ -87,6 +88,8 @@ const FIELD_ORDER: readonly SyncScalarField[] = [
   'schoolYear',
   'note',
 ];
+
+const PREVIEW_RENDER_LIMIT = 100;
 
 function fa(n: number): string {
   return persianDigits(String(n));
@@ -190,12 +193,33 @@ export function SyncScreen(props: SyncScreenProps): JSX.Element {
   const [checkedUploads, setCheckedUploads] = useState<ReadonlySet<string>>(() =>
     initialPhase?.kind === 'preview' ? new Set(initialPhase.plan.uploads.map((u) => u.sha256)) : new Set(),
   );
+  const [showAllDownloads, setShowAllDownloads] = useState(false);
+  const [showAllUploads, setShowAllUploads] = useState(false);
+  const [showAllMeta, setShowAllMeta] = useState(false);
+  const [showAllSkipped, setShowAllSkipped] = useState(false);
+  const expandedForPlanRef = useRef<SyncPlan | null>(null);
+
+  useEffect(() => {
+    if (phase.kind !== 'preview') return;
+    if (expandedForPlanRef.current === phase.plan) return;
+    expandedForPlanRef.current = phase.plan;
+    setShowAllDownloads(false);
+    setShowAllUploads(false);
+    setShowAllMeta(false);
+    setShowAllSkipped(false);
+  }, [phase]);
+
+  const normalizedAddress = parseSyncAddress(address);
 
   const doConnect = async (): Promise<void> => {
     setErrorText(null);
     const baseUrl = parseSyncAddress(address);
     if (!baseUrl) {
       setErrorText(syncErrorFa('bad-address'));
+      return;
+    }
+    if (!isLocalSyncAddress(baseUrl)) {
+      setErrorText('نشانی باید نشانی شبکهٔ محلی باشد؛ رایانه باید روی همان وای‌فای این گوشی باشد.');
       return;
     }
     const normalizedPin = validPin(pin);
@@ -238,6 +262,9 @@ export function SyncScreen(props: SyncScreenProps): JSX.Element {
     scanHandledRef.current = true;
     setAddress(parsed);
     setScanning(false);
+    if (!isLocalSyncAddress(parsed)) {
+      setErrorText('نشانی این کد QR نشانی شبکهٔ محلی نیست؛ نشانی رایانه روی همان وای‌فای را بررسی کنید.');
+    }
   };
 
   const toggle = (
@@ -383,6 +410,10 @@ export function SyncScreen(props: SyncScreenProps): JSX.Element {
 
   if (phase.kind === 'preview') {
     const { plan } = phase;
+    const visibleDownloads = showAllDownloads ? plan.downloads : plan.downloads.slice(0, PREVIEW_RENDER_LIMIT);
+    const visibleUploads = showAllUploads ? plan.uploads : plan.uploads.slice(0, PREVIEW_RENDER_LIMIT);
+    const visibleMetadata = showAllMeta ? plan.metadata : plan.metadata.slice(0, PREVIEW_RENDER_LIMIT);
+    const visibleSkipped = showAllSkipped ? plan.skipped : plan.skipped.slice(0, PREVIEW_RENDER_LIMIT);
     const selectedDownloads = plan.downloads.filter((d) => checkedDownloads.has(d.sha256));
     const selectedUploads = plan.uploads.filter((u) => checkedUploads.has(u.sha256));
     const downloadBytes = selectedDownloads.reduce((sum, d) => sum + d.size, 0);
@@ -399,6 +430,11 @@ export function SyncScreen(props: SyncScreenProps): JSX.Element {
         <BackBar title="پیش‌نمایش همگام‌سازی" onBack={onBack} />
         <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
           <FadeRise>
+            {connectedBaseUrl || normalizedAddress ? (
+              <Text selectable style={styles.connectedAddress}>
+                رایانه: {connectedBaseUrl || normalizedAddress}
+              </Text>
+            ) : null}
             <Text style={styles.intro}>
               هیچ فایلی تا وقتی «همگام‌سازی» را نزنی جابه‌جا نمی‌شود. حذف‌ها همگام نمی‌شوند؛
               فایلی که در سطل زبالهٔ یکی از دو طرف است دوباره فرستاده نمی‌شود.
@@ -420,7 +456,7 @@ export function SyncScreen(props: SyncScreenProps): JSX.Element {
                 مجموع {formatBytes(downloadBytes)})
               </Text>
               <View style={styles.card}>
-                {plan.downloads.map((item, index) => {
+                {visibleDownloads.map((item, index) => {
                   const subjectText = item.remote.subject ? `درس: ${item.remote.subject}` : null;
                   return (
                     <SyncCheckRow
@@ -434,6 +470,17 @@ export function SyncScreen(props: SyncScreenProps): JSX.Element {
                     />
                   );
                 })}
+                {!showAllDownloads && plan.downloads.length > PREVIEW_RENDER_LIMIT ? (
+                  <Pressable
+                    accessibilityRole="button"
+                    onPress={() => setShowAllDownloads(true)}
+                    style={styles.showAllButton}
+                  >
+                    <Text style={styles.showAllText}>
+                      نمایش همهٔ {fa(plan.downloads.length)} مورد
+                    </Text>
+                  </Pressable>
+                ) : null}
               </View>
             </FadeRise>
           ) : null}
@@ -445,7 +492,7 @@ export function SyncScreen(props: SyncScreenProps): JSX.Element {
                 مجموع {formatBytes(uploadBytes)})
               </Text>
               <View style={styles.card}>
-                {plan.uploads.map((item, index) => (
+                {visibleUploads.map((item, index) => (
                   <SyncCheckRow
                     key={item.sha256}
                     delay={Math.min(index, 8) * 35}
@@ -456,6 +503,17 @@ export function SyncScreen(props: SyncScreenProps): JSX.Element {
                     styles={styles}
                   />
                 ))}
+                {!showAllUploads && plan.uploads.length > PREVIEW_RENDER_LIMIT ? (
+                  <Pressable
+                    accessibilityRole="button"
+                    onPress={() => setShowAllUploads(true)}
+                    style={styles.showAllButton}
+                  >
+                    <Text style={styles.showAllText}>
+                      نمایش همهٔ {fa(plan.uploads.length)} مورد
+                    </Text>
+                  </Pressable>
+                ) : null}
               </View>
             </FadeRise>
           ) : null}
@@ -466,7 +524,7 @@ export function SyncScreen(props: SyncScreenProps): JSX.Element {
             <FadeRise delay={240}>
               <Text style={styles.sectionTitle}>تکمیل اطلاعات فایل‌های مشترک</Text>
               <View style={styles.card}>
-                {plan.metadata.map((entry, index) => {
+                {visibleMetadata.map((entry, index) => {
                   const toLocalLabels = fillFieldLabels(entry.toLocal);
                   const toRemoteLabels = fillFieldLabels(entry.toRemote);
                   return (
@@ -495,6 +553,17 @@ export function SyncScreen(props: SyncScreenProps): JSX.Element {
                     </FadeRise>
                   );
                 })}
+                {!showAllMeta && plan.metadata.length > PREVIEW_RENDER_LIMIT ? (
+                  <Pressable
+                    accessibilityRole="button"
+                    onPress={() => setShowAllMeta(true)}
+                    style={styles.showAllButton}
+                  >
+                    <Text style={styles.showAllText}>
+                      نمایش همهٔ {fa(plan.metadata.length)} مورد
+                    </Text>
+                  </Pressable>
+                ) : null}
               </View>
             </FadeRise>
           ) : null}
@@ -516,7 +585,7 @@ export function SyncScreen(props: SyncScreenProps): JSX.Element {
             <FadeRise delay={360}>
               <Text style={styles.sectionTitle}>ردشده‌ها ({fa(plan.skipped.length)})</Text>
               <View style={styles.card}>
-                {plan.skipped.map((item, index) => (
+                {visibleSkipped.map((item, index) => (
                   <Text
                     key={`${item.sha256 ?? 'nohash'}-${item.name}-${index}`}
                     style={styles.metaLine}
@@ -524,6 +593,17 @@ export function SyncScreen(props: SyncScreenProps): JSX.Element {
                     {item.name} — {skippedReasonFa(item)}
                   </Text>
                 ))}
+                {!showAllSkipped && plan.skipped.length > PREVIEW_RENDER_LIMIT ? (
+                  <Pressable
+                    accessibilityRole="button"
+                    onPress={() => setShowAllSkipped(true)}
+                    style={styles.showAllButton}
+                  >
+                    <Text style={styles.showAllText}>
+                      نمایش همهٔ {fa(plan.skipped.length)} مورد
+                    </Text>
+                  </Pressable>
+                ) : null}
               </View>
             </FadeRise>
           ) : null}
@@ -574,6 +654,11 @@ export function SyncScreen(props: SyncScreenProps): JSX.Element {
             returnKeyType="done"
           />
           <FocusBar active={focus === 'address'} />
+          {normalizedAddress ? (
+            <Text selectable style={styles.addressHelper}>
+              {normalizedAddress}
+            </Text>
+          ) : null}
           <AnimatedPressable
             onPress={() => {
               if (scanning) setScanning(false);
@@ -664,6 +749,35 @@ function createStyles(theme: ThemeTokens) {
       lineHeight: 24,
       textAlign: 'right',
       marginBottom: theme.spacing.md,
+    },
+    connectedAddress: {
+      color: theme.text,
+      fontFamily: theme.font.semiBold,
+      fontSize: 14.5,
+      lineHeight: 24,
+      textAlign: 'left',
+      marginBottom: theme.spacing.sm,
+    },
+    addressHelper: {
+      color: theme.text,
+      fontFamily: theme.font.semiBold,
+      fontSize: 13.5,
+      lineHeight: 22,
+      textAlign: 'left',
+      marginTop: theme.spacing.sm,
+    },
+    showAllButton: {
+      minHeight: 48,
+      alignItems: 'center',
+      justifyContent: 'center',
+      paddingVertical: theme.spacing.sm,
+    },
+    showAllText: {
+      color: theme.accent,
+      fontFamily: theme.font.semiBold,
+      fontSize: 13.5,
+      lineHeight: 22,
+      textAlign: 'center',
     },
     sectionTitle: {
       color: theme.muted,

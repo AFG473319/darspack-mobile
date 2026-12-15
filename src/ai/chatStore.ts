@@ -1,9 +1,9 @@
 /**
  * Chat persistence (ذخیرهٔ گفتگوها) — AsyncStorage, tolerant like the
  * catalog store: malformed entries are skipped, storage failures
- * read as "no chats" and failed saves are dropped. API keys never
- * touch this store (they live in the secure store), and sync PINs are
- * never written anywhere.
+ * read as "no chats" and saves report failure by returning false.
+ * API keys never touch this store (they live in the secure store),
+ * and sync PINs are never written anywhere.
  */
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { AI_ACCESS_TIERS, type AiAccessTier, type AiChat, type AiChatMessage } from './types';
@@ -31,6 +31,7 @@ function coerceMessage(raw: unknown): AiChatMessage | null {
     ts: typeof raw.ts === 'number' && Number.isFinite(raw.ts) ? raw.ts : 0,
   };
   if (typeof raw.content === 'string') msg.content = raw.content;
+  if (typeof raw.fileRefId === 'number' && Number.isFinite(raw.fileRefId)) msg.fileRefId = raw.fileRefId;
   if (typeof raw.toolCallId === 'string') msg.toolCallId = raw.toolCallId;
   if (typeof raw.name === 'string') msg.name = raw.name;
   if ('geminiParts' in raw) msg.geminiParts = raw.geminiParts;
@@ -50,6 +51,24 @@ function coerceMessage(raw: unknown): AiChatMessage | null {
   return msg;
 }
 
+/**
+ * Keep the last `cap` messages without splitting a tool turn: when the
+ * cut lands inside a run of tool results, the leading results are
+ * orphans (their assistant turn was trimmed away) and are dropped too.
+ * A window that starts on an assistant message keeps that message, so
+ * its tool results still have their turn.
+ */
+export function trimMessagesToTurnBoundary(
+  messages: readonly AiChatMessage[],
+  cap: number,
+): AiChatMessage[] {
+  const limit = Number.isFinite(cap) ? Math.max(0, Math.trunc(cap)) : messages.length;
+  let start = Math.max(0, messages.length - limit);
+  // Only a real cut can orphan tool results; an uncut history is kept whole.
+  while (start > 0 && start < messages.length && messages[start]?.role === 'tool') start += 1;
+  return messages.slice(start);
+}
+
 function coerceChat(raw: unknown): AiChat | null {
   if (!isRecord(raw)) return null;
   const id = strOrNull(raw.id);
@@ -67,7 +86,7 @@ function coerceChat(raw: unknown): AiChat | null {
     createdAt,
     updatedAt: typeof raw.updatedAt === 'number' ? raw.updatedAt : createdAt,
     tier,
-    messages: messages.slice(-MAX_MESSAGES_PER_CHAT),
+    messages: trimMessagesToTurnBoundary(messages, MAX_MESSAGES_PER_CHAT),
   };
 }
 
@@ -99,7 +118,7 @@ export async function loadAiChats(): Promise<AiChat[]> {
   }
 }
 
-export async function saveAiChats(chats: readonly AiChat[]): Promise<void> {
+export async function saveAiChats(chats: readonly AiChat[]): Promise<boolean> {
   try {
     // Transient file bytes never persist; only fileRefId references do.
     const clean = chats.map((chat) => ({
@@ -111,8 +130,10 @@ export async function saveAiChats(chats: readonly AiChat[]): Promise<void> {
       }),
     }));
     await AsyncStorage.setItem(CHATS_KEY, JSON.stringify({ chats: clean }));
+    return true;
   } catch {
     // Best-effort: the in-memory list stays authoritative for the session.
+    return false;
   }
 }
 

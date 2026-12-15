@@ -1,9 +1,9 @@
-// The app's only network peer is a computer on the user's own local
-// network, reached over plain HTTP at an address the user types in
-// (desktop sync). Android denies cleartext traffic by default for
-// apps targeting API 28+, which would block that address before any
-// request leaves the phone, so opt in explicitly. No other cleartext
-// endpoint is used by the app.
+// Cleartext is enabled for user-entered local-network desktop
+// addresses (desktop sync over plain HTTP at an address typed by
+// the user). Android network-security config cannot express CIDR
+// or private-range scoping for arbitrary user-entered hosts, so
+// usesCleartextTraffic is set to true. The app restricts sync
+// peers to local addresses in code.
 const { withAndroidManifest } = require('expo/config-plugins');
 
 module.exports = function withCleartextTraffic(config) {

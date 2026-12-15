@@ -4,6 +4,10 @@ import {
   fetchGoogleModels,
   fetchOpenRouterModels,
   generateChatTitle,
+  ProviderError,
+  PROVIDER_MODELS_TIMEOUT_MS,
+  PROVIDER_TITLE_TIMEOUT_MS,
+  PROVIDER_TURN_TIMEOUT_MS,
   sendAiTurn,
   sseDataPayloads,
   toGeminiContents,
@@ -17,6 +21,30 @@ const msg = (partial: Partial<AiChatMessage>): AiChatMessage => ({
   ts: 0,
   ...partial,
 });
+
+function abortError(): Error {
+  const e = new Error('The operation was aborted');
+  e.name = 'AbortError';
+  return e;
+}
+
+/** Fetch stand-in that never settles until its signal aborts. */
+function pendingUntilAbortFetch() {
+  return vi.fn(
+    (_url: string, init?: { signal?: AbortSignal }) =>
+      new Promise<never>((_resolve, reject) => {
+        const signal = init?.signal;
+        if (!signal) return;
+        if (signal.aborted) {
+          reject(abortError());
+          return;
+        }
+        if (typeof signal.addEventListener === 'function') {
+          signal.addEventListener('abort', () => reject(abortError()));
+        }
+      }),
+  );
+}
 
 describe('toOpenRouterMessages', () => {
   it('maps user/assistant/tool turns with tool_calls', () => {
@@ -195,6 +223,65 @@ describe('streaming turns', () => {
     expect(turn.text).toBe('سلام');
     expect(turn.toolCalls).toEqual([{ id: 'c1', name: 'search_files', args: { query: 'ریاضی' } }]);
   });
+
+  it('OpenRouter streamed calls without an id get a generated id after assembly', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () =>
+        sseResponse([
+          JSON.stringify({
+            choices: [
+              { delta: { tool_calls: [{ index: 0, function: { name: 'search_files', arguments: '{"query":"ریا' } }] } },
+            ],
+          }),
+          JSON.stringify({
+            choices: [{ delta: { tool_calls: [{ index: 0, function: { arguments: 'ضی"}' } }] } }],
+          }),
+          '[DONE]',
+        ]),
+      ),
+    );
+    const turn = await sendAiTurn('openrouter', {
+      model: 'm',
+      apiKey: 'k',
+      messages: [msg({ content: 'hi' })],
+      toolsEnabled: true,
+      onTextDelta: () => undefined,
+    });
+    expect(turn.toolCalls).toHaveLength(1);
+    expect(turn.toolCalls[0].name).toBe('search_files');
+    expect(turn.toolCalls[0].args).toEqual({ query: 'ریاضی' });
+    expect(turn.toolCalls[0].id).toMatch(/^call-/);
+    expect(turn.toolCalls[0].id).not.toBe('call-0');
+  });
+
+  it('Gemini streamed chunks dedupe by stream index before ids are assigned', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () =>
+        sseResponse([
+          JSON.stringify({
+            candidates: [{ content: { parts: [{ functionCall: { name: 'search_files', args: { query: 'ریا' } } }] } }],
+          }),
+          JSON.stringify({
+            candidates: [{ content: { parts: [{ functionCall: { name: 'search_files', args: { query: 'ریاضی' } } }] } }],
+          }),
+        ]),
+      ),
+    );
+    const turn = await sendAiTurn('google', {
+      model: 'gemini-x',
+      apiKey: 'k',
+      messages: [msg({ content: 'hi' })],
+      toolsEnabled: true,
+      onTextDelta: () => undefined,
+    });
+    expect(turn.toolCalls).toHaveLength(1);
+    expect(turn.toolCalls[0].name).toBe('search_files');
+    expect(turn.toolCalls[0].args).toEqual({ query: 'ریاضی' });
+    expect(turn.toolCalls[0].id).toMatch(/^call-/);
+    expect(turn.toolCalls[0].id).not.toBe('call-0');
+  });
 });
 
 describe('cleanTitle', () => {
@@ -280,5 +367,160 @@ describe('model catalogs', () => {
     expect(models.map((m) => m.id)).toEqual(['gemini-x', 'gemini-z']);
     expect(models[0].label).toBe('Gemini X');
     expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('generated tool call ids', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('OpenRouter ids without server ids are unique across turns', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => ({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          choices: [
+            {
+              message: {
+                content: '',
+                tool_calls: [
+                  { type: 'function', function: { name: 'search_files', arguments: '{"query":"ریاضی"}' } },
+                  { type: 'function', function: { name: 'get_file', arguments: '{"id":1}' } },
+                ],
+              },
+            },
+          ],
+        }),
+      })),
+    );
+    const opts = {
+      model: 'm',
+      apiKey: 'k',
+      messages: [msg({ content: 'hi' })],
+      toolsEnabled: true,
+    };
+    const first = await sendAiTurn('openrouter', opts);
+    const second = await sendAiTurn('openrouter', opts);
+    const ids = [...first.toolCalls, ...second.toolCalls].map((c) => c.id);
+    expect(ids).toHaveLength(4);
+    expect(new Set(ids).size).toBe(4);
+    expect(ids).not.toContain('call-0');
+    expect(ids).not.toContain('call-1');
+    for (const id of ids) expect(id).toMatch(/^call-/);
+  });
+
+  it('Gemini ids without server ids are unique across turns', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => ({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          candidates: [
+            {
+              content: {
+                parts: [
+                  { functionCall: { name: 'search_files', args: { query: 'ریاضی' } } },
+                  { functionCall: { name: 'get_file', args: { id: 1 } } },
+                ],
+              },
+            },
+          ],
+        }),
+      })),
+    );
+    const opts = {
+      model: 'gemini-x',
+      apiKey: 'k',
+      messages: [msg({ content: 'hi' })],
+      toolsEnabled: true,
+    };
+    const first = await sendAiTurn('google', opts);
+    const second = await sendAiTurn('google', opts);
+    const ids = [...first.toolCalls, ...second.toolCalls].map((c) => c.id);
+    expect(ids).toHaveLength(4);
+    expect(new Set(ids).size).toBe(4);
+    expect(ids).not.toContain('call-0');
+    expect(ids).not.toContain('call-1');
+    for (const id of ids) expect(id).toMatch(/^call-/);
+  });
+});
+
+describe('provider timeouts', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('exposes the default timeout values', () => {
+    expect(PROVIDER_TURN_TIMEOUT_MS).toBe(180_000);
+    expect(PROVIDER_TITLE_TIMEOUT_MS).toBe(60_000);
+    expect(PROVIDER_MODELS_TIMEOUT_MS).toBe(30_000);
+  });
+
+  it('turn timeout surfaces as a ProviderError', async () => {
+    vi.stubGlobal('fetch', pendingUntilAbortFetch());
+    await expect(
+      sendAiTurn('openrouter', {
+        model: 'm',
+        apiKey: 'k',
+        messages: [msg({ content: 'hi' })],
+        toolsEnabled: true,
+        timeoutMs: 10,
+      }),
+    ).rejects.toBeInstanceOf(ProviderError);
+    await expect(
+      sendAiTurn('google', {
+        model: 'gemini-x',
+        apiKey: 'k',
+        messages: [msg({ content: 'hi' })],
+        toolsEnabled: true,
+        timeoutMs: 10,
+      }),
+    ).rejects.toThrow(/مهلت/);
+  });
+
+  it('caller abort rethrows AbortError instead of a timeout error', async () => {
+    vi.stubGlobal('fetch', pendingUntilAbortFetch());
+    const controller = new AbortController();
+    const pending = sendAiTurn('openrouter', {
+      model: 'm',
+      apiKey: 'k',
+      messages: [msg({ content: 'hi' })],
+      toolsEnabled: true,
+      signal: controller.signal,
+      timeoutMs: 60_000,
+    });
+    setTimeout(() => controller.abort(), 5);
+    let caught: unknown;
+    try {
+      await pending;
+    } catch (e) {
+      caught = e;
+    }
+    expect(caught).toBeInstanceOf(Error);
+    expect((caught as Error).name).toBe('AbortError');
+    expect(caught).not.toBeInstanceOf(ProviderError);
+  });
+
+  it('title timeout surfaces as a ProviderError', async () => {
+    vi.stubGlobal('fetch', pendingUntilAbortFetch());
+    await expect(
+      generateChatTitle({
+        provider: 'openrouter',
+        model: 'small/fast',
+        apiKey: 'k',
+        text: 'سلام',
+        timeoutMs: 10,
+      }),
+    ).rejects.toBeInstanceOf(ProviderError);
+  });
+
+  it('model catalog timeouts surface as ProviderErrors', async () => {
+    vi.stubGlobal('fetch', pendingUntilAbortFetch());
+    await expect(fetchOpenRouterModels(null, 10)).rejects.toBeInstanceOf(ProviderError);
+    await expect(fetchGoogleModels('k', 10)).rejects.toThrow(/مهلت/);
   });
 });

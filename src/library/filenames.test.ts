@@ -16,6 +16,7 @@ import {
   shareIntakeName,
   stemOf,
   storedNameFor,
+  uniqueExportName,
 } from './filenames';
 
 describe('sanitizeFileName', () => {
@@ -209,6 +210,21 @@ describe('originalNameOfRecord / recoveredOriginalName / exportFileName', () => 
     expect(
       exportFileName({ name: 'جزوه ریاضی.pdf', storedName: '7-file.pdf' }),
     ).toBe('جزوه ریاضی.pdf');
+  });
+
+  it('uniqueExportName keeps a free name unchanged', () => {
+    expect(uniqueExportName('جزوه ریاضی.pdf', () => false)).toBe('جزوه ریاضی.pdf');
+  });
+
+  it('uniqueExportName inserts (2), (3), … before the extension', () => {
+    const taken = new Set(['جزوه.pdf', 'جزوه (2).pdf']);
+    expect(uniqueExportName('جزوه.pdf', (candidate) => taken.has(candidate))).toBe('جزوه (3).pdf');
+    expect(uniqueExportName('archive.tar.gz', (c) => c === 'archive.tar.gz')).toBe('archive.tar (2).gz');
+  });
+
+  it('uniqueExportName appends the suffix when there is no extension', () => {
+    expect(uniqueExportName('یادداشت', (c) => c === 'یادداشت')).toBe('یادداشت (2)');
+    expect(uniqueExportName('.pdf', (c) => c === '.pdf')).toBe('.pdf (2)');
   });
 
   it('export name recovers a missing extension from the stored name', () => {

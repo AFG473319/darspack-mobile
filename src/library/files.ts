@@ -29,12 +29,22 @@ import {
   mimeTypeOf,
   originalNameOfRecord,
   pickedFileName,
+  uniqueExportName,
 } from './filenames';
 
 const MAX_FOLDER_FILES = 500;
 const MAX_FOLDER_DEPTH = 4;
 
+/** Largest stored file read whole into memory (backup/re-export paths). */
+export const MAX_STORED_BYTES = 512 * 1024 * 1024;
+
 let libraryRootUri: string | null = null;
+let migratingLibrary = false;
+
+/** Whether a library migration is currently running in this module. */
+export function isMigratingLibrary(): boolean {
+  return migratingLibrary;
+}
 
 /** SAF folder URI of the current library root, or null for the internal default. */
 export function getLibraryRootUri(): string | null {
@@ -232,35 +242,67 @@ export async function copyIntoLibrary(
 
 /**
  * Move the whole library to a new root (a user-picked folder URI, or
- * null for the internal default): every stored file is copied first,
- * the root switches only when all copies succeeded, and the old copies
- * are removed last. A failure mid-way removes the partial new copies
- * and keeps the old root active.
+ * null for the internal default). Only one migration runs at a time.
+ * Every destination is checked before anything is copied, each copy
+ * is verified by size and hash, and `persistNewRoot` (when given) is
+ * awaited before the in-memory root switches. On any failure only
+ * the copies created by this run are removed and the old root stays
+ * active; old copies are deleted last, after the switch.
  */
 export async function migrateLibrary(
   records: readonly LibraryFile[],
   newRootUri: string | null,
+  opts?: { persistNewRoot?: () => Promise<void> | void },
 ): Promise<void> {
-  if (newRootUri === libraryRootUri) return;
-  const target = dirsFor(newRootUri);
-  target.library.create({ intermediates: true, idempotent: true });
-  target.trash.create({ intermediates: true, idempotent: true });
-
-  const moved: Array<{ src: File; dst: File }> = [];
-  try {
-    for (const record of records) {
-      const src = fileForRecord(record, libraryRootUri);
-      if (!src.exists) continue;
-      const dst = fileForRecord(record, newRootUri);
-      await copyFileRobust(src, dst);
-      moved.push({ src, dst });
-    }
-  } catch (e) {
-    for (const { dst } of moved) eraseQuiet(dst);
-    throw e;
+  if (migratingLibrary) {
+    throw new Error('انتقال کتابخانه در حال انجام است.');
   }
-  libraryRootUri = newRootUri;
-  for (const { src } of moved) eraseQuiet(src);
+  migratingLibrary = true;
+  const created: File[] = [];
+  const cleanupCreated = (): void => {
+    for (const dst of created) eraseQuiet(dst);
+  };
+  try {
+    if (newRootUri === libraryRootUri) return;
+    const oldRootUri = libraryRootUri;
+    const target = dirsFor(newRootUri);
+    target.library.create({ intermediates: true, idempotent: true });
+    target.trash.create({ intermediates: true, idempotent: true });
+
+    // Pre-flight: plan the copies, then refuse when any destination
+    // already exists — nothing is copied or deleted in that case.
+    const planned: Array<{ src: File; dst: File }> = [];
+    for (const record of records) {
+      const src = fileForRecord(record, oldRootUri);
+      if (!src.exists) continue;
+      planned.push({ src, dst: fileForRecord(record, newRootUri) });
+    }
+    for (const { dst } of planned) {
+      if (dst.exists) {
+        throw new Error('فایل مقصد از قبل وجود دارد؛ انتقال انجام نشد.');
+      }
+    }
+
+    try {
+      for (const { src, dst } of planned) {
+        created.push(dst);
+        await copyFileRobust(src, dst);
+        const srcHash = await hashOf(src);
+        const dstHash = await hashOf(dst);
+        if (!dst.exists || dst.size !== src.size || !srcHash || !dstHash || srcHash !== dstHash) {
+          throw new Error('بررسی فایل‌های منتقل‌شده ناموفق بود؛ انتقال انجام نشد.');
+        }
+      }
+      await opts?.persistNewRoot?.();
+    } catch (e) {
+      cleanupCreated();
+      throw e;
+    }
+    libraryRootUri = newRootUri;
+    for (const { src } of planned) eraseQuiet(src);
+  } finally {
+    migratingLibrary = false;
+  }
 }
 
 /** SHA-256 hex of a stored file, or null when it cannot be read. */
@@ -282,14 +324,55 @@ export async function moveRecordFile(file: LibraryFile, toTrash: boolean): Promi
   await source.move(dest);
 }
 
-/** Permanently delete a record's stored file. Missing files are fine. */
-export function eraseRecordFile(file: LibraryFile): void {
-  try {
-    const target = recordFile(file);
-    if (target.exists) target.delete();
-  } catch {
-    // Best-effort: the catalog record is dropped either way by the caller.
+/**
+ * Reconcile each record with the file on disk: present in the folder
+ * matching its state (active/trashed) means available; present only
+ * in the opposite folder is moved across and counts as available;
+ * absent counts as unavailable. A per-record failure never throws —
+ * availability then falls back to the expected-folder check.
+ */
+export async function reconcileLibraryFiles(
+  records: readonly LibraryFile[],
+): Promise<LibraryFile[]> {
+  const results: LibraryFile[] = [];
+  for (const record of records) {
+    let expectedFile: File | null = null;
+    try {
+      const dirs = dirsFor(libraryRootUri);
+      const expectedDir = record.deletedAt ? dirs.trash : dirs.library;
+      const oppositeDir = record.deletedAt ? dirs.library : dirs.trash;
+      expectedFile = new File(expectedDir, storedNameOf(record));
+      const oppositeFile = new File(oppositeDir, storedNameOf(record));
+      if (expectedFile.exists) {
+        results.push({ ...record, available: true });
+        continue;
+      }
+      if (oppositeFile.exists) {
+        ensureDirs();
+        await oppositeFile.move(expectedFile);
+        results.push({ ...record, available: true });
+        continue;
+      }
+      results.push({ ...record, available: false });
+    } catch {
+      let available = false;
+      if (expectedFile) {
+        try {
+          available = expectedFile.exists;
+        } catch {
+          available = false;
+        }
+      }
+      results.push({ ...record, available });
+    }
   }
+  return results;
+}
+
+/** Permanently delete a record's stored file. Missing files are fine; a failed delete throws. */
+export function eraseRecordFile(file: LibraryFile): void {
+  const target = recordFile(file);
+  if (target.exists) target.delete();
 }
 
 /** The stored File for a record (current library root). */
@@ -297,15 +380,18 @@ export function storedFileFor(record: LibraryFile): File {
   return recordFile(record);
 }
 
-/** Read a record's stored bytes whole (backup); null when missing. */
+/**
+ * Read a record's stored bytes whole (backup); null when missing.
+ * A stored file larger than MAX_STORED_BYTES throws instead of
+ * being silently truncated or skipped.
+ */
 export async function readStoredBytes(record: LibraryFile): Promise<Uint8Array | null> {
   const target = recordFile(record);
   if (!target.exists) return null;
-  try {
-    return await readFileBytes(target, 512 * 1024 * 1024);
-  } catch {
-    return null;
+  if (target.size > MAX_STORED_BYTES) {
+    throw new Error('فایل ذخیره‌شده بزرگ‌تر از حد مجاز است.');
   }
+  return readFileBytes(target, MAX_STORED_BYTES);
 }
 
 /** Write bytes as a stored file (backup restore), returning the File. */
@@ -347,6 +433,27 @@ async function shareFileUri(uri: string, mime: string | undefined, title: string
 }
 
 /**
+ * First name based on `name` that is free in `dir`, checked against
+ * both a directory listing and a per-candidate existence probe.
+ */
+function uniqueNameInDirectory(dir: Directory, name: string): string {
+  let listedNames: Set<string> | null = null;
+  try {
+    listedNames = new Set(dir.list().map((item) => item.name));
+  } catch {
+    listedNames = null;
+  }
+  return uniqueExportName(name, (candidate) => {
+    if (listedNames && listedNames.has(candidate)) return true;
+    try {
+      return new File(dir, candidate).exists;
+    } catch {
+      return false;
+    }
+  });
+}
+
+/**
  * Copy of a stored file in the cache directory under the record's
  * original (export) name. The receiving app derives the shared/opened
  * file's name from this copy's name, so it must carry the original
@@ -355,7 +462,8 @@ async function shareFileUri(uri: string, mime: string | undefined, title: string
  * hand-off because the receiving app may still be reading it.
  */
 async function namedCacheCopyOf(file: LibraryFile, source: File): Promise<File> {
-  const dest = new File(Paths.cache, exportFileName(file));
+  const destName = uniqueNameInDirectory(Paths.cache, exportFileName(file));
+  const dest = new File(Paths.cache, destName);
   await copyFileRobust(source, dest);
   return dest;
 }
@@ -464,24 +572,26 @@ export async function findDownloadsDirectory(): Promise<Directory | null> {
 /**
  * Copy a record's stored file into a user-picked folder (the system
  * Downloads folder) under its original name, keeping the extension
- * from the stored name when the original lost it. The picked
- * folder is a SAF `content://` tree on Android, so the destination
- * is created through the directory API and filled by streaming.
+ * from the stored name when the original lost it. The destination
+ * name is uniquified so an existing file there is never replaced.
+ * The picked folder is a SAF `content://` tree on Android, so the
+ * destination is created through the directory API and filled by
+ * streaming.
  */
 export async function saveRecordToDirectory(file: LibraryFile, dirUri: string): Promise<File> {
   const source = recordFile(file);
   if (!source.exists) {
     throw new Error('فایل روی گوشی پیدا نشد.');
   }
-  const destName = exportFileName(file);
-  const mime = mimeTypeOf(destName) || mimeForRecord(file, source) || null;
   const dir = new Directory(dirUri);
+  let destName = uniqueNameInDirectory(dir, exportFileName(file));
+  const mime = mimeTypeOf(destName) || mimeForRecord(file, source) || null;
   let dest: File;
   try {
     dest = dir.createFile(destName, mime);
   } catch {
+    destName = uniqueNameInDirectory(dir, destName);
     dest = new File(dir, destName);
-    if (dest.exists) dest.delete();
     dest.create();
   }
   await copyOntoExistingFile(source, dest);
@@ -529,11 +639,37 @@ export async function pickFiles(): Promise<PickedSource[] | null> {
   return picked.map((file) => ({ uri: file.uri, name: pickedFileName(file.name, file.uri) }));
 }
 
-/** Collect files under a picked directory, depth-first, capped. */
-export function collectFiles(dir: Directory): File[] {
+/**
+ * Collect files under a picked directory, depth-first, capped.
+ * `truncated` is set only when a candidate was actually skipped:
+ * a file beyond the count cap (`reason: 'count'`) or a file below
+ * a folder past the depth cap (`reason: 'depth'`, the first reason
+ * encountered wins).
+ */
+export function collectFilesWithReport(dir: Directory): {
+  files: File[];
+  truncated: boolean;
+  reason: string | null;
+} {
   const out: File[] = [];
+  let reason: string | null = null;
+  let stopped = false;
+  const hasFileBelow = (candidate: Directory, levels: number): boolean => {
+    if (levels > 32) return true;
+    let items: (File | Directory)[];
+    try {
+      items = candidate.list();
+    } catch {
+      return false;
+    }
+    for (const item of items) {
+      if (item instanceof File) return true;
+      if (item instanceof Directory && hasFileBelow(item, levels + 1)) return true;
+    }
+    return false;
+  };
   const walk = (current: Directory, depth: number): void => {
-    if (out.length >= MAX_FOLDER_FILES) return;
+    if (stopped) return;
     let items: (File | Directory)[];
     try {
       items = current.list();
@@ -541,16 +677,33 @@ export function collectFiles(dir: Directory): File[] {
       return;
     }
     for (const item of items) {
-      if (out.length >= MAX_FOLDER_FILES) return;
+      if (stopped) return;
       if (item instanceof Directory) {
-        if (depth < MAX_FOLDER_DEPTH) walk(item, depth + 1);
+        if (depth < MAX_FOLDER_DEPTH) {
+          walk(item, depth + 1);
+        } else if (hasFileBelow(item, 0)) {
+          reason ??= 'depth';
+          stopped = true;
+          return;
+        }
       } else if (item instanceof File) {
-        out.push(item);
+        if (out.length < MAX_FOLDER_FILES) {
+          out.push(item);
+        } else {
+          reason ??= 'count';
+          stopped = true;
+          return;
+        }
       }
     }
   };
   walk(dir, 0);
-  return out;
+  return { files: out, truncated: reason !== null, reason };
+}
+
+/** Collect files under a picked directory, depth-first, capped. */
+export function collectFiles(dir: Directory): File[] {
+  return collectFilesWithReport(dir).files;
 }
 
 /** System file picker for a single ZIP backup. Returns null when cancelled. */
@@ -562,13 +715,30 @@ export async function pickBackupFile(): Promise<PickedSource | null> {
   return { uri: picked.uri, name: pickedFileName(picked.name, picked.uri) };
 }
 
-/** System folder picker; returns every file inside it (capped), or null when cancelled. */
-export async function pickFolderFiles(): Promise<PickedSource[] | null> {
+/**
+ * System folder picker with collection details: every file inside
+ * the picked folder (capped), plus whether candidates were skipped
+ * and why (`'count'` / `'depth'`). Null when cancelled.
+ */
+export async function pickFolderFilesDetailed(): Promise<{
+  sources: PickedSource[];
+  truncated: boolean;
+  reason: string | null;
+} | null> {
   const dir = await Directory.pickDirectoryAsync();
   if (!dir) return null;
-  const files = collectFiles(dir);
-  if (files.length === 0) return [];
-  return files.map((file) => ({ uri: file.uri, name: pickedFileName(file.name, file.uri) }));
+  const report = collectFilesWithReport(dir);
+  return {
+    sources: report.files.map((file) => ({ uri: file.uri, name: pickedFileName(file.name, file.uri) })),
+    truncated: report.truncated,
+    reason: report.reason,
+  };
+}
+
+/** System folder picker; returns every file inside it (capped), or null when cancelled. */
+export async function pickFolderFiles(): Promise<PickedSource[] | null> {
+  const detailed = await pickFolderFilesDetailed();
+  return detailed ? detailed.sources : null;
 }
 
 // --- content sampling for detection -------------------------------------------

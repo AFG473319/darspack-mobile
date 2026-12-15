@@ -1,6 +1,7 @@
 // App settings persistence (AsyncStorage): content-detection toggle,
 // library root folder, and learned classification hints. Storage
-// failures must never crash startup — reads fall back to defaults.
+// failures must never crash startup — reads fall back to defaults
+// and saves report failure by returning false instead of throwing.
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import type { HintVotes } from '../core/suggest';
 
@@ -56,57 +57,63 @@ export async function loadAppSettings(): Promise<AppSettings> {
   }
 }
 
-export async function saveDetectFromContent(enabled: boolean): Promise<void> {
+export async function saveDetectFromContent(enabled: boolean): Promise<boolean> {
   try {
     await AsyncStorage.setItem(DETECT_KEY, enabled ? '1' : '0');
+    return true;
   } catch {
-    // Best-effort.
+    return false;
   }
 }
 
-export async function saveSyncAddress(address: string | null): Promise<void> {
+export async function saveSyncAddress(address: string | null): Promise<boolean> {
   try {
     if (address) await AsyncStorage.setItem(SYNC_ADDRESS_KEY, address);
     else await AsyncStorage.removeItem(SYNC_ADDRESS_KEY);
+    return true;
   } catch {
-    // Best-effort.
+    return false;
   }
 }
 
-export async function saveOnboardingDone(done: boolean): Promise<void> {
+export async function saveOnboardingDone(done: boolean): Promise<boolean> {
   try {
     await AsyncStorage.setItem(ONBOARDING_DONE_KEY, done ? '1' : '0');
+    return true;
   } catch {
-    // Best-effort.
+    return false;
   }
 }
 
-export async function saveLibraryUri(uri: string | null): Promise<void> {
+export async function saveLibraryUri(uri: string | null): Promise<boolean> {
   try {
     if (uri) await AsyncStorage.setItem(LIBRARY_URI_KEY, uri);
     else await AsyncStorage.removeItem(LIBRARY_URI_KEY);
+    return true;
   } catch {
-    // Best-effort.
+    return false;
   }
 }
 
 /** Persisted Downloads folder (SAF tree URI), picked on first save. */
-export async function saveDownloadsUri(uri: string | null): Promise<void> {
+export async function saveDownloadsUri(uri: string | null): Promise<boolean> {
   try {
     if (uri) await AsyncStorage.setItem(DOWNLOADS_URI_KEY, uri);
     else await AsyncStorage.removeItem(DOWNLOADS_URI_KEY);
+    return true;
   } catch {
-    // Best-effort.
+    return false;
   }
 }
 
 /** Persisted backup folder (SAF tree URI), picked on first export. */
-export async function saveBackupUri(uri: string | null): Promise<void> {
+export async function saveBackupUri(uri: string | null): Promise<boolean> {
   try {
     if (uri) await AsyncStorage.setItem(BACKUP_URI_KEY, uri);
     else await AsyncStorage.removeItem(BACKUP_URI_KEY);
+    return true;
   } catch {
-    // Best-effort.
+    return false;
   }
 }
 
@@ -140,10 +147,11 @@ export async function loadHintVotes(): Promise<HintVotes> {
   }
 }
 
-export async function saveHintVotes(votes: HintVotes): Promise<void> {
+export async function saveHintVotes(votes: HintVotes): Promise<boolean> {
   try {
     await AsyncStorage.setItem(HINT_VOTES_KEY, JSON.stringify(votes));
+    return true;
   } catch {
-    // Best-effort.
+    return false;
   }
 }

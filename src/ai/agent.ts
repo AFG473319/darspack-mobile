@@ -13,7 +13,7 @@
  *   cannot blow up every later request.
  */
 import { sendAiTurn, type ProviderTurnResult } from './providers';
-import { needsConfirmation, TOOL_MAP } from './tools';
+import { isContentEgressTool, needsConfirmationForCall, TOOL_MAP } from './tools';
 import type { AiAccessTier, AiChatMessage, AiProviderId, ResolvedFilePart, ToolCall } from './types';
 import { newAiId } from './types';
 
@@ -32,7 +32,8 @@ export interface AgentDeps {
   apiKey: string;
   tier: AiAccessTier;
   signal?: AbortSignal;
-  executeTool: (call: ToolCall) => Promise<unknown>;
+  /** Receives the run signal so long-running tool work can stop on cancel. */
+  executeTool: (call: ToolCall, signal?: AbortSignal) => Promise<unknown>;
   /** Re-resolve raw file bytes for read_file_content replays (later turns). */
   resolveFilePart?: (fileId: number) => Promise<ResolvedFilePart | null>;
   /** Ask the user to approve one tool call (confirm card in chat). */
@@ -123,9 +124,15 @@ export async function runAgentTurn(
   const messages: AiChatMessage[] = [...history];
   const appended: AiChatMessage[] = [];
   const maxRounds = deps.maxRounds ?? MAX_TOOL_ROUNDS;
+  let hasContentEgress = history.some(
+    (m) => m.role === 'tool' && m.name !== undefined && isContentEgressTool(m.name),
+  );
   const push = (msg: AiChatMessage): void => {
     messages.push(msg);
     appended.push(msg);
+    if (msg.role === 'tool' && msg.name !== undefined && isContentEgressTool(msg.name)) {
+      hasContentEgress = true;
+    }
     deps.onAppend?.(msg);
   };
 
@@ -183,8 +190,13 @@ export async function runAgentTurn(
         deps.onEvent?.({ type: 'tool-done', call, ok: false, summary: resultSummary(result) });
         continue;
       }
-      if (needsConfirmation(deps.tier, def.category)) {
+      if (needsConfirmationForCall(deps.tier, call, hasContentEgress)) {
         const allowed = await deps.authorize(call).catch(() => false);
+        if (deps.signal?.aborted) {
+          push(toolMessage(call, { error: 'cancelled by user' }));
+          deps.onEvent?.({ type: 'tool-denied', call });
+          continue;
+        }
         if (!allowed) {
           const result = { error: 'denied by the user', note: 'The user declined this action in the app. Do not retry it; explain and offer an alternative.' };
           push(toolMessage(call, result));
@@ -194,7 +206,7 @@ export async function runAgentTurn(
       }
       deps.onEvent?.({ type: 'tool-start', call });
       try {
-        const result = await deps.executeTool(call);
+        const result = await deps.executeTool(call, deps.signal);
         push(toolMessage(call, result));
         deps.onEvent?.({ type: 'tool-done', call, ok: !(result && typeof result === 'object' && 'error' in (result as Record<string, unknown>)), summary: resultSummary(result) });
       } catch (e) {

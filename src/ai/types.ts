@@ -17,8 +17,8 @@ export type AiProviderId = 'openrouter' | 'google';
  * - strict: every mutating/outward/access tool is confirmed in chat
  *   (pure reads always run, so the model can gather context).
  * - auto: the model decides when it is unsure (its system prompt tells
- *   it to ask instead of acting), with a hard floor — destructive and
- *   outward tools always confirm.
+ *   it to ask instead of acting), with a hard floor — destructive,
+ *   outward and access tools always confirm.
  * - full: nothing confirms. OS-level consent (the system folder
  *   picker, the share sheet, the sync PIN sheet) still happens; those
  *   are platform surfaces, not app prompts.

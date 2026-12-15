@@ -8,7 +8,7 @@
  * never make a new import overwrite a stored file.
  */
 import { resolveKind, type LibraryFile } from '../core/types';
-import { recordNameFrom, recoveredOriginalName } from './filenames';
+import { recordNameFrom, recoveredOriginalName, sanitizeFileName } from './filenames';
 
 export interface Catalog {
   files: LibraryFile[];
@@ -29,6 +29,30 @@ function toStringOrNull(value: unknown): string | null {
   return typeof value === 'string' ? value : null;
 }
 
+function hasControlChar(value: string): boolean {
+  for (const ch of value) {
+    const code = ch.codePointAt(0) ?? 0;
+    if (code <= 0x1f || (code >= 0x7f && code <= 0x9f)) return true;
+  }
+  return false;
+}
+
+/**
+ * A stored name is a single file name inside the library folder, so it
+ * must never carry a path separator, be a dot segment, or contain
+ * control characters. Unsafe values are dropped; callers fall back to
+ * a generated `<id>-file` name.
+ */
+function usableStoredName(value: unknown): string | null {
+  const storedName = toStringOrNull(value);
+  if (!storedName) return null;
+  if (storedName.includes('/') || storedName.includes('\\')) return null;
+  const trimmed = storedName.trim();
+  if (trimmed === '.' || trimmed === '..') return null;
+  if (hasControlChar(storedName)) return null;
+  return storedName;
+}
+
 function coerceFile(raw: unknown): LibraryFile | null {
   if (!isRecord(raw)) return null;
   const id = toIntOrNull(raw.id);
@@ -44,7 +68,7 @@ function coerceFile(raw: unknown): LibraryFile | null {
     size: toIntOrNull(raw.size) ?? 0,
     available: raw.available !== false,
   };
-  const storedName = toStringOrNull(raw.storedName);
+  const storedName = usableStoredName(raw.storedName);
   if (storedName) file.storedName = storedName;
   const originalName = toStringOrNull(raw.originalName);
   // Records saved before `originalName` existed get it backfilled:
@@ -69,30 +93,62 @@ function coerceFile(raw: unknown): LibraryFile | null {
   return file;
 }
 
+/**
+ * Replacement stored name for a record whose stored name duplicates an
+ * earlier record's: `<id>-<sanitized original>`, with a numeric suffix
+ * appended when even that name is already taken.
+ */
+function regeneratedStoredName(file: LibraryFile, taken: ReadonlySet<string>): string {
+  const base = `${file.id}-${sanitizeFileName(file.originalName || 'file')}`;
+  let candidate = base;
+  for (let suffix = 2; taken.has(candidate); suffix += 1) {
+    candidate = `${base}-${suffix}`;
+  }
+  return candidate;
+}
+
 export function serializeCatalog(catalog: Catalog): string {
   return JSON.stringify(catalog);
 }
 
-export function parseCatalog(text: string | null | undefined): Catalog {
-  if (!text) return { files: [], nextId: 1 };
+export function parseCatalogDetailed(text: string | null | undefined): {
+  catalog: Catalog;
+  corrupt: boolean;
+} {
+  const empty: Catalog = { files: [], nextId: 1 };
+  if (!text) return { catalog: empty, corrupt: false };
   let raw: unknown;
   try {
     raw = JSON.parse(text);
   } catch {
-    return { files: [], nextId: 1 };
+    return { catalog: empty, corrupt: true };
   }
-  if (!isRecord(raw) || !Array.isArray(raw.files)) return { files: [], nextId: 1 };
+  if (!isRecord(raw) || !Array.isArray(raw.files)) return { catalog: empty, corrupt: true };
 
   const seen = new Set<number>();
+  const seenStoredNames = new Set<string>();
   const files: LibraryFile[] = [];
   let maxId = 0;
   for (const entry of raw.files) {
     const file = coerceFile(entry);
     if (!file || seen.has(file.id)) continue;
     seen.add(file.id);
+    if (file.storedName) {
+      if (seenStoredNames.has(file.storedName)) {
+        file.storedName = regeneratedStoredName(file, seenStoredNames);
+      }
+      seenStoredNames.add(file.storedName);
+    }
     files.push(file);
     if (file.id > maxId) maxId = file.id;
   }
   const storedNext = toIntOrNull(raw.nextId) ?? 1;
-  return { files, nextId: Math.max(storedNext, maxId + 1, 1) };
+  return {
+    catalog: { files, nextId: Math.max(storedNext, maxId + 1, 1) },
+    corrupt: false,
+  };
+}
+
+export function parseCatalog(text: string | null | undefined): Catalog {
+  return parseCatalogDetailed(text).catalog;
 }

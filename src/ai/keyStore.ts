@@ -24,16 +24,24 @@ export async function loadApiKey(provider: AiProviderId): Promise<string | null>
   }
 }
 
-export async function saveApiKey(provider: AiProviderId, key: string | null): Promise<void> {
+/**
+ * Save (or, for an empty key, delete) one provider key.
+ * Returns true only when reading the value back matches the intended
+ * value (null for a delete); false when secure storage is unavailable
+ * or any step fails.
+ */
+export async function saveApiKey(provider: AiProviderId, key: string | null): Promise<boolean> {
   try {
-    if (!(await SecureStore.isAvailableAsync())) return;
-    if (key && key.trim()) {
-      await SecureStore.setItemAsync(KEYS[provider], key.trim());
+    if (!(await SecureStore.isAvailableAsync())) return false;
+    const intended = key && key.trim() ? key.trim() : null;
+    if (intended) {
+      await SecureStore.setItemAsync(KEYS[provider], intended);
     } else {
       await SecureStore.deleteItemAsync(KEYS[provider]);
     }
+    return (await loadApiKey(provider)) === intended;
   } catch {
-    // Best-effort; a failed save reads back as "no key" next launch.
+    return false;
   }
 }
 
