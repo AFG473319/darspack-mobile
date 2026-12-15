@@ -89,12 +89,17 @@ export function useEnter(
   const reduced = useReducedMotion();
   const anim = useRef(new Animated.Value(0)).current;
   const mountRef = useRef({ delay, rise: opts?.rise ?? 12, scaleFrom: opts?.scaleFrom ?? 1 });
+  const enteredRef = useRef(false);
 
   useEffect(() => {
     if (reduced) {
       anim.setValue(1);
+      enteredRef.current = true;
       return;
     }
+    // Already entered (for example reduced motion was toggled off
+    // again): stay in the final state instead of replaying.
+    if (enteredRef.current) return;
     anim.setValue(0);
     const animation = Animated.timing(anim, {
       toValue: 1,
@@ -103,7 +108,9 @@ export function useEnter(
       easing: Easing.out(Easing.cubic),
       useNativeDriver: true,
     });
-    animation.start();
+    animation.start(({ finished }) => {
+      if (finished) enteredRef.current = true;
+    });
     return () => animation.stop();
   }, [anim, reduced]);
 
