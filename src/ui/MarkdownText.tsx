@@ -6,12 +6,12 @@
  * Alignment follows each block's direction so Persian prose stays
  * right-aligned while Latin/code stays left.
  */
-import { useMemo } from 'react';
+import { memo, useMemo, useRef } from 'react';
 import type { JSX, ReactNode } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
 import { persianDigits } from '../core/normalize';
 import { alignFor, ltr } from './bidi';
-import { parseMarkdown, type MdBlock } from './markdownParse';
+import { parseMarkdown, parseMarkdownIncremental, type MdBlock } from './markdownParse';
 import { useTheme } from './ThemeContext';
 import type { ThemeTokens } from './theme';
 
@@ -72,7 +72,36 @@ function renderInline(text: string, theme: ThemeTokens, keyPrefix: string): Reac
   return parts.length > 0 ? parts : text;
 }
 
-function BlockView({ block, theme, styles }: { block: MdBlock; theme: ThemeTokens; styles: ReturnType<typeof createStyles> }): JSX.Element | null {
+type Styles = ReturnType<typeof createStyles>;
+
+const ListItemView = memo(function ListItemView({
+  text,
+  depth,
+  ordered,
+  index,
+  theme,
+  styles,
+}: {
+  text: string;
+  depth: number;
+  ordered: boolean;
+  index: number;
+  theme: ThemeTokens;
+  styles: Styles;
+}): JSX.Element {
+  return (
+    <View style={[styles.listItem, { paddingStart: depth * 14 }]}>
+      <Text style={styles.listMarker}>
+        {ordered ? `${persianDigits(String(index + 1))}.` : '•'}
+      </Text>
+      <Text selectable style={[styles.listText, { textAlign: alignFor(text) }]}>
+        {renderInline(text, theme, `li-${index}`)}
+      </Text>
+    </View>
+  );
+});
+
+const BlockView = memo(function BlockView({ block, theme, styles }: { block: MdBlock; theme: ThemeTokens; styles: Styles }): JSX.Element | null {
   switch (block.type) {
     case 'heading': {
       const size = block.level <= 1 ? 18 : block.level === 2 ? 16.5 : 15;
@@ -117,26 +146,35 @@ function BlockView({ block, theme, styles }: { block: MdBlock; theme: ThemeToken
       return (
         <View style={styles.list}>
           {block.items.map((item, i) => (
-            <View key={i} style={[styles.listItem, { paddingStart: item.depth * 14 }]}>
-              <Text style={styles.listMarker}>
-                {block.ordered ? `${persianDigits(String(i + 1))}.` : '•'}
-              </Text>
-              <Text selectable style={[styles.listText, { textAlign: alignFor(item.text) }]}>
-                {renderInline(item.text, theme, `li-${i}`)}
-              </Text>
-            </View>
+            <ListItemView
+              key={i}
+              text={item.text}
+              depth={item.depth}
+              ordered={block.ordered}
+              index={i}
+              theme={theme}
+              styles={styles}
+            />
           ))}
         </View>
       );
     default:
       return null;
   }
-}
+});
 
-export function MarkdownText({ text }: { text: string }): JSX.Element {
+function MarkdownTextView({ text }: { text: string }): JSX.Element {
   const { theme } = useTheme();
   const styles = useMemo(() => createStyles(theme), [theme]);
-  const blocks = useMemo(() => parseMarkdown(text), [text]);
+  const previousRef = useRef<{ text: string; blocks: MdBlock[] } | null>(null);
+  const blocks = useMemo(() => {
+    const previous = previousRef.current;
+    const next = previous
+      ? parseMarkdownIncremental(previous.text, previous.blocks, text)
+      : parseMarkdown(text);
+    previousRef.current = { text, blocks: next };
+    return next;
+  }, [text]);
   return (
     <View style={styles.root}>
       {blocks.map((block, i) => (
@@ -145,6 +183,8 @@ export function MarkdownText({ text }: { text: string }): JSX.Element {
     </View>
   );
 }
+
+export const MarkdownText = memo(MarkdownTextView);
 
 function createStyles(theme: ThemeTokens) {
   return StyleSheet.create({

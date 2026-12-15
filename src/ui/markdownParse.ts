@@ -4,6 +4,13 @@
  * fenced code and rules. Deliberately tolerant of streaming output —
  * an unclosed fence or emphasis marker renders as-is instead of
  * throwing. Inline parsing lives in MarkdownText.tsx.
+ *
+ * Results are cached by exact text (bounded), and append-only growth
+ * reuses every block before the last one: the parser works strictly
+ * top-down, so a block already followed by another block can never
+ * change when more text arrives — only the final, still-growing block
+ * is re-parsed. Cached blocks are shared between parses and must be
+ * treated as immutable by callers.
  */
 
 export type MdBlock =
@@ -20,13 +27,36 @@ const OL_RE = /^(\s*)\d+[.)]\s+(.*)$/;
 const HR_RE = /^\s*(-{3,}|\*{3,}|_{3,})\s*$/;
 const FENCE_RE = /^```/;
 
+/** Exact-text results kept for re-renders and remounts. */
+const CACHE_LIMIT = 64;
+
+interface ParsedMarkdown {
+  blocks: MdBlock[];
+  /** Offset (in the normalized text) where the last block starts. */
+  lastBlockStart: number;
+}
+
+const parseCache = new Map<string, ParsedMarkdown>();
+let lastParsed: { text: string; result: ParsedMarkdown } | null = null;
+
 function indentDepth(spaces: string): number {
   return Math.min(2, Math.floor(spaces.replace(/\t/g, '  ').length / 2));
 }
 
-export function parseMarkdown(text: string): MdBlock[] {
-  const lines = text.replace(/\r\n/g, '\n').split('\n');
+function parseNormalized(text: string): ParsedMarkdown {
+  const lines = text.split('\n');
+  const lineOffsets: number[] = [];
+  let offset = 0;
+  for (const line of lines) {
+    lineOffsets.push(offset);
+    offset += line.length + 1;
+  }
   const blocks: MdBlock[] = [];
+  const blockStartLines: number[] = [];
+  const pushBlock = (block: MdBlock, startLine: number): void => {
+    blocks.push(block);
+    blockStartLines.push(startLine);
+  };
   let i = 0;
   while (i < lines.length) {
     const line = lines[i] ?? '';
@@ -34,6 +64,7 @@ export function parseMarkdown(text: string): MdBlock[] {
       i += 1;
       continue;
     }
+    const startLine = i;
     if (FENCE_RE.test(line)) {
       const code: string[] = [];
       i += 1;
@@ -42,17 +73,17 @@ export function parseMarkdown(text: string): MdBlock[] {
         i += 1;
       }
       i += 1; // closing fence (or EOF while streaming)
-      blocks.push({ type: 'code', text: code.join('\n') });
+      pushBlock({ type: 'code', text: code.join('\n') }, startLine);
       continue;
     }
     if (HR_RE.test(line)) {
-      blocks.push({ type: 'hr' });
+      pushBlock({ type: 'hr' }, startLine);
       i += 1;
       continue;
     }
     const heading = HEADING_RE.exec(line);
     if (heading) {
-      blocks.push({ type: 'heading', level: (heading[1] as string).length, text: heading[2] ?? '' });
+      pushBlock({ type: 'heading', level: (heading[1] as string).length, text: heading[2] ?? '' }, startLine);
       i += 1;
       continue;
     }
@@ -62,7 +93,7 @@ export function parseMarkdown(text: string): MdBlock[] {
         quoted.push((lines[i] ?? '').replace(/^\s*>\s?/, ''));
         i += 1;
       }
-      blocks.push({ type: 'quote', text: quoted.join('\n') });
+      pushBlock({ type: 'quote', text: quoted.join('\n') }, startLine);
       continue;
     }
     const ul = UL_RE.exec(line);
@@ -89,7 +120,7 @@ export function parseMarkdown(text: string): MdBlock[] {
           i += 1;
         }
       }
-      blocks.push({ type: 'list', ordered, items });
+      pushBlock({ type: 'list', ordered, items }, startLine);
       continue;
     }
     // Paragraph: consecutive plain lines joined with a space.
@@ -111,7 +142,53 @@ export function parseMarkdown(text: string): MdBlock[] {
       para.push(next.trim());
       i += 1;
     }
-    blocks.push({ type: 'paragraph', text: para.join(' ') });
+    pushBlock({ type: 'paragraph', text: para.join(' ') }, startLine);
   }
-  return blocks;
+  const lastStartLine = blockStartLines[blockStartLines.length - 1];
+  return {
+    blocks,
+    lastBlockStart: lastStartLine != null ? (lineOffsets[lastStartLine] ?? 0) : 0,
+  };
+}
+
+export function parseMarkdown(text: string): MdBlock[] {
+  const normalized = text.replace(/\r\n/g, '\n');
+  const cached = parseCache.get(normalized);
+  if (cached) {
+    parseCache.delete(normalized);
+    parseCache.set(normalized, cached);
+    lastParsed = { text: normalized, result: cached };
+    return cached.blocks;
+  }
+
+  let result: ParsedMarkdown;
+  const prev = lastParsed;
+  if (
+    prev &&
+    prev.result.lastBlockStart > 0 &&
+    normalized.length > prev.text.length &&
+    normalized.startsWith(prev.text)
+  ) {
+    // Append-only growth: reuse the blocks before the previous last
+    // block verbatim and parse from that block's first line onward.
+    const stableBlocks = prev.result.blocks.slice(0, -1);
+    const tail = parseNormalized(normalized.slice(prev.result.lastBlockStart));
+    result = {
+      blocks: [...stableBlocks, ...tail.blocks],
+      lastBlockStart:
+        tail.blocks.length > 0
+          ? prev.result.lastBlockStart + tail.lastBlockStart
+          : prev.result.lastBlockStart,
+    };
+  } else {
+    result = parseNormalized(normalized);
+  }
+
+  parseCache.set(normalized, result);
+  if (parseCache.size > CACHE_LIMIT) {
+    const oldest = parseCache.keys().next().value;
+    if (oldest !== undefined) parseCache.delete(oldest);
+  }
+  lastParsed = { text: normalized, result };
+  return result.blocks;
 }
