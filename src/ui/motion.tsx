@@ -7,7 +7,7 @@
  * the system reduce-motion setting: with it on, elements simply appear
  * in their final state.
  */
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import type { JSX, ReactNode } from 'react';
 import {
   AccessibilityInfo,
@@ -32,31 +32,63 @@ export const SECTION_SPRING = {
   mass: 0.85,
 } as const;
 
-export function useReducedMotion(): boolean {
-  const [reduced, setReduced] = useState(false);
-  useEffect(() => {
-    let cancelled = false;
-    AccessibilityInfo.isReduceMotionEnabled()
-      .then((value) => {
-        if (!cancelled) setReduced(value);
-      })
-      .catch(() => undefined);
-    return () => {
-      cancelled = true;
-    };
-  }, []);
-  return reduced;
+// One shared reduced-motion value for the whole app: the platform
+// setting is read once and observed once, instead of every component
+// (every list row included) querying it on mount.
+let reducedMotionValue = false;
+let reducedMotionWatching = false;
+const reducedMotionListeners = new Set<() => void>();
+
+function setReducedMotionValue(value: boolean): void {
+  if (value === reducedMotionValue) return;
+  reducedMotionValue = value;
+  [...reducedMotionListeners].forEach((listener) => listener());
 }
 
-/** Mount entrance: opacity + a short rise (and optional settle scale). */
+function ensureReducedMotionWatching(): void {
+  if (reducedMotionWatching) return;
+  reducedMotionWatching = true;
+  AccessibilityInfo.isReduceMotionEnabled()
+    .then((value) => setReducedMotionValue(value))
+    .catch(() => undefined);
+  try {
+    AccessibilityInfo.addEventListener('reduceMotionChanged', (value: boolean) =>
+      setReducedMotionValue(value),
+    );
+  } catch {
+    // The one-time read above still applies where change events are unavailable.
+  }
+}
+
+function subscribeReducedMotion(onChange: () => void): () => void {
+  reducedMotionListeners.add(onChange);
+  ensureReducedMotionWatching();
+  return () => {
+    reducedMotionListeners.delete(onChange);
+  };
+}
+
+function getReducedMotionSnapshot(): boolean {
+  return reducedMotionValue;
+}
+
+export function useReducedMotion(): boolean {
+  return useSyncExternalStore(subscribeReducedMotion, getReducedMotionSnapshot, getReducedMotionSnapshot);
+}
+
+/**
+ * Mount entrance: opacity + a short rise (and optional settle scale).
+ * Delay, rise and scale are taken from the first render, so later
+ * prop changes (a list row's new index after filtering, for example)
+ * neither restart the entrance nor rebuild its interpolations.
+ */
 export function useEnter(
   delay = 0,
   opts?: { rise?: number; scaleFrom?: number },
 ): { opacity: Animated.Value; transform: Array<{ translateY: Animated.AnimatedNode } | { scale: Animated.AnimatedNode }> } {
   const reduced = useReducedMotion();
   const anim = useRef(new Animated.Value(0)).current;
-  const rise = opts?.rise ?? 12;
-  const scaleFrom = opts?.scaleFrom ?? 1;
+  const mountRef = useRef({ delay, rise: opts?.rise ?? 12, scaleFrom: opts?.scaleFrom ?? 1 });
 
   useEffect(() => {
     if (reduced) {
@@ -67,31 +99,34 @@ export function useEnter(
     const animation = Animated.timing(anim, {
       toValue: 1,
       duration: ENTRANCE_MS,
-      delay,
+      delay: mountRef.current.delay,
       easing: Easing.out(Easing.cubic),
       useNativeDriver: true,
     });
     animation.start();
     return () => animation.stop();
-  }, [anim, delay, reduced]);
+  }, [anim, reduced]);
 
-  return {
-    opacity: anim,
-    transform: [
-      {
-        translateY: anim.interpolate({
-          inputRange: [0, 1],
-          outputRange: [rise, 0],
-        }),
-      },
-      {
-        scale: anim.interpolate({
-          inputRange: [0, 1],
-          outputRange: [scaleFrom, 1],
-        }),
-      },
-    ],
-  };
+  return useMemo(
+    () => ({
+      opacity: anim,
+      transform: [
+        {
+          translateY: anim.interpolate({
+            inputRange: [0, 1],
+            outputRange: [mountRef.current.rise, 0],
+          }),
+        },
+        {
+          scale: anim.interpolate({
+            inputRange: [0, 1],
+            outputRange: [mountRef.current.scaleFrom, 1],
+          }),
+        },
+      ],
+    }),
+    [anim],
+  );
 }
 
 export function FadeRise({
@@ -156,7 +191,7 @@ export function useActiveFade(
     return () => animation.stop();
   }, [active, reduced, value, enterMs, exitMs]);
 
-  return { value, present };
+  return useMemo(() => ({ value, present }), [value, present]);
 }
 
 /** Spring pop toward 1 whenever `active` turns true (checks, badges). */
@@ -173,7 +208,7 @@ export function usePop(active: boolean): { transform: Array<{ scale: Animated.An
       useNativeDriver: true,
     }).start();
   }, [active, value]);
-  return { transform: [{ scale: value }] };
+  return useMemo(() => ({ transform: [{ scale: value }] }), [value]);
 }
 
 /**
