@@ -61,7 +61,7 @@ function makeCtx() {
     findFile: vi.fn((id: number) => (id === 1 ? sampleFile : undefined)),
     updateFileMetadata: vi.fn((_id: number, _draft: ClassifyValues) => sampleFile),
     bulkUpdate: vi.fn((_ids: readonly number[], _values: BulkApplyValues) => 1),
-    trashFile: vi.fn(async (_id: number, _signal?: AbortSignal) => undefined),
+    trashFile: vi.fn<(id: number, signal?: AbortSignal) => Promise<void>>(async () => undefined),
     restoreFile: vi.fn(async (_id: number, _signal?: AbortSignal) => undefined),
     eraseFile: vi.fn(async (_id: number, _signal?: AbortSignal) => undefined),
     eraseAllTrash: vi.fn(async (_signal?: AbortSignal) => 0),

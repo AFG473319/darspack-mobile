@@ -26,6 +26,7 @@ import {
   uploadLocalFile,
   uploadLocalFileFromSource,
   validPin,
+  type SyncBodyStep,
   type SyncErrorCode,
   type SyncFetch,
   type SyncFetchResponse,
@@ -855,7 +856,7 @@ describe('uploadLocalFileFromSource', () => {
     const seen: number[] = [];
     const fetchFn = vi.fn<SyncFetch>(async (_url, init) => {
       const body = init?.body as {
-        [Symbol.asyncIterator]: () => AsyncIterator<{ done: boolean; value?: Uint8Array }>;
+        [Symbol.asyncIterator]: () => { next(): Promise<SyncBodyStep> };
       };
       const iterator = body[Symbol.asyncIterator]();
       for (;;) {

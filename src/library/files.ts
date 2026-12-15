@@ -1336,7 +1336,7 @@ async function readOfficeParts(file: File, ext: string, token?: CancelToken): Pr
   const entries = new Map<string, Uint8Array>();
   const size = file.size;
   if (!size || wanted.size === 0) return entries;
-  const handle = file.open(FileMode.ReadOnly);
+  const handle = file.open(FileMode.ReadOnly) as OpenFileHandle;
   try {
     const tailLen = Math.min(size, ZIP_TAIL_BYTES);
     handle.offset = size - tailLen;
