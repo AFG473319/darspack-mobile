@@ -148,7 +148,7 @@ import type { AiAccessTier, AiChat, AiChatMessage, AiProviderId, AiSettings, Too
 import { DEFAULT_AI_SETTINGS, newAiId } from './ai/types';
 import type { OpenBackup } from './library/backup';
 import { AiChatListScreen } from './ui/AiChatListScreen';
-import { AiChatScreen, type AiLiveTool } from './ui/AiChatScreen';
+import { AiChatScreen, type AiChatScreenUiState, type AiLiveTool } from './ui/AiChatScreen';
 import { AiConfirmCard, AiPinCard, confirmFallbackText } from './ui/AiConfirmCard';
 import { ltr } from './ui/bidi';
 import { BulkEditScreen } from './ui/BulkEditScreen';
@@ -293,6 +293,9 @@ function AppShell(): JSX.Element {
   });
   const [aiChats, setAiChats] = useState<AiChat[]>([]);
   const aiChatsRef = useRef<AiChat[]>([]);
+  // Per-chat composer state (draft, staged files, scroll), held across
+  // unmounts in a ref keyed by chat id; deleted chats drop their entry.
+  const aiChatUiStateRef = useRef<Map<string, AiChatScreenUiState>>(new Map());
   const [currentAiChatId, setCurrentAiChatId] = useState<string | null>(null);
   // Agent runs live at App level so leaving the chat screen never
   // stops them; streaming/live/confirm state is keyed by chat id.
@@ -1931,6 +1934,7 @@ function AppShell(): JSX.Element {
   const handleDeleteAiChat = (id: string): void => {
     stopAiRun(id);
     aiRunsRef.current.delete(id);
+    aiChatUiStateRef.current.delete(id);
     setAiRunningByChat((prev) => ({ ...prev, [id]: false }));
     setAiStreamingByChat((prev) => ({ ...prev, [id]: '' }));
     setAiLiveByChat((prev) => ({ ...prev, [id]: [] }));
@@ -2688,8 +2692,10 @@ function AppShell(): JSX.Element {
           (() => {
             const chat = aiChats.find((c) => c.id === screen.id);
             if (!chat) return <View style={styles.loading}><Text style={styles.loadingText}>گفتگو پیدا نشد.</Text></View>;
+            const chatUiState = aiChatUiStateRef.current.get(chat.id);
             return (
               <AiChatScreen
+                key={chat.id}
                 chat={chat}
                 settings={aiSettings}
                 tier={chat.tier ?? aiSettings.defaultTier}
@@ -2718,6 +2724,33 @@ function AppShell(): JSX.Element {
                 liveTools={aiLiveByChat[chat.id] ?? []}
                 onSend={(text, attachments) => startAiRun(chat.id, text, attachments)}
                 onStop={() => stopAiRun(chat.id)}
+                initialDraft={chatUiState?.draft}
+                initialStaged={chatUiState?.staged}
+                initialScrollOffset={chatUiState?.scrollOffset}
+                onDraftChange={(draft) => {
+                  const prev = aiChatUiStateRef.current.get(chat.id);
+                  aiChatUiStateRef.current.set(chat.id, {
+                    draft,
+                    staged: prev?.staged ?? [],
+                    scrollOffset: prev?.scrollOffset ?? 0,
+                  });
+                }}
+                onStagedChange={(staged) => {
+                  const prev = aiChatUiStateRef.current.get(chat.id);
+                  aiChatUiStateRef.current.set(chat.id, {
+                    draft: prev?.draft ?? '',
+                    staged,
+                    scrollOffset: prev?.scrollOffset ?? 0,
+                  });
+                }}
+                onScrollOffsetChange={(scrollOffset) => {
+                  const prev = aiChatUiStateRef.current.get(chat.id);
+                  aiChatUiStateRef.current.set(chat.id, {
+                    draft: prev?.draft ?? '',
+                    staged: prev?.staged ?? [],
+                    scrollOffset,
+                  });
+                }}
               />
             );
           })()
