@@ -1,7 +1,8 @@
 // Task-store persistence (AsyncStorage), mirroring the catalog
 // storage: failures must never crash startup — reads fall back to
-// an empty store and a failed save is dropped so the in-memory
-// store stays authoritative for the session.
+// an empty store and saves report failure by returning false instead
+// of throwing, so fire-and-forget callers stay safe while callers
+// that care can check the result.
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { parseTaskStore, serializeTaskStore, type TaskStore } from './tasks';
 
@@ -16,10 +17,11 @@ export async function loadTaskStore(): Promise<TaskStore> {
   }
 }
 
-export async function saveTaskStore(store: TaskStore): Promise<void> {
+export async function saveTaskStore(store: TaskStore): Promise<boolean> {
   try {
     await AsyncStorage.setItem(TASKS_KEY, serializeTaskStore(store));
+    return true;
   } catch {
-    // Best-effort: see module docstring.
+    return false;
   }
 }
