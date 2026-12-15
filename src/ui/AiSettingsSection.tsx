@@ -10,11 +10,12 @@ import { useEffect, useMemo, useState } from 'react';
 import type { JSX } from 'react';
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { Check, KeyRound, RefreshCw, Sparkles, Trash2 } from 'lucide-react-native';
-import { fetchProviderModels } from '../ai/providers';
+import { catalogAgeLabel } from '../ai/modelCatalog';
 import { loadApiKey } from '../ai/keyStore';
 import { persianDigits } from '../core/normalize';
-import type { AiAccessTier, AiModelOption, AiProviderId, AiSettings } from '../ai/types';
+import type { AiAccessTier, AiProviderId, AiSettings } from '../ai/types';
 import { AnimatedPressable, FadeRise } from './motion';
+import { useModelCatalog } from './useModelCatalog';
 import { TIER_META } from './tierMeta';
 import { useTheme } from './ThemeContext';
 import type { ThemeTokens } from './theme';
@@ -39,9 +40,11 @@ const PROVIDER_LABELS: Record<AiProviderId, string> = {
 const TIER_LABELS = TIER_META;
 
 /**
- * Fetched model-list picker shared by the chat model and the title
- * model: one fetch button, searchable radio list, provider-correct
- * key resolution. Mounted with a provider key so lists reset on switch.
+ * Model-list picker shared by the chat model and the title model:
+ * a searchable radio list backed by the shared on-device catalog
+ * (see useModelCatalog), so both pickers — and later visits to this
+ * screen — reuse one cached list instead of refetching. The button
+ * forces a refresh; the list itself loads from cache automatically.
  */
 function FetchedModelList({
   provider,
@@ -56,26 +59,9 @@ function FetchedModelList({
 }): JSX.Element {
   const { theme } = useTheme();
   const styles = useMemo(() => createStyles(theme), [theme]);
-  const [models, setModels] = useState<AiModelOption[] | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const { models, fetchedAt, loading, refreshing, error, refresh } = useModelCatalog(provider, getKey);
   const [filter, setFilter] = useState('');
-
-  const load = async (): Promise<void> => {
-    setBusy(true);
-    setError(null);
-    try {
-      const key = await getKey();
-      const list = await fetchProviderModels(provider, key);
-      setModels(list);
-      if (list.length === 0) setError('مدلی از ارائه\u200cدهنده برنگشت؛ شناسهٔ مدل را دستی وارد کنید.');
-    } catch (e) {
-      setError(e instanceof Error ? e.message : 'دریافت فهرست مدل\u200cها ناموفق بود.');
-      setModels([]);
-    } finally {
-      setBusy(false);
-    }
-  };
+  const busy = loading || refreshing;
 
   const visible = (models ?? []).filter((m) => {
     const q = filter.trim();
@@ -86,10 +72,13 @@ function FetchedModelList({
   return (
     <View>
       <View style={styles.buttonRow}>
-        <AnimatedPressable onPress={() => void load()} disabled={busy} style={styles.actionButton} innerStyle={styles.actionButtonInner}>
+        <AnimatedPressable onPress={refresh} disabled={busy} style={styles.actionButton} innerStyle={styles.actionButtonInner}>
           <RefreshCw size={16} color={theme.text} strokeWidth={2} />
-          <Text style={styles.actionText}>{busy ? 'در حال دریافت…' : 'دریافت فهرست مدل‌ها'}</Text>
+          <Text style={styles.actionText}>{busy ? 'در حال دریافت…' : 'به‌روزرسانی فهرست مدل‌ها'}</Text>
         </AnimatedPressable>
+        {fetchedAt && models && models.length > 0 ? (
+          <Text style={styles.catalogAge}>آخرین دریافت: {catalogAgeLabel(fetchedAt)}</Text>
+        ) : null}
       </View>
       {busy ? (
         <View style={styles.busyRow}>
@@ -98,6 +87,9 @@ function FetchedModelList({
         </View>
       ) : null}
       {error ? <Text style={styles.errorText}>{error}</Text> : null}
+      {!busy && models !== null && models.length === 0 && !error ? (
+        <Text style={styles.rowHint}>مدلی از ارائه‌دهنده برنگشت؛ شناسهٔ مدل را دستی وارد کنید.</Text>
+      ) : null}
       {models !== null && models.length > 0 ? (
         <>
           <TextInput
@@ -479,6 +471,13 @@ function createStyles(theme: ThemeTokens) {
       fontFamily: theme.font.regular,
       fontSize: 12.5,
       textAlign: 'right',
+    },
+    catalogAge: {
+      color: theme.faint,
+      fontFamily: theme.font.regular,
+      fontSize: 12,
+      textAlign: 'right',
+      alignSelf: 'center',
     },
     errorText: {
       color: theme.danger,

@@ -59,5 +59,8 @@
   { "id": "planner-populated", "palette": "light" },
   { "id": "task-form", "palette": "dark" },
   { "id": "task-form-datetime", "palette": "dark" },
-  { "id": "task-form-delete-confirm", "palette": "dark" }
+  { "id": "task-form-delete-confirm", "palette": "dark" },
+  { "id": "ai-chat-empty", "palette": "dark" },
+  { "id": "ai-chat-tier-menu", "palette": "dark" },
+  { "id": "ai-chat-model-picker", "palette": "dark" }
 ]
