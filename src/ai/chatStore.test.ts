@@ -817,3 +817,55 @@ describe('saveAiChat and deleteAiChat', () => {
     expect(mockStore.get(INDEX_KEY)).toBe(indexBefore);
   });
 });
+
+describe('serialized writes', () => {
+  it('keeps both index entries for concurrent single-chat saves', async () => {
+    const first = makeChat({ id: 'a', updatedAt: 10 });
+    const second = makeChat({ id: 'b', updatedAt: 20 });
+    await expect(Promise.all([saveAiChat(first), saveAiChat(second)])).resolves.toEqual([
+      true,
+      true,
+    ]);
+    expect(storedIndexIds()).toHaveLength(2);
+    expect(storedIndexIds()).toEqual(expect.arrayContaining(['a', 'b']));
+    const loaded = await loadAiChatsDetailed();
+    expect(loaded.status).toBe('ok');
+    expect(loaded.chats.map((chat) => chat.id)).toEqual(['b', 'a']);
+  });
+
+  it('applies concurrent updates to the same chat in call order', async () => {
+    const v1 = makeChat({ id: 'c1', title: 'one', updatedAt: 10 });
+    const v2 = makeChat({ id: 'c1', title: 'two', updatedAt: 11 });
+    await expect(Promise.all([saveAiChat(v1), saveAiChat(v2)])).resolves.toEqual([true, true]);
+    expect(storedEntry('c1').title).toBe('two');
+  });
+
+  it('ends deleted when a delete is queued after a save in the same batch', async () => {
+    const chat = makeChat({ id: 'c1' });
+    await expect(Promise.all([saveAiChat(chat), deleteAiChat('c1')])).resolves.toEqual([
+      true,
+      true,
+    ]);
+    expect(mockStore.has(chatKey('c1'))).toBe(false);
+    const loaded = await loadAiChatsDetailed();
+    expect(loaded.chats).toEqual([]);
+  });
+
+  it('serializes a bulk save after a single-chat save', async () => {
+    const single = makeChat({ id: 'single', updatedAt: 30 });
+    const bulked = makeChat({ id: 'bulk', updatedAt: 40 });
+    await expect(Promise.all([saveAiChat(single), saveAiChats([bulked])])).resolves.toEqual([
+      true,
+      true,
+    ]);
+    const loaded = await loadAiChatsDetailed();
+    expect(loaded.chats.map((chat) => chat.id)).toEqual(['bulk']);
+  });
+
+  it('resolves false instead of rejecting when a queued write fails', async () => {
+    failOn('setItem', chatKey('c1'));
+    await expect(saveAiChat(makeChat({ id: 'c1' }))).resolves.toBe(false);
+    failOn('removeItem', chatKey('c1'));
+    await expect(deleteAiChat('c1')).resolves.toBe(false);
+  });
+});

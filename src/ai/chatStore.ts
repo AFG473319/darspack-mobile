@@ -8,7 +8,9 @@
  * the legacy key is removed only after the per-chat copy is stored.
  * Malformed entries are skipped, and a detailed load reports whether
  * the store was fresh, loaded cleanly, loaded with skipped corrupt
- * entries, or could not be read at all.
+ * entries, or could not be read at all. Saves, deletes, and bulk
+ * rewrites run through a serialized write queue, so concurrent
+ * callers cannot interleave their index updates.
  *
  * Transient file bytes never persist (only fileRefId references do).
  * API keys never touch this store (they live in the secure store),
@@ -308,6 +310,27 @@ async function quarantineRaw(raw: string): Promise<boolean> {
   }
 }
 
+/**
+ * Serialized write queue: every mutating operation (single-chat saves
+ * and deletes, bulk rewrites, and the rewrites a load performs while
+ * migrating or rebuilding the index) runs one at a time, in call
+ * order, so concurrent callers cannot interleave their index
+ * read-modify-write cycles and clobber each other's entries.
+ */
+let writeQueue: Promise<void> = Promise.resolve();
+
+function enqueueWrite<T>(task: () => Promise<T>): Promise<T> {
+  const result = writeQueue.then(
+    () => task(),
+    () => task(),
+  );
+  writeQueue = result.then(
+    () => undefined,
+    () => undefined,
+  );
+  return result;
+}
+
 async function scanChatIdsFromKeys(): Promise<string[]> {
   const keys = await AsyncStorage.getAllKeys();
   const seen = new Set<string>();
@@ -495,14 +518,23 @@ export async function loadAiChatsDetailed(): Promise<AiChatLoadResult> {
   const needsFullRewrite =
     legacyReadable || indexInvalid || (indexText === null && orphanIds.length > 0);
   if (needsFullRewrite) {
-    if (await writeFullSet(chats)) {
-      if (legacyReadable) {
-        migrated = true;
-        await removeKeyBestEffort(LEGACY_CHATS_KEY);
-      }
+    let rewrote = false;
+    try {
+      rewrote = await enqueueWrite(async () => {
+        if (!(await writeFullSet(chats))) return false;
+        if (legacyReadable) await removeKeyBestEffort(LEGACY_CHATS_KEY);
+        return true;
+      });
+    } catch {
+      rewrote = false;
     }
+    if (rewrote && legacyReadable) migrated = true;
   } else if (orphanIds.length > 0) {
-    await writeIndexForChats(chats);
+    try {
+      await enqueueWrite(() => writeIndexForChats(chats));
+    } catch {
+      // Index repair is best-effort; the next load retries it.
+    }
   }
 
   const hasStoredData = indexText !== null || legacyText !== null || orphanIds.length > 0;
@@ -525,7 +557,7 @@ export async function loadAiChats(): Promise<AiChat[]> {
  * no longer in the set, and drops the legacy single-blob key.
  * Returns false instead of throwing when storage fails.
  */
-export async function saveAiChats(chats: readonly AiChat[]): Promise<boolean> {
+async function saveAiChatsNow(chats: readonly AiChat[]): Promise<boolean> {
   const clean = cleanChatsForSave(chats);
   const cleanIds = new Set(clean.map((chat) => chat.id));
   let existingIds: string[];
@@ -546,13 +578,22 @@ export async function saveAiChats(chats: readonly AiChat[]): Promise<boolean> {
   return true;
 }
 
+/** Bulk-save queued behind any other pending writes. See `saveAiChatsNow`. */
+export async function saveAiChats(chats: readonly AiChat[]): Promise<boolean> {
+  try {
+    return await enqueueWrite(() => saveAiChatsNow(chats));
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Save a single chat without rewriting the others: writes its entry,
  * then the index entry for it. Returns false instead of throwing
  * when storage fails; see loadAiChatsDetailed for recovery of a
  * chat whose index update did not complete.
  */
-export async function saveAiChat(chat: AiChat): Promise<boolean> {
+async function saveAiChatNow(chat: AiChat): Promise<boolean> {
   const clean = cleanChatForSave(chat);
   if (!clean) return false;
   const entries = await readIndexEntriesForWrite();
@@ -574,11 +615,20 @@ export async function saveAiChat(chat: AiChat): Promise<boolean> {
   return true;
 }
 
+/** Single-chat save queued behind any other pending writes. See `saveAiChatNow`. */
+export async function saveAiChat(chat: AiChat): Promise<boolean> {
+  try {
+    return await enqueueWrite(() => saveAiChatNow(chat));
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Delete a single chat: removes its entry, then its index entry.
  * Returns false instead of throwing when storage fails.
  */
-export async function deleteAiChat(id: string): Promise<boolean> {
+async function deleteAiChatNow(id: string): Promise<boolean> {
   if (typeof id !== 'string' || !id) return false;
   const entries = await readIndexEntriesForWrite();
   if (!entries) return false;
@@ -594,6 +644,16 @@ export async function deleteAiChat(id: string): Promise<boolean> {
     return false;
   }
   return true;
+}
+
+/** Single-chat delete queued behind any other pending writes. See `deleteAiChatNow`. */
+export async function deleteAiChat(id: string): Promise<boolean> {
+  if (typeof id !== 'string' || !id) return false;
+  try {
+    return await enqueueWrite(() => deleteAiChatNow(id));
+  } catch {
+    return false;
+  }
 }
 
 /**
