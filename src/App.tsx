@@ -10,7 +10,7 @@
  * Files shared to the app from other apps are imported like picked
  * files and land in the import review.
  */
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { JSX } from 'react';
 import { ActivityIndicator, Alert, Animated, BackHandler, Easing, Keyboard, Pressable, StyleSheet, Text, View } from 'react-native';
 import { useFonts } from 'expo-font';
@@ -25,7 +25,7 @@ import type { DetectionResult } from './core/detect';
 import { persianDigits } from './core/normalize';
 import { loadHintsFromVotes, voteHint } from './core/suggest';
 import type { HintVotes } from './core/suggest';
-import type { LibraryFile } from './core/types';
+import type { FileKind, LibraryFile } from './core/types';
 import { loadCatalogDetailed, saveCatalog } from './library/catalogStorage';
 import { createCatalogStore, type CatalogStore } from './library/catalogMutations';
 import type { Catalog } from './library/catalog';
@@ -158,7 +158,7 @@ import { SettingsScreen } from './ui/SettingsScreen';
 import { SyncScreen } from './ui/SyncScreen';
 import { FileDetail } from './ui/FileDetail';
 import { ImportReviewScreen } from './ui/ImportReviewScreen';
-import { LibraryScreen } from './ui/LibraryScreen';
+import { LibraryScreen, type LibraryScreenUiState } from './ui/LibraryScreen';
 import { NoticeSheet } from './ui/NoticeSheet';
 import { OnboardingScreen } from './ui/OnboardingScreen';
 import { PlannerScreen } from './ui/PlannerScreen';
@@ -167,6 +167,7 @@ import { TrashScreen } from './ui/TrashScreen';
 import { FadeRise, SECTION_SPRING, useReducedMotion } from './ui/motion';
 import { SectionSwitch } from './ui/SectionSwitch';
 import type { HomeSection } from './ui/SectionSwitch';
+import type { SubjectFilter } from './ui/FilterSheet';
 import { ThemeProvider, useTheme } from './ui/ThemeContext';
 import { isLightPalette } from './ui/theme';
 import type { ThemeTokens } from './ui/theme';
@@ -244,6 +245,39 @@ function AppShell(): JSX.Element {
   const [screen, setScreen] = useState<Screen>({ name: 'home' });
   /** Which top-level section opened Settings, so Back returns there. */
   const settingsOriginRef = useRef<'home' | 'planner'>('home');
+  // Screen-local library state, held across unmounts in a ref: the
+  // change callbacks fire per keystroke and during scrolling, so they
+  // must not set state.
+  const libraryUiStateRef = useRef<LibraryScreenUiState>({
+    query: '',
+    kindFilter: null,
+    subjectFilter: null,
+    filterOpen: false,
+    addPanelOpen: false,
+    selectedIds: [],
+    scrollOffset: 0,
+  });
+  const handleLibraryQueryChange = useCallback((query: string): void => {
+    libraryUiStateRef.current.query = query;
+  }, []);
+  const handleLibraryKindFilterChange = useCallback((kindFilter: FileKind | null): void => {
+    libraryUiStateRef.current.kindFilter = kindFilter;
+  }, []);
+  const handleLibrarySubjectFilterChange = useCallback((subjectFilter: SubjectFilter): void => {
+    libraryUiStateRef.current.subjectFilter = subjectFilter;
+  }, []);
+  const handleLibraryFilterOpenChange = useCallback((filterOpen: boolean): void => {
+    libraryUiStateRef.current.filterOpen = filterOpen;
+  }, []);
+  const handleLibraryAddPanelOpenChange = useCallback((addPanelOpen: boolean): void => {
+    libraryUiStateRef.current.addPanelOpen = addPanelOpen;
+  }, []);
+  const handleLibrarySelectionChange = useCallback((selectedIds: readonly number[]): void => {
+    libraryUiStateRef.current.selectedIds = selectedIds;
+  }, []);
+  const handleLibraryScrollOffsetChange = useCallback((scrollOffset: number): void => {
+    libraryUiStateRef.current.scrollOffset = scrollOffset;
+  }, []);
   const [busy, setBusy] = useState<string | null>(null);
   const [importProgress, setImportProgress] = useState<{ done: number; total: number; name: string } | null>(null);
   const [importCancelling, setImportCancelling] = useState(false);
@@ -2863,6 +2897,20 @@ function AppShell(): JSX.Element {
                 onBulkTrash={handleBulkTrash}
                 onCancelImport={handleCancelImport}
                 importCancelling={importCancelling}
+                initialQuery={libraryUiStateRef.current.query}
+                initialKindFilter={libraryUiStateRef.current.kindFilter}
+                initialSubjectFilter={libraryUiStateRef.current.subjectFilter}
+                initialFilterOpen={libraryUiStateRef.current.filterOpen}
+                initialAddPanelOpen={libraryUiStateRef.current.addPanelOpen}
+                initialSelectedIds={libraryUiStateRef.current.selectedIds}
+                initialScrollOffset={libraryUiStateRef.current.scrollOffset}
+                onQueryChange={handleLibraryQueryChange}
+                onKindFilterChange={handleLibraryKindFilterChange}
+                onSubjectFilterChange={handleLibrarySubjectFilterChange}
+                onFilterOpenChange={handleLibraryFilterOpenChange}
+                onAddPanelOpenChange={handleLibraryAddPanelOpenChange}
+                onSelectionChange={handleLibrarySelectionChange}
+                onScrollOffsetChange={handleLibraryScrollOffsetChange}
                 active={screen.name === 'home'}
                 hideSectionSwitch
                 onSectionSwitchLayout={(y) => setSectionSwitchTop(y)}
