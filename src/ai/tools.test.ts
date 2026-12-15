@@ -1,5 +1,13 @@
 import { describe, expect, it } from 'vitest';
-import { needsConfirmation, toGeminiDeclarations, toOpenAiTools, TOOL_DEFS, TOOL_MAP } from './tools';
+import {
+  isContentEgressTool,
+  needsConfirmation,
+  needsConfirmationForCall,
+  toGeminiDeclarations,
+  toOpenAiTools,
+  TOOL_DEFS,
+  TOOL_MAP,
+} from './tools';
 
 describe('needsConfirmation', () => {
   it('never asks for reads, in any tier', () => {
@@ -14,9 +22,9 @@ describe('needsConfirmation', () => {
     }
   });
 
-  it('auto only floors destructive and outward', () => {
+  it('auto floors destructive, outward and access', () => {
     expect(needsConfirmation('auto', 'write')).toBe(false);
-    expect(needsConfirmation('auto', 'access')).toBe(false);
+    expect(needsConfirmation('auto', 'access')).toBe(true);
     expect(needsConfirmation('auto', 'destructive')).toBe(true);
     expect(needsConfirmation('auto', 'outward')).toBe(true);
   });
@@ -25,6 +33,83 @@ describe('needsConfirmation', () => {
     for (const cat of ['write', 'destructive', 'outward', 'access'] as const) {
       expect(needsConfirmation('full', cat)).toBe(false);
     }
+  });
+});
+
+describe('isContentEgressTool', () => {
+  it('marks the two file-content reads only', () => {
+    expect(isContentEgressTool('read_file_text')).toBe(true);
+    expect(isContentEgressTool('read_file_content')).toBe(true);
+    expect(isContentEgressTool('search_files')).toBe(false);
+    expect(isContentEgressTool('get_file')).toBe(false);
+    expect(isContentEgressTool('')).toBe(false);
+  });
+});
+
+describe('needsConfirmationForCall', () => {
+  it('full never asks, including bulk writes and first reads', () => {
+    const calls = [
+      { name: 'erase_file', args: { id: 1 } },
+      { name: 'share_file', args: { id: 1 } },
+      { name: 'prepare_sync', args: {} },
+      { name: 'bulk_update_files', args: { ids: [1, 2] } },
+      { name: 'trash_file', args: { id: 1 } },
+      { name: 'update_file', args: { id: 1, subject: null } },
+      { name: 'read_file_text', args: { id: 1 } },
+    ];
+    for (const call of calls) {
+      expect(needsConfirmationForCall('full', call, false)).toBe(false);
+    }
+  });
+
+  it('strict asks by category and does not ask for unknown tools', () => {
+    expect(needsConfirmationForCall('strict', { name: 'update_file', args: { id: 1, subject: 'ریاضی' } }, false)).toBe(true);
+    expect(needsConfirmationForCall('strict', { name: 'search_files', args: {} }, false)).toBe(false);
+    expect(needsConfirmationForCall('strict', { name: 'read_file_text', args: { id: 1 } }, false)).toBe(false);
+    expect(needsConfirmationForCall('strict', { name: 'no_such_tool', args: {} }, false)).toBe(false);
+  });
+
+  it('auto asks for hard-floor categories', () => {
+    expect(needsConfirmationForCall('auto', { name: 'erase_file', args: { id: 1 } }, true)).toBe(true);
+    expect(needsConfirmationForCall('auto', { name: 'share_file', args: { id: 1 } }, true)).toBe(true);
+    expect(needsConfirmationForCall('auto', { name: 'prepare_backup_restore', args: {} }, true)).toBe(true);
+    expect(needsConfirmationForCall('auto', { name: 'prepare_sync', args: {} }, true)).toBe(true);
+  });
+
+  it('auto asks for bulk and trash writes with any ids', () => {
+    expect(needsConfirmationForCall('auto', { name: 'bulk_update_files', args: { ids: [1, 2] } }, true)).toBe(true);
+    expect(needsConfirmationForCall('auto', { name: 'bulk_update_files', args: { ids: [] } }, true)).toBe(true);
+    expect(needsConfirmationForCall('auto', { name: 'bulk_update_files' }, true)).toBe(true);
+    expect(needsConfirmationForCall('auto', { name: 'trash_file', args: { id: 1 } }, true)).toBe(true);
+  });
+
+  it('auto asks when update_file clears a field or empties tags', () => {
+    for (const field of ['subject', 'chapter', 'lesson', 'note', 'schoolYear'] as const) {
+      expect(needsConfirmationForCall('auto', { name: 'update_file', args: { id: 1, [field]: null } }, true)).toBe(true);
+    }
+    expect(needsConfirmationForCall('auto', { name: 'update_file', args: { id: 1, tags: [] } }, true)).toBe(true);
+  });
+
+  it('auto does not ask for pure single-field or metadata-less writes', () => {
+    expect(needsConfirmationForCall('auto', { name: 'update_file', args: { id: 1, subject: 'ریاضی' } }, true)).toBe(false);
+    expect(needsConfirmationForCall('auto', { name: 'update_file', args: { id: 1, tags: ['مهم'] } }, true)).toBe(false);
+    expect(needsConfirmationForCall('auto', { name: 'update_file', args: { id: 1 } }, true)).toBe(false);
+    expect(needsConfirmationForCall('auto', { name: 'update_file' }, true)).toBe(false);
+    expect(needsConfirmationForCall('auto', { name: 'restore_file', args: { id: 1 } }, true)).toBe(false);
+    expect(needsConfirmationForCall('auto', { name: 'create_task', args: { title: 'کار' } }, true)).toBe(false);
+  });
+
+  it('auto asks only for the first content egress', () => {
+    expect(needsConfirmationForCall('auto', { name: 'read_file_text', args: { id: 1 } }, false)).toBe(true);
+    expect(needsConfirmationForCall('auto', { name: 'read_file_text', args: { id: 1 } }, true)).toBe(false);
+    expect(needsConfirmationForCall('auto', { name: 'read_file_content', args: { id: 1 } }, false)).toBe(true);
+    expect(needsConfirmationForCall('auto', { name: 'read_file_content', args: { id: 1 } }, true)).toBe(false);
+  });
+
+  it('auto does not ask for unknown tools or plain reads', () => {
+    expect(needsConfirmationForCall('auto', { name: 'no_such_tool', args: {} }, false)).toBe(false);
+    expect(needsConfirmationForCall('auto', { name: 'search_files', args: {} }, false)).toBe(false);
+    expect(needsConfirmationForCall('auto', { name: 'get_file', args: { id: 1 } }, false)).toBe(false);
   });
 });
 

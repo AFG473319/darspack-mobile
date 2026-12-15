@@ -43,10 +43,10 @@ export interface AiToolContext {
   /** Apply a full classify draft (canonicalizes subject, teaches hints). */
   updateFileMetadata: (id: number, draft: ClassifyValues) => LibraryFile;
   bulkUpdate: (ids: readonly number[], values: BulkApplyValues) => number;
-  trashFile: (id: number) => void;
-  restoreFile: (id: number) => void;
-  eraseFile: (id: number) => void;
-  eraseAllTrash: () => number;
+  trashFile: (id: number) => Promise<void>;
+  restoreFile: (id: number) => Promise<void>;
+  eraseFile: (id: number) => Promise<void>;
+  eraseAllTrash: () => Promise<number>;
   /** Copy chat-attachment sources into the library (unclassified). */
   importSources: (sources: readonly PickedSource[]) => Promise<LibraryFile[]>;
   openFile: (file: LibraryFile) => Promise<void>;
@@ -307,23 +307,23 @@ export function createLibraryToolExecutor(
       case 'trash_file': {
         const id = reqInt(args, 'id');
         mustFind(ctx, id);
-        ctx.trashFile(id);
+        await ctx.trashFile(id);
         return { trashed: id };
       }
       case 'restore_file': {
         const id = reqInt(args, 'id');
         mustFind(ctx, id);
-        ctx.restoreFile(id);
+        await ctx.restoreFile(id);
         return { restored: id };
       }
       case 'erase_file': {
         const id = reqInt(args, 'id');
         const file = mustFind(ctx, id);
-        ctx.eraseFile(id);
+        await ctx.eraseFile(id);
         return { erased: id, name: file.name };
       }
       case 'erase_trash': {
-        const count = ctx.eraseAllTrash();
+        const count = await ctx.eraseAllTrash();
         return { erasedCount: count };
       }
       case 'open_file': {
@@ -488,6 +488,13 @@ export function describeToolAction(ctx: AiToolContext, call: ToolCall): string[]
       return [
         `${trashed.length} فایل در سطل زباله است`,
         ...trashed.slice(0, 5).map((f) => `«${f.name}»`),
+      ];
+    }
+    case 'prepare_sync': {
+      const address = typeof args.address === 'string' && args.address.trim() ? args.address.trim() : null;
+      return [
+        address ? `رایانه: ${address}` : 'نشانی ذخیره‌شدهٔ رایانه استفاده می‌شود.',
+        'پین در پنجرهٔ برنامه توسط شما وارد می‌شود.',
       ];
     }
     case 'execute_sync':

@@ -355,13 +355,56 @@ export const TOOL_MAP: ReadonlyMap<string, ToolDef> = new Map(TOOL_DEFS.map((d) 
 /**
  * Whether the user must confirm this tool under the given tier.
  * Reads never confirm. Strict confirms everything else; Auto keeps
- * the hard floor (destructive + outward); Full confirms nothing.
+ * the hard floor (destructive, outward and access); Full confirms
+ * nothing.
  */
 export function needsConfirmation(tier: AiAccessTier, category: ToolCategory): boolean {
   if (category === 'read') return false;
   if (tier === 'full') return false;
   if (tier === 'strict') return true;
-  return category === 'destructive' || category === 'outward';
+  return category === 'destructive' || category === 'outward' || category === 'access';
+}
+
+/** Tools whose result sends library file content to the model. */
+export function isContentEgressTool(name: string): boolean {
+  return name === 'read_file_text' || name === 'read_file_content';
+}
+
+const CLEARABLE_UPDATE_FIELDS = ['subject', 'chapter', 'lesson', 'note', 'schoolYear'] as const;
+
+function isBulkOrClearingWrite(call: {
+  name: string;
+  args?: Record<string, unknown>;
+}): boolean {
+  if (call.name === 'bulk_update_files' || call.name === 'trash_file') return true;
+  if (call.name !== 'update_file') return false;
+  const args = call.args ?? {};
+  if (CLEARABLE_UPDATE_FIELDS.some((field) => field in args && args[field] === null)) return true;
+  return 'tags' in args && Array.isArray(args.tags) && args.tags.length === 0;
+}
+
+/**
+ * Whether one specific tool call must be confirmed under the given
+ * tier. Full never asks. Strict asks by category. Auto asks for the
+ * hard-floor categories, for bulk/trash and metadata-clearing writes,
+ * and for the first content-egress read when none has happened yet.
+ * Unknown tools do not ask.
+ */
+export function needsConfirmationForCall(
+  tier: AiAccessTier,
+  call: { name: string; args?: Record<string, unknown> },
+  hasContentEgress: boolean,
+): boolean {
+  if (tier === 'full') return false;
+  const def = TOOL_MAP.get(call.name);
+  if (tier === 'strict') {
+    return def ? needsConfirmation(tier, def.category) : false;
+  }
+  if (def && (def.category === 'destructive' || def.category === 'outward' || def.category === 'access')) {
+    return true;
+  }
+  if (isBulkOrClearingWrite(call)) return true;
+  return isContentEgressTool(call.name) && !hasContentEgress;
 }
 
 function stripForGemini(schema: unknown): unknown {

@@ -11,7 +11,13 @@
  * accumulated and delivered whole.
  */
 import { toGeminiDeclarations, toOpenAiTools } from './tools';
-import type { AiChatMessage, AiModelOption, AiProviderId, ResolvedFilePart, ToolCall } from './types';
+import { newAiId, type AiChatMessage, type AiModelOption, type AiProviderId, type ResolvedFilePart, type ToolCall } from './types';
+
+export const PROVIDER_TURN_TIMEOUT_MS = 180_000;
+export const PROVIDER_TITLE_TIMEOUT_MS = 60_000;
+export const PROVIDER_MODELS_TIMEOUT_MS = 30_000;
+
+const PROVIDER_TIMEOUT_MESSAGE = 'مهلت زمانی درخواست تمام شد؛ دوباره تلاش کنید.';
 
 export const SYSTEM_PROMPT = [
   'You are the built-in assistant of DarsPack Mobile, a Persian-first school-file library app on the user’s phone.',
@@ -37,6 +43,8 @@ export interface SendTurnOptions {
   messages: readonly AiChatMessage[];
   toolsEnabled: boolean;
   signal?: AbortSignal;
+  /** Per-request timeout for starting the turn; defaults to PROVIDER_TURN_TIMEOUT_MS. */
+  timeoutMs?: number;
   onTextDelta?: (delta: string) => void;
   /** Re-resolve raw bytes for fileRefId replays (read_file_content). */
   resolveFilePart?: (fileId: number) => Promise<ResolvedFilePart | null>;
@@ -80,6 +88,56 @@ export class ProviderError extends Error {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function isAbortError(e: unknown): boolean {
+  return e instanceof Error && e.name === 'AbortError';
+}
+
+interface TimeoutSignalState {
+  signal: AbortSignal;
+  timedOut: () => boolean;
+  cleanup: () => void;
+}
+
+/**
+ * Combine a caller signal with a timeout behind one internal signal.
+ * Caller aborts are forwarded as-is; a timeout abort is recorded so
+ * callers can tell the two apart.
+ */
+function createTimeoutSignal(
+  callerSignal: AbortSignal | undefined,
+  timeoutMs: number,
+): TimeoutSignalState {
+  const controller = new AbortController();
+  let timedOut = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const onCallerAbort = (): void => {
+    controller.abort();
+  };
+  if (callerSignal) {
+    if (callerSignal.aborted) {
+      controller.abort();
+    } else if (typeof callerSignal.addEventListener === 'function') {
+      callerSignal.addEventListener('abort', onCallerAbort);
+    }
+  }
+  if (Number.isFinite(timeoutMs) && timeoutMs >= 0) {
+    timer = setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, timeoutMs);
+  }
+  return {
+    signal: controller.signal,
+    timedOut: () => timedOut,
+    cleanup: () => {
+      if (timer !== undefined) clearTimeout(timer);
+      if (callerSignal && typeof callerSignal.removeEventListener === 'function') {
+        callerSignal.removeEventListener('abort', onCallerAbort);
+      }
+    },
+  };
 }
 
 function parseToolArgs(raw: unknown): Record<string, unknown> {
@@ -140,7 +198,9 @@ async function readSse(
   const onAbort = () => {
     void reader.cancel?.();
   };
-  signal?.addEventListener('abort', onAbort);
+  if (signal && typeof signal.addEventListener === 'function') {
+    signal.addEventListener('abort', onAbort);
+  }
   const decoder = new TextDecoder();
   let buffer = '';
   try {
@@ -163,7 +223,9 @@ async function readSse(
     buffer += decoder.decode();
     if (buffer.trim()) for (const payload of sseDataPayloads(buffer)) onPayload(payload);
   } finally {
-    signal?.removeEventListener('abort', onAbort);
+    if (signal && typeof signal.removeEventListener === 'function') {
+      signal.removeEventListener('abort', onAbort);
+    }
   }
 }
 
@@ -223,7 +285,7 @@ function openRouterToolCalls(message: Record<string, unknown>): ToolCall[] {
     const name = typeof entry.function.name === 'string' ? entry.function.name : '';
     if (!name) continue;
     calls.push({
-      id: typeof entry.id === 'string' && entry.id ? entry.id : `call-${calls.length}`,
+      id: typeof entry.id === 'string' && entry.id ? entry.id : newAiId('call'),
       name,
       args: parseToolArgs(entry.function.arguments),
     });
@@ -243,6 +305,7 @@ async function sendOpenRouterTurn(opts: SendTurnOptions): Promise<ProviderTurnRe
     body.tool_choice = 'auto';
   }
   let response: Response;
+  const timeoutState = createTimeoutSignal(opts.signal, opts.timeoutMs ?? PROVIDER_TURN_TIMEOUT_MS);
   try {
     response = await fetch('https://openrouter.ai/api/v1/chat/completions', {
       method: 'POST',
@@ -252,12 +315,15 @@ async function sendOpenRouterTurn(opts: SendTurnOptions): Promise<ProviderTurnRe
         'X-Title': 'DarsPack Mobile',
       },
       body: JSON.stringify(body),
-      signal: opts.signal,
+      signal: timeoutState.signal,
     });
   } catch (e) {
-    if (e instanceof Error && e.name === 'AbortError') throw e;
+    timeoutState.cleanup();
+    if (timeoutState.timedOut()) throw new ProviderError(PROVIDER_TIMEOUT_MESSAGE);
+    if (isAbortError(e)) throw e;
     throw new ProviderError('ارتباط با OpenRouter برقرار نشد؛ اینترنت را بررسی کنید.');
   }
+  timeoutState.cleanup();
   if (!response.ok) {
     let detail = '';
     try {
@@ -283,6 +349,7 @@ async function sendOpenRouterTurn(opts: SendTurnOptions): Promise<ProviderTurnRe
   let text = '';
   const partial = new Map<number, OpenAiToolState>();
   const order: number[] = [];
+  // Streaming reads keep caller-signal cancellation.
   await readSse(
     response,
     (payload) => {
@@ -318,10 +385,10 @@ async function sendOpenRouterTurn(opts: SendTurnOptions): Promise<ProviderTurnRe
     },
     opts.signal,
   );
-  const toolCalls: ToolCall[] = order.map((index, i) => {
+  const toolCalls: ToolCall[] = order.map((index) => {
     const state = partial.get(index) as OpenAiToolState;
     return {
-      id: state.id || `call-${i}`,
+      id: state.id || newAiId('call'),
       name: state.name,
       args: parseToolArgs(state.argsText),
     };
@@ -404,13 +471,19 @@ function geminiTurnParts(candidate: Record<string, unknown>): { text: string; to
       const name = typeof fc.name === 'string' ? fc.name : '';
       if (!name) continue;
       toolCalls.push({
-        id: typeof fc.id === 'string' && fc.id ? fc.id : `call-${toolCalls.length}`,
+        // Empty id is a placeholder: final call lists get a fresh id
+        // once, after any within-stream accumulation is done.
+        id: typeof fc.id === 'string' && fc.id ? fc.id : '',
         name,
         args: parseToolArgs(fc.args),
       });
     }
   }
   return { text, toolCalls, parts };
+}
+
+function assignGeneratedCallIds(calls: readonly ToolCall[]): ToolCall[] {
+  return calls.map((call) => (call.id ? call : { ...call, id: newAiId('call') }));
 }
 
 async function sendGeminiTurn(opts: SendTurnOptions): Promise<ProviderTurnResult> {
@@ -426,17 +499,21 @@ async function sendGeminiTurn(opts: SendTurnOptions): Promise<ProviderTurnResult
   const action = stream ? ':streamGenerateContent?alt=sse' : ':generateContent';
   const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(opts.model)}${action}`;
   let response: Response;
+  const timeoutState = createTimeoutSignal(opts.signal, opts.timeoutMs ?? PROVIDER_TURN_TIMEOUT_MS);
   try {
     response = await fetch(url, {
       method: 'POST',
       headers: { 'x-goog-api-key': opts.apiKey, 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
-      signal: opts.signal,
+      signal: timeoutState.signal,
     });
   } catch (e) {
-    if (e instanceof Error && e.name === 'AbortError') throw e;
+    timeoutState.cleanup();
+    if (timeoutState.timedOut()) throw new ProviderError(PROVIDER_TIMEOUT_MESSAGE);
+    if (isAbortError(e)) throw e;
     throw new ProviderError('ارتباط با Google AI برقرار نشد؛ اینترنت را بررسی کنید.');
   }
+  timeoutState.cleanup();
   if (!response.ok) {
     let detail = '';
     try {
@@ -454,11 +531,15 @@ async function sendGeminiTurn(opts: SendTurnOptions): Promise<ProviderTurnResult
     const candidates = Array.isArray(json.candidates) ? json.candidates : [];
     const first = isRecord(candidates[0]) ? candidates[0] : {};
     const turn = geminiTurnParts(first);
-    return { text: turn.text, toolCalls: turn.toolCalls, geminiParts: turn.parts };
+    return { text: turn.text, toolCalls: assignGeneratedCallIds(turn.toolCalls), geminiParts: turn.parts };
   }
   let text = '';
-  const toolCalls: ToolCall[] = [];
+  // Accumulate by stream index (position within each chunk) first;
+  // generated ids are assigned only to the final returned array.
+  const byStreamIndex = new Map<number, ToolCall>();
+  const streamOrder: number[] = [];
   const funcParts: unknown[] = [];
+  // Streaming reads keep caller-signal cancellation.
   await readSse(
     response,
     (payload) => {
@@ -483,13 +564,24 @@ async function sendGeminiTurn(opts: SendTurnOptions): Promise<ProviderTurnResult
       for (const part of turn.parts) {
         if (isRecord(part) && isRecord(part.functionCall)) funcParts.push(part);
       }
-      for (const call of turn.toolCalls) {
-        const existing = toolCalls.findIndex((c) => c.id === call.id && call.id !== '');
-        if (existing >= 0) toolCalls[existing] = call;
-        else toolCalls.push(call);
-      }
+      turn.toolCalls.forEach((call, chunkIndex) => {
+        let streamIndex = chunkIndex;
+        if (call.id) {
+          for (const [index, existing] of byStreamIndex) {
+            if (existing.id === call.id) {
+              streamIndex = index;
+              break;
+            }
+          }
+        }
+        if (!byStreamIndex.has(streamIndex)) streamOrder.push(streamIndex);
+        byStreamIndex.set(streamIndex, call);
+      });
     },
     opts.signal,
+  );
+  const toolCalls = assignGeneratedCallIds(
+    streamOrder.map((index) => byStreamIndex.get(index) as ToolCall),
   );
   const geminiParts: unknown[] = [...(text ? [{ text }] : []), ...funcParts];
   return { text, toolCalls, geminiParts: geminiParts.length > 0 ? geminiParts : [] };
@@ -528,27 +620,38 @@ export async function generateChatTitle(opts: {
   apiKey: string;
   text: string;
   signal?: AbortSignal;
+  timeoutMs?: number;
 }): Promise<string> {
   const userText = opts.text.slice(0, 2000);
+  const timeoutMs = opts.timeoutMs ?? PROVIDER_TITLE_TIMEOUT_MS;
   if (opts.provider === 'openrouter') {
-    const response = await fetch('https://openrouter.ai/api/v1/chat/completions', {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${opts.apiKey}`,
-        'Content-Type': 'application/json',
-        'X-Title': 'DarsPack Mobile',
-      },
-      body: JSON.stringify({
-        model: opts.model,
-        messages: [
-          { role: 'system', content: TITLE_INSTRUCTION },
-          { role: 'user', content: userText },
-        ],
-        max_tokens: 60,
-        stream: false,
-      }),
-      signal: opts.signal,
-    });
+    const timeoutState = createTimeoutSignal(opts.signal, timeoutMs);
+    let response: Response;
+    try {
+      response = await fetch('https://openrouter.ai/api/v1/chat/completions', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${opts.apiKey}`,
+          'Content-Type': 'application/json',
+          'X-Title': 'DarsPack Mobile',
+        },
+        body: JSON.stringify({
+          model: opts.model,
+          messages: [
+            { role: 'system', content: TITLE_INSTRUCTION },
+            { role: 'user', content: userText },
+          ],
+          max_tokens: 60,
+          stream: false,
+        }),
+        signal: timeoutState.signal,
+      });
+    } catch (e) {
+      timeoutState.cleanup();
+      if (timeoutState.timedOut()) throw new ProviderError(PROVIDER_TIMEOUT_MESSAGE);
+      throw e;
+    }
+    timeoutState.cleanup();
     if (!response.ok) throw new ProviderError(`OpenRouter (${response.status})`, response.status);
     const json = (await response.json()) as Record<string, unknown>;
     const choices = Array.isArray(json.choices) ? json.choices : [];
@@ -556,19 +659,28 @@ export async function generateChatTitle(opts: {
     const message = isRecord(first.message) ? first.message : {};
     return cleanTitle(typeof message.content === 'string' ? message.content : '');
   }
-  const response = await fetch(
-    `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(opts.model)}:generateContent`,
-    {
-      method: 'POST',
-      headers: { 'x-goog-api-key': opts.apiKey, 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        systemInstruction: { parts: [{ text: TITLE_INSTRUCTION }] },
-        contents: [{ role: 'user', parts: [{ text: userText }] }],
-        generationConfig: { maxOutputTokens: 60 },
-      }),
-      signal: opts.signal,
-    },
-  );
+  const timeoutState = createTimeoutSignal(opts.signal, timeoutMs);
+  let response: Response;
+  try {
+    response = await fetch(
+      `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(opts.model)}:generateContent`,
+      {
+        method: 'POST',
+        headers: { 'x-goog-api-key': opts.apiKey, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          systemInstruction: { parts: [{ text: TITLE_INSTRUCTION }] },
+          contents: [{ role: 'user', parts: [{ text: userText }] }],
+          generationConfig: { maxOutputTokens: 60 },
+        }),
+        signal: timeoutState.signal,
+      },
+    );
+  } catch (e) {
+    timeoutState.cleanup();
+    if (timeoutState.timedOut()) throw new ProviderError(PROVIDER_TIMEOUT_MESSAGE);
+    throw e;
+  }
+  timeoutState.cleanup();
   if (!response.ok) throw new ProviderError(`Google AI (${response.status})`, response.status);
   const json = (await response.json()) as Record<string, unknown>;
   const candidates = Array.isArray(json.candidates) ? json.candidates : [];
@@ -578,15 +690,23 @@ export async function generateChatTitle(opts: {
 
 // --- model catalogs --------------------------------------------------------
 
-export async function fetchOpenRouterModels(apiKey: string | null): Promise<AiModelOption[]> {
+export async function fetchOpenRouterModels(
+  apiKey: string | null,
+  timeoutMs: number = PROVIDER_MODELS_TIMEOUT_MS,
+): Promise<AiModelOption[]> {
   let response: Response;
+  const timeoutState = createTimeoutSignal(undefined, timeoutMs);
   try {
     response = await fetch('https://openrouter.ai/api/v1/models?supported_parameters=tools', {
       headers: apiKey ? { Authorization: `Bearer ${apiKey}` } : undefined,
+      signal: timeoutState.signal,
     });
   } catch {
+    timeoutState.cleanup();
+    if (timeoutState.timedOut()) throw new ProviderError(PROVIDER_TIMEOUT_MESSAGE);
     throw new ProviderError('ارتباط با OpenRouter برقرار نشد؛ اینترنت را بررسی کنید.');
   }
+  timeoutState.cleanup();
   if (!response.ok) throw new ProviderError(`OpenRouter (${response.status})`, response.status);
   const json = (await response.json()) as Record<string, unknown>;
   const data = Array.isArray(json.data) ? json.data : [];
@@ -608,7 +728,10 @@ export async function fetchOpenRouterModels(apiKey: string | null): Promise<AiMo
   return out;
 }
 
-export async function fetchGoogleModels(apiKey: string): Promise<AiModelOption[]> {
+export async function fetchGoogleModels(
+  apiKey: string,
+  timeoutMs: number = PROVIDER_MODELS_TIMEOUT_MS,
+): Promise<AiModelOption[]> {
   const out: AiModelOption[] = [];
   let pageToken: string | null = null;
   let guard = 0;
@@ -616,13 +739,18 @@ export async function fetchGoogleModels(apiKey: string): Promise<AiModelOption[]
     const qs = new URLSearchParams({ pageSize: '1000' });
     if (pageToken) qs.set('pageToken', pageToken);
     let response: Response;
+    const timeoutState = createTimeoutSignal(undefined, timeoutMs);
     try {
       response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models?${qs.toString()}`, {
         headers: { 'x-goog-api-key': apiKey },
+        signal: timeoutState.signal,
       });
     } catch {
+      timeoutState.cleanup();
+      if (timeoutState.timedOut()) throw new ProviderError(PROVIDER_TIMEOUT_MESSAGE);
       throw new ProviderError('ارتباط با Google AI برقرار نشد؛ اینترنت را بررسی کنید.');
     }
+    timeoutState.cleanup();
     if (!response.ok) {
       let detail = '';
       try {
@@ -653,8 +781,12 @@ export async function fetchGoogleModels(apiKey: string): Promise<AiModelOption[]
   return out;
 }
 
-export function fetchProviderModels(provider: AiProviderId, apiKey: string | null): Promise<AiModelOption[]> {
-  if (provider === 'openrouter') return fetchOpenRouterModels(apiKey);
+export function fetchProviderModels(
+  provider: AiProviderId,
+  apiKey: string | null,
+  timeoutMs: number = PROVIDER_MODELS_TIMEOUT_MS,
+): Promise<AiModelOption[]> {
+  if (provider === 'openrouter') return fetchOpenRouterModels(apiKey, timeoutMs);
   if (!apiKey) return Promise.reject(new ProviderError('کلید Google AI وارد نشده است.'));
-  return fetchGoogleModels(apiKey);
+  return fetchGoogleModels(apiKey, timeoutMs);
 }
