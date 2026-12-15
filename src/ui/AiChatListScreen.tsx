@@ -3,7 +3,7 @@
  * first, with rename and delete. Reached from the history button
  * inside a chat; the Library AI button always opens a fresh chat.
  */
-import { useMemo, useState } from 'react';
+import { useCallback, useMemo, useState } from 'react';
 import type { JSX } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { Check, MessageSquare, Pencil, Plus, Trash2, X } from 'lucide-react-native';
@@ -49,11 +49,29 @@ export function AiChatListScreen(props: AiChatListScreenProps): JSX.Element {
   const [draftTitle, setDraftTitle] = useState('');
   const [deletingId, setDeletingId] = useState<string | null>(null);
 
-  const commitRename = (id: string): void => {
-    const title = draftTitle.trim();
-    if (title) props.onRename(id, title);
-    setEditingId(null);
-  };
+  const { onRename } = props;
+  const commitRename = useCallback(
+    (id: string): void => {
+      const title = draftTitle.trim();
+      if (title) onRename(id, title);
+      setEditingId(null);
+    },
+    [draftTitle, onRename],
+  );
+
+  // Per-row display strings, computed once per chats change instead of
+  // on every render (renaming re-renders this screen per keystroke).
+  const rowMeta = useMemo(() => {
+    const map = new Map<string, { initial: string; dateLabel: string; userCount: number }>();
+    for (const chat of props.chats) {
+      map.set(chat.id, {
+        initial: titleInitial(chat.title),
+        dateLabel: faDate(chat.updatedAt),
+        userCount: chat.messages.filter((m) => m.role === 'user').length,
+      });
+    }
+    return map;
+  }, [props.chats]);
 
   return (
     <View style={styles.root}>
@@ -135,13 +153,13 @@ export function AiChatListScreen(props: AiChatListScreenProps): JSX.Element {
                         chat.id === props.activeChatId ? styles.rowTileTextActive : null,
                       ]}
                     >
-                      {titleInitial(chat.title)}
+                      {rowMeta.get(chat.id)?.initial ?? '؟'}
                     </Text>
                   </View>
                   <View style={styles.rowTextWrap}>
                     <Text style={styles.rowTitle} numberOfLines={1}>{chat.title}</Text>
                     <Text style={styles.rowMeta}>
-                      {faDate(chat.updatedAt)} · {persianDigits(String(chat.messages.filter((m) => m.role === 'user').length))} پیام
+                      {rowMeta.get(chat.id)?.dateLabel ?? ''} · {persianDigits(String(rowMeta.get(chat.id)?.userCount ?? 0))} پیام
                     </Text>
                   </View>
                 </Pressable>

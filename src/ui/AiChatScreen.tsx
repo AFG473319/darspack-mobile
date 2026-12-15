@@ -13,7 +13,7 @@
  * paperclip and imported by App before the message is sent. The
  * header's model pill opens the model picker sheet.
  */
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { JSX } from 'react';
 import {
   ActivityIndicator,
@@ -25,6 +25,9 @@ import {
   Pressable,
   ScrollView,
   type ScrollViewInstance,
+  type LayoutChangeEvent,
+  type NativeScrollEvent,
+  type NativeSyntheticEvent,
   StyleSheet,
   Text,
   TextInput,
@@ -89,6 +92,23 @@ export interface AiChatScreenProps {
   initialModelSheetOpen?: boolean;
   initialModels?: readonly AiModelOption[];
   initialFetchedAt?: number;
+  /**
+   * Composer state to restore on mount (the app shell keeps it while
+   * this screen is unmounted). All optional; omitted in previews.
+   */
+  initialDraft?: string;
+  initialStaged?: readonly PickedSource[];
+  initialScrollOffset?: number;
+  onDraftChange?: (draft: string) => void;
+  onStagedChange?: (staged: readonly PickedSource[]) => void;
+  onScrollOffsetChange?: (offset: number) => void;
+}
+
+/** Screen-local UI state the app shell can hold across unmounts. */
+export interface AiChatScreenUiState {
+  draft: string;
+  staged: readonly PickedSource[];
+  scrollOffset: number;
 }
 
 interface Step {
@@ -144,6 +164,9 @@ function buildTurns(messages: readonly AiChatMessage[]): Turn[] {
   }
   return turns;
 }
+
+const NO_STEPS: readonly Step[] = [];
+const NO_LIVE_STEPS: readonly AiLiveTool[] = [];
 
 const dotsStyles = StyleSheet.create({
   dotsRow: {
@@ -204,8 +227,8 @@ export function AiChatScreen(props: AiChatScreenProps): JSX.Element {
   const styles = useMemo(() => createStyles(theme), [theme]);
   const { chat, settings } = props;
 
-  const [draft, setDraft] = useState('');
-  const [staged, setStaged] = useState<PickedSource[]>([]);
+  const [draft, setDraft] = useState(props.initialDraft ?? '');
+  const [staged, setStaged] = useState<PickedSource[]>(() => [...(props.initialStaged ?? [])]);
   const [tierMenuOpen, setTierMenuOpen] = useState(props.initialTierMenuOpen ?? false);
   const [modelSheetOpen, setModelSheetOpen] = useState(props.initialModelSheetOpen ?? false);
   const [sendError, setSendError] = useState<string | null>(null);
@@ -225,32 +248,152 @@ export function AiChatScreen(props: AiChatScreenProps): JSX.Element {
     }).start();
   }, [tierMenuOpen, chevAnim]);
 
+  // Latest props for stable callbacks: streaming updates re-render
+  // this screen often, and the callbacks below must not churn with them.
+  const latestPropsRef = useRef(props);
+  latestPropsRef.current = props;
+
+  const changeDraft = useCallback((next: string): void => {
+    setDraft(next);
+    latestPropsRef.current.onDraftChange?.(next);
+  }, []);
+  const changeStaged = useCallback((next: readonly PickedSource[]): void => {
+    setStaged([...next]);
+    latestPropsRef.current.onStagedChange?.(next);
+  }, []);
+
   const scrollRef = useRef<ScrollViewInstance | null>(null);
   const turns = useMemo(() => buildTurns(chat.messages), [chat.messages]);
   const showTrailing = props.running || Boolean(props.streamingText);
   const modelLabel = settings.provider === 'openrouter' ? settings.openrouterModel : settings.googleModel;
   const providerLabel = settings.provider === 'openrouter' ? 'OpenRouter' : 'Google AI Studio';
+  const trailingTexts = useMemo(
+    () => (props.streamingText ? [props.streamingText] : ([] as string[])),
+    [props.streamingText],
+  );
+
+  // Scroll position lives in refs: streaming grows the transcript per
+  // token, so following the tail is coalesced into one scroll per
+  // batch and only while the reader is already near the bottom.
+  const reducedMotion = useReducedMotion();
+  const reducedRef = useRef(reducedMotion);
+  reducedRef.current = reducedMotion;
+  const scrollOffsetRef = useRef(props.initialScrollOffset ?? 0);
+  const nearBottomRef = useRef(true);
+  const layoutHeightRef = useRef(0);
+  const pendingRestoreRef = useRef((props.initialScrollOffset ?? 0) > 0);
+  const initialPositionRef = useRef(true);
+  const scrollTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const scrollNotifyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const scheduleScrollToEnd = useCallback((animated: boolean): void => {
+    if (scrollTimerRef.current) return;
+    scrollTimerRef.current = setTimeout(() => {
+      scrollTimerRef.current = null;
+      if (pendingRestoreRef.current || !nearBottomRef.current) return;
+      scrollRef.current?.scrollToEnd({ animated: animated && !reducedRef.current });
+    }, 90);
+  }, []);
+
+  const scheduleScrollNotify = useCallback((): void => {
+    if (scrollNotifyTimerRef.current) return;
+    scrollNotifyTimerRef.current = setTimeout(() => {
+      scrollNotifyTimerRef.current = null;
+      latestPropsRef.current.onScrollOffsetChange?.(scrollOffsetRef.current);
+    }, 400);
+  }, []);
+
+  const handleScroll = useCallback(
+    (event: NativeSyntheticEvent<NativeScrollEvent>): void => {
+      const { contentOffset, contentSize, layoutMeasurement } = event.nativeEvent;
+      scrollOffsetRef.current = contentOffset.y;
+      layoutHeightRef.current = layoutMeasurement.height;
+      const distance = contentSize.height - (contentOffset.y + layoutMeasurement.height);
+      nearBottomRef.current =
+        distance < 160 || contentSize.height <= layoutMeasurement.height;
+      scheduleScrollNotify();
+    },
+    [scheduleScrollNotify],
+  );
+
+  const handleScrollLayout = useCallback((event: LayoutChangeEvent): void => {
+    layoutHeightRef.current = event.nativeEvent.layout.height;
+  }, []);
+
+  const handleContentSizeChange = useCallback(
+    (_width: number, height: number): void => {
+      if (pendingRestoreRef.current) {
+        pendingRestoreRef.current = false;
+        initialPositionRef.current = false;
+        scrollRef.current?.scrollToOffset({ offset: scrollOffsetRef.current, animated: false });
+        nearBottomRef.current =
+          height - (scrollOffsetRef.current + layoutHeightRef.current) < 160 ||
+          height <= layoutHeightRef.current;
+        return;
+      }
+      if (initialPositionRef.current) {
+        initialPositionRef.current = false;
+        scrollRef.current?.scrollToEnd({ animated: false });
+        return;
+      }
+      const current = latestPropsRef.current;
+      if (current.running || current.streamingText) scheduleScrollToEnd(false);
+    },
+    [scheduleScrollToEnd],
+  );
+
+  // A newly appended message pins the view to the tail; streaming
+  // tokens and tool steps only follow when already near the bottom.
+  const previousMessageCountRef = useRef(chat.messages.length);
+  useEffect(() => {
+    const previous = previousMessageCountRef.current;
+    previousMessageCountRef.current = chat.messages.length;
+    if (chat.messages.length > previous) {
+      nearBottomRef.current = true;
+      scheduleScrollToEnd(true);
+    }
+  }, [chat.messages.length, scheduleScrollToEnd]);
 
   useEffect(() => {
-    scrollRef.current?.scrollToEnd({ animated: true });
-  }, [chat.messages.length, props.streamingText, props.liveTools.length]);
+    scheduleScrollToEnd(false);
+  }, [props.streamingText, props.liveTools.length, scheduleScrollToEnd]);
 
   // Keep the latest messages visible when the keyboard opens.
   useEffect(() => {
     const sub = Keyboard.addListener('keyboardDidShow', () => {
-      setTimeout(() => scrollRef.current?.scrollToEnd({ animated: true }), 60);
+      nearBottomRef.current = true;
+      scheduleScrollToEnd(true);
     });
     return () => sub.remove();
+  }, [scheduleScrollToEnd]);
+
+  useEffect(
+    () => () => {
+      if (scrollTimerRef.current) clearTimeout(scrollTimerRef.current);
+      if (scrollNotifyTimerRef.current) clearTimeout(scrollNotifyTimerRef.current);
+      latestPropsRef.current.onScrollOffsetChange?.(scrollOffsetRef.current);
+    },
+    [],
+  );
+
+  const handleModelSelect = useCallback((provider: AiProviderId, model: string | null): void => {
+    latestPropsRef.current.onModelChange(provider, model);
+    setModelSheetOpen(false);
+  }, []);
+  const handleModelSheetClose = useCallback((): void => {
+    setModelSheetOpen(false);
+  }, []);
+  const handleModelSheetOpenSettings = useCallback((): void => {
+    setModelSheetOpen(false);
+    latestPropsRef.current.onOpenSettings();
   }, []);
 
   const attach = async (): Promise<void> => {
     try {
       const picked = await pickFiles();
       if (!picked || picked.length === 0) return;
-      setStaged((prev) => {
-        const seen = new Set(prev.map((p) => p.uri));
-        return [...prev, ...picked.filter((p) => !seen.has(p.uri))];
-      });
+      const seen = new Set(staged.map((p) => p.uri));
+      changeStaged([...staged, ...picked.filter((p) => !seen.has(p.uri))]);
       setSendError(null);
     } catch {
       setSendError('انتخاب فایل ناموفق بود؛ دوباره تلاش کنید.');
@@ -265,15 +408,15 @@ export function AiChatScreen(props: AiChatScreenProps): JSX.Element {
     // wait for the whole assistant run to finish.
     const sentDraft = draft;
     const sentStaged = staged;
-    setDraft('');
-    setStaged([]);
+    changeDraft('');
+    changeStaged([]);
     setSending(true);
     setSendError(null);
     try {
       await props.onSend(text, sentStaged);
     } catch (e) {
-      setDraft(sentDraft);
-      setStaged(sentStaged);
+      changeDraft(sentDraft);
+      changeStaged(sentStaged);
       setSendError(e instanceof Error ? e.message : String(e));
     } finally {
       setSending(false);
@@ -355,9 +498,10 @@ export function AiChatScreen(props: AiChatScreenProps): JSX.Element {
         contentContainerStyle={styles.messages}
         showsVerticalScrollIndicator={false}
         keyboardShouldPersistTaps="handled"
-        onContentSizeChange={() => {
-          if (props.running) scrollRef.current?.scrollToEnd({ animated: false });
-        }}
+        scrollEventThrottle={16}
+        onScroll={handleScroll}
+        onLayout={handleScrollLayout}
+        onContentSizeChange={handleContentSizeChange}
       >
         {turns.length === 0 && !showTrailing ? (
           <FadeRise>
@@ -395,20 +539,14 @@ export function AiChatScreen(props: AiChatScreenProps): JSX.Element {
         {turns.map((turn) =>
           turn.kind === 'user' ? (
             <FadeRise key={turn.key} rise={8}>
-              <View style={styles.userRow}>
-                <View style={styles.userBubble}>
-                  <Text selectable style={[styles.userText, { textAlign: alignFor(turn.msg.content ?? '') }]}>
-                    {turn.msg.content ?? ''}
-                  </Text>
-                </View>
-              </View>
+              <UserTurnView content={turn.msg.content ?? ''} styles={styles} />
             </FadeRise>
           ) : (
             <FadeRise key={turn.key} rise={8}>
               <AssistantTurnView
                 texts={turn.texts}
                 steps={turn.steps}
-                liveSteps={[]}
+                liveSteps={NO_LIVE_STEPS}
                 theme={theme}
                 styles={styles}
               />
@@ -418,8 +556,8 @@ export function AiChatScreen(props: AiChatScreenProps): JSX.Element {
 
         {showTrailing ? (
           <AssistantTurnView
-            texts={props.streamingText ? [props.streamingText] : []}
-            steps={[]}
+            texts={trailingTexts}
+            steps={NO_STEPS}
             liveSteps={props.liveTools}
             thinking={props.liveTools.length === 0 && !props.streamingText}
             theme={theme}
@@ -468,7 +606,7 @@ export function AiChatScreen(props: AiChatScreenProps): JSX.Element {
                   <Pressable
                     accessibilityLabel="حذف پیوست"
                     disabled={props.running}
-                    onPress={() => setStaged((prev) => prev.filter((p) => p.uri !== file.uri))}
+                    onPress={() => changeStaged(staged.filter((p) => p.uri !== file.uri))}
                     style={styles.stagedRemove}
                   >
                     <X size={13} color={theme.muted} strokeWidth={2.4} />
@@ -503,7 +641,7 @@ export function AiChatScreen(props: AiChatScreenProps): JSX.Element {
             )}
             <TextInput
               value={draft}
-              onChangeText={setDraft}
+              onChangeText={changeDraft}
               placeholder="از دستیار بپرسید…"
               placeholderTextColor={theme.faint}
               multiline
@@ -589,21 +727,33 @@ export function AiChatScreen(props: AiChatScreenProps): JSX.Element {
         settings={settings}
         initialModels={props.initialModels}
         initialFetchedAt={props.initialFetchedAt}
-        onSelect={(provider, model) => {
-          props.onModelChange(provider, model);
-          setModelSheetOpen(false);
-        }}
-        onClose={() => setModelSheetOpen(false)}
-        onOpenSettings={() => {
-          setModelSheetOpen(false);
-          props.onOpenSettings();
-        }}
+        onSelect={handleModelSelect}
+        onClose={handleModelSheetClose}
+        onOpenSettings={handleModelSheetOpenSettings}
       />
     </KeyboardAvoidingView>
   );
 }
 
-function AssistantTurnView({
+const UserTurnView = memo(function UserTurnView({
+  content,
+  styles,
+}: {
+  content: string;
+  styles: ReturnType<typeof createStyles>;
+}): JSX.Element {
+  return (
+    <View style={styles.userRow}>
+      <View style={styles.userBubble}>
+        <Text selectable style={[styles.userText, { textAlign: alignFor(content) }]}>
+          {content}
+        </Text>
+      </View>
+    </View>
+  );
+});
+
+const AssistantTurnView = memo(function AssistantTurnView({
   texts,
   steps,
   liveSteps,
@@ -686,7 +836,7 @@ function AssistantTurnView({
       </View>
     </View>
   );
-}
+});
 
 function createStyles(theme: ThemeTokens) {
   return StyleSheet.create({

@@ -9,7 +9,7 @@
  * fills and conflicts are shown as information — fills always apply
  * fill-blanks-only, conflicts keep this device's values.
  */
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { JSX } from 'react';
 import {
   ActivityIndicator,
@@ -36,6 +36,7 @@ import {
 } from '../library/syncClient';
 import type {
   MetaFill,
+  MetaMergeEntry,
   SkippedFile,
   SyncPlan,
   SyncProgress,
@@ -129,8 +130,9 @@ function ProgressFill({ percent, styles }: { percent: number; styles: ReturnType
 }
 
 /** One selectable file in the preview; its check pops on toggle. */
-function SyncCheckRow({
+const SyncCheckRow = memo(function SyncCheckRow({
   checked,
+  sha,
   onToggle,
   name,
   meta,
@@ -138,7 +140,8 @@ function SyncCheckRow({
   styles,
 }: {
   checked: boolean;
-  onToggle: () => void;
+  sha: string;
+  onToggle: (sha: string) => void;
   name: string;
   meta: string;
   delay: number;
@@ -151,7 +154,7 @@ function SyncCheckRow({
       <Pressable
         accessibilityRole="checkbox"
         accessibilityState={{ checked }}
-        onPress={onToggle}
+        onPress={() => onToggle(sha)}
         style={({ pressed }) => [styles.checkRow, pressed ? styles.checkRowPressed : null]}
       >
         <View style={[styles.checkBox, checked ? styles.checkBoxChecked : null]}>
@@ -170,7 +173,46 @@ function SyncCheckRow({
       </Pressable>
     </FadeRise>
   );
-}
+});
+
+/** One metadata-fill entry in the preview. */
+const SyncMetaRow = memo(function SyncMetaRow({
+  entry,
+  delay,
+  styles,
+}: {
+  entry: MetaMergeEntry;
+  delay: number;
+  styles: ReturnType<typeof createStyles>;
+}): JSX.Element {
+  const toLocalLabels = fillFieldLabels(entry.toLocal);
+  const toRemoteLabels = fillFieldLabels(entry.toRemote);
+  return (
+    <FadeRise delay={delay} rise={8}>
+      <View style={styles.metaEntry}>
+        <Text style={styles.metaName} numberOfLines={2}>
+          {entry.name}
+        </Text>
+        {toLocalLabels.length > 0 ? (
+          <Text style={styles.metaLine}>
+            از رایانه روی این گوشی پر می‌شود: {toLocalLabels.join('، ')}
+          </Text>
+        ) : null}
+        {toRemoteLabels.length > 0 ? (
+          <Text style={styles.metaLine}>
+            از این گوشی روی رایانه پر می‌شود: {toRemoteLabels.join('، ')}
+          </Text>
+        ) : null}
+        {entry.conflicts.map((conflict) => (
+          <Text key={conflict.field} style={styles.conflictLine}>
+            تضاد در {FIELD_FA[conflict.field]}: «{persianDigits(conflict.localValue)}»
+            این گوشی می‌ماند، نه «{persianDigits(conflict.remoteValue)}» رایانه.
+          </Text>
+        ))}
+      </View>
+    </FadeRise>
+  );
+});
 
 export function SyncScreen(props: SyncScreenProps): JSX.Element {
   const { theme } = useTheme();
@@ -208,6 +250,65 @@ export function SyncScreen(props: SyncScreenProps): JSX.Element {
     setShowAllMeta(false);
     setShowAllSkipped(false);
   }, [phase]);
+
+  const previewPlan = phase.kind === 'preview' ? phase.plan : null;
+  const visibleDownloads = useMemo(
+    () => (previewPlan ? (showAllDownloads ? previewPlan.downloads : previewPlan.downloads.slice(0, PREVIEW_RENDER_LIMIT)) : []),
+    [previewPlan, showAllDownloads],
+  );
+  const visibleUploads = useMemo(
+    () => (previewPlan ? (showAllUploads ? previewPlan.uploads : previewPlan.uploads.slice(0, PREVIEW_RENDER_LIMIT)) : []),
+    [previewPlan, showAllUploads],
+  );
+  const visibleMetadata = useMemo(
+    () => (previewPlan ? (showAllMeta ? previewPlan.metadata : previewPlan.metadata.slice(0, PREVIEW_RENDER_LIMIT)) : []),
+    [previewPlan, showAllMeta],
+  );
+  const visibleSkipped = useMemo(
+    () => (previewPlan ? (showAllSkipped ? previewPlan.skipped : previewPlan.skipped.slice(0, PREVIEW_RENDER_LIMIT)) : []),
+    [previewPlan, showAllSkipped],
+  );
+  const selectedDownloads = useMemo(
+    () => (previewPlan ? previewPlan.downloads.filter((d) => checkedDownloads.has(d.sha256)) : []),
+    [previewPlan, checkedDownloads],
+  );
+  const selectedUploads = useMemo(
+    () => (previewPlan ? previewPlan.uploads.filter((u) => checkedUploads.has(u.sha256)) : []),
+    [previewPlan, checkedUploads],
+  );
+  const downloadBytes = useMemo(
+    () => selectedDownloads.reduce((sum, d) => sum + d.size, 0),
+    [selectedDownloads],
+  );
+  const uploadBytes = useMemo(
+    () => selectedUploads.reduce((sum, u) => sum + u.size, 0),
+    [selectedUploads],
+  );
+  const metaWork = previewPlan ? previewPlan.metaToLocalCount + previewPlan.metaToRemoteCount : 0;
+  const hasMetaEntries = useMemo(
+    () =>
+      previewPlan
+        ? previewPlan.metadata.some((m) => !fillIsEmpty(m.toLocal) || !fillIsEmpty(m.toRemote) || m.conflicts.length > 0)
+        : false,
+    [previewPlan],
+  );
+  const downloadMetaBySha = useMemo(() => {
+    const map = new Map<string, string>();
+    if (previewPlan) {
+      for (const item of previewPlan.downloads) {
+        const subjectText = item.remote.subject ? `درس: ${item.remote.subject}` : null;
+        map.set(item.sha256, subjectText ? `${formatBytes(item.size)} · ${subjectText}` : formatBytes(item.size));
+      }
+    }
+    return map;
+  }, [previewPlan]);
+  const uploadMetaBySha = useMemo(() => {
+    const map = new Map<string, string>();
+    if (previewPlan) {
+      for (const item of previewPlan.uploads) map.set(item.sha256, formatBytes(item.size));
+    }
+    return map;
+  }, [previewPlan]);
 
   const normalizedAddress = parseSyncAddress(address);
 
@@ -267,16 +368,22 @@ export function SyncScreen(props: SyncScreenProps): JSX.Element {
     }
   };
 
-  const toggle = (
-    checked: ReadonlySet<string>,
-    setChecked: (next: ReadonlySet<string>) => void,
-    sha: string,
-  ): void => {
-    const next = new Set(checked);
-    if (next.has(sha)) next.delete(sha);
-    else next.add(sha);
-    setChecked(next);
-  };
+  const toggleDownload = useCallback((sha: string): void => {
+    setCheckedDownloads((prev) => {
+      const next = new Set(prev);
+      if (next.has(sha)) next.delete(sha);
+      else next.add(sha);
+      return next;
+    });
+  }, []);
+  const toggleUpload = useCallback((sha: string): void => {
+    setCheckedUploads((prev) => {
+      const next = new Set(prev);
+      if (next.has(sha)) next.delete(sha);
+      else next.add(sha);
+      return next;
+    });
+  }, []);
 
   const doExecute = async (plan: SyncPlan): Promise<void> => {
     const selection: SyncSelection = {
@@ -410,15 +517,6 @@ export function SyncScreen(props: SyncScreenProps): JSX.Element {
 
   if (phase.kind === 'preview') {
     const { plan } = phase;
-    const visibleDownloads = showAllDownloads ? plan.downloads : plan.downloads.slice(0, PREVIEW_RENDER_LIMIT);
-    const visibleUploads = showAllUploads ? plan.uploads : plan.uploads.slice(0, PREVIEW_RENDER_LIMIT);
-    const visibleMetadata = showAllMeta ? plan.metadata : plan.metadata.slice(0, PREVIEW_RENDER_LIMIT);
-    const visibleSkipped = showAllSkipped ? plan.skipped : plan.skipped.slice(0, PREVIEW_RENDER_LIMIT);
-    const selectedDownloads = plan.downloads.filter((d) => checkedDownloads.has(d.sha256));
-    const selectedUploads = plan.uploads.filter((u) => checkedUploads.has(u.sha256));
-    const downloadBytes = selectedDownloads.reduce((sum, d) => sum + d.size, 0);
-    const uploadBytes = selectedUploads.reduce((sum, u) => sum + u.size, 0);
-    const metaWork = plan.metaToLocalCount + plan.metaToRemoteCount;
     const nothingToDo = selectedDownloads.length + selectedUploads.length === 0 && metaWork === 0;
     const buttonLabel =
       selectedDownloads.length + selectedUploads.length > 0
@@ -456,20 +554,18 @@ export function SyncScreen(props: SyncScreenProps): JSX.Element {
                 مجموع {formatBytes(downloadBytes)})
               </Text>
               <View style={styles.card}>
-                {visibleDownloads.map((item, index) => {
-                  const subjectText = item.remote.subject ? `درس: ${item.remote.subject}` : null;
-                  return (
-                    <SyncCheckRow
-                      key={item.sha256}
-                      delay={Math.min(index, 8) * 35}
-                      checked={checkedDownloads.has(item.sha256)}
-                      onToggle={() => toggle(checkedDownloads, setCheckedDownloads, item.sha256)}
-                      name={item.name}
-                      meta={subjectText ? `${formatBytes(item.size)} · ${subjectText}` : formatBytes(item.size)}
-                      styles={styles}
-                    />
-                  );
-                })}
+                {visibleDownloads.map((item, index) => (
+                  <SyncCheckRow
+                    key={item.sha256}
+                    delay={Math.min(index, 8) * 35}
+                    checked={checkedDownloads.has(item.sha256)}
+                    sha={item.sha256}
+                    onToggle={toggleDownload}
+                    name={item.name}
+                    meta={downloadMetaBySha.get(item.sha256) ?? ''}
+                    styles={styles}
+                  />
+                ))}
                 {!showAllDownloads && plan.downloads.length > PREVIEW_RENDER_LIMIT ? (
                   <Pressable
                     accessibilityRole="button"
@@ -497,9 +593,10 @@ export function SyncScreen(props: SyncScreenProps): JSX.Element {
                     key={item.sha256}
                     delay={Math.min(index, 8) * 35}
                     checked={checkedUploads.has(item.sha256)}
-                    onToggle={() => toggle(checkedUploads, setCheckedUploads, item.sha256)}
+                    sha={item.sha256}
+                    onToggle={toggleUpload}
                     name={item.name}
-                    meta={formatBytes(item.size)}
+                    meta={uploadMetaBySha.get(item.sha256) ?? ''}
                     styles={styles}
                   />
                 ))}
@@ -518,41 +615,18 @@ export function SyncScreen(props: SyncScreenProps): JSX.Element {
             </FadeRise>
           ) : null}
 
-          {plan.metadata.some(
-            (m) => !fillIsEmpty(m.toLocal) || !fillIsEmpty(m.toRemote) || m.conflicts.length > 0,
-          ) ? (
+          {hasMetaEntries ? (
             <FadeRise delay={240}>
               <Text style={styles.sectionTitle}>تکمیل اطلاعات فایل‌های مشترک</Text>
               <View style={styles.card}>
-                {visibleMetadata.map((entry, index) => {
-                  const toLocalLabels = fillFieldLabels(entry.toLocal);
-                  const toRemoteLabels = fillFieldLabels(entry.toRemote);
-                  return (
-                    <FadeRise key={entry.sha256} delay={Math.min(index, 8) * 35} rise={8}>
-                      <View style={styles.metaEntry}>
-                        <Text style={styles.metaName} numberOfLines={2}>
-                          {entry.name}
-                        </Text>
-                        {toLocalLabels.length > 0 ? (
-                          <Text style={styles.metaLine}>
-                            از رایانه روی این گوشی پر می‌شود: {toLocalLabels.join('، ')}
-                          </Text>
-                        ) : null}
-                        {toRemoteLabels.length > 0 ? (
-                          <Text style={styles.metaLine}>
-                            از این گوشی روی رایانه پر می‌شود: {toRemoteLabels.join('، ')}
-                          </Text>
-                        ) : null}
-                        {entry.conflicts.map((conflict) => (
-                          <Text key={conflict.field} style={styles.conflictLine}>
-                            تضاد در {FIELD_FA[conflict.field]}: «{persianDigits(conflict.localValue)}»
-                            این گوشی می‌ماند، نه «{persianDigits(conflict.remoteValue)}» رایانه.
-                          </Text>
-                        ))}
-                      </View>
-                    </FadeRise>
-                  );
-                })}
+                {visibleMetadata.map((entry, index) => (
+                  <SyncMetaRow
+                    key={entry.sha256}
+                    entry={entry}
+                    delay={Math.min(index, 8) * 35}
+                    styles={styles}
+                  />
+                ))}
                 {!showAllMeta && plan.metadata.length > PREVIEW_RENDER_LIMIT ? (
                   <Pressable
                     accessibilityRole="button"
