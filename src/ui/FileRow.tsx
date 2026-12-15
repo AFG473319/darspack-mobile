@@ -5,7 +5,8 @@
  * like lines in a notebook; the file's kind shows as a short coloured
  * spine at the start edge rather than a badge nobody needs to read.
  * Rows rise in with a capped stagger, scale slightly toward the finger
- * when pressed, and the selection check pops in.
+ * when pressed, and the selection check pops in over a tint that fades
+ * in and back out with the selection instead of switching in one frame.
  */
 import { useMemo, useRef } from 'react';
 import type { JSX } from 'react';
@@ -15,7 +16,7 @@ import { formatBytes } from '../core/format';
 import { persianDigits } from '../core/normalize';
 import type { LibraryFile } from '../core/types';
 import type { FileIssueKind } from '../core/dedupe';
-import { useEnter, usePop } from './motion';
+import { useActiveFade, useEnter, usePop } from './motion';
 import { useTheme } from './ThemeContext';
 import type { ThemeTokens } from './theme';
 
@@ -50,6 +51,11 @@ export function FileRow({ file, issueKind, index = 0, selected = false, onPress,
   const styles = useMemo(() => createStyles(theme), [theme]);
   const enter = useEnter(Math.min(index, 8) * 35);
   const checkPop = usePop(selected);
+  const selectedFade = useActiveFade(selected, { enterMs: 160, exitMs: 190 });
+  const rowBackground = selectedFade.value.interpolate({
+    inputRange: [0, 1],
+    outputRange: [theme.background, theme.accentDim],
+  });
   const pressScale = useRef(new Animated.Value(1)).current;
 
   const metaText = [file.subject ?? 'بدون درس', positionText(file), formatBytes(file.size)]
@@ -59,7 +65,10 @@ export function FileRow({ file, issueKind, index = 0, selected = false, onPress,
 
   return (
     <Animated.View
-      style={[enter, { transform: [...enter.transform, { scale: pressScale }] }]}
+      style={[
+        enter,
+        { transform: [...enter.transform, { scale: pressScale }], backgroundColor: rowBackground },
+      ]}
       onLayout={(event) => onRowLayout?.(event.nativeEvent.layout.height)}
     >
       <Pressable
@@ -83,11 +92,7 @@ export function FileRow({ file, issueKind, index = 0, selected = false, onPress,
             useNativeDriver: true,
           }).start()
         }
-        style={({ pressed }) => [
-          styles.row,
-          pressed ? styles.rowPressed : null,
-          selected ? styles.rowSelected : null,
-        ]}
+        style={({ pressed }) => [styles.row, pressed ? styles.rowPressed : null]}
       >
         <View style={[styles.spine, badgeColor ? { backgroundColor: badgeColor } : null]} />
         <View style={styles.main}>
@@ -102,8 +107,8 @@ export function FileRow({ file, issueKind, index = 0, selected = false, onPress,
             {file.available ? null : <Text style={styles.missing}>در دسترس نیست</Text>}
           </View>
         </View>
-        {selected ? (
-          <Animated.View style={[styles.checkBadge, checkPop]}>
+        {selectedFade.present ? (
+          <Animated.View style={[styles.checkBadge, checkPop, { opacity: selectedFade.value }]}>
             <Check size={13} color={theme.onAccent} strokeWidth={3} />
           </Animated.View>
         ) : null}
@@ -117,7 +122,6 @@ function createStyles(theme: ThemeTokens) {
     row: {
       flexDirection: 'row-reverse',
       alignItems: 'stretch',
-      backgroundColor: theme.background,
       borderBottomColor: theme.borderSoft,
       borderBottomWidth: 1,
       paddingHorizontal: theme.spacing.lg,
@@ -126,9 +130,6 @@ function createStyles(theme: ThemeTokens) {
     },
     rowPressed: {
       backgroundColor: theme.surface2,
-    },
-    rowSelected: {
-      backgroundColor: theme.accentDim,
     },
     spine: {
       width: 3,
