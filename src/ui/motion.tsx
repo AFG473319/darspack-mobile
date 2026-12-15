@@ -22,6 +22,16 @@ import { useTheme } from './ThemeContext';
 
 const ENTRANCE_MS = 260;
 
+/**
+ * Spring shared by the section switch pill and the home-section
+ * layers, so the pill travel and the content move land together.
+ */
+export const SECTION_SPRING = {
+  stiffness: 300,
+  damping: 24,
+  mass: 0.85,
+} as const;
+
 export function useReducedMotion(): boolean {
   const [reduced, setReduced] = useState(false);
   useEffect(() => {

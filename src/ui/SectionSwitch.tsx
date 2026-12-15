@@ -1,20 +1,25 @@
 /**
  * Top-level section switch (کتابخانه / برنامه‌ریزی) shown at the top
- * of both home sections. The active segment's pill slides between
- * the two halves when the section changes. The planner segment
+ * of both home sections. The active segment's pill springs between
+ * the two halves when the section changes, and each segment's icon
+ * and label colors ride the same progress value, so they reach
+ * their active colors as the pill arrives. The planner segment
  * carries a small badge with the number of overdue and due-today
  * tasks.
  */
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { JSX } from 'react';
-import { Animated, Easing, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Animated, Pressable, StyleSheet, Text, View } from 'react-native';
 import { BookOpen, CalendarDays } from 'lucide-react-native';
 import { persianDigits } from '../core/normalize';
-import { useReducedMotion } from './motion';
+import { SECTION_SPRING, useReducedMotion } from './motion';
 import { useTheme } from './ThemeContext';
 import type { ThemeTokens } from './theme';
 
 export type HomeSection = 'library' | 'planner';
+
+/** Total surface height: the 44dp segment plus the root's vertical padding. */
+export const SECTION_SWITCH_HEIGHT = 52;
 
 export interface SectionSwitchProps {
   active: HomeSection;
@@ -37,11 +42,12 @@ export function SectionSwitch({ active, onSelect, plannerBadge = 0 }: SectionSwi
       progress.setValue(toValue);
       return undefined;
     }
-    const animation = Animated.timing(progress, {
+    // JS driver: the label/icon color interpolations below ride
+    // the same value as the pill travel.
+    const animation = Animated.spring(progress, {
       toValue,
-      duration: 260,
-      easing: Easing.out(Easing.cubic),
-      useNativeDriver: true,
+      ...SECTION_SPRING,
+      useNativeDriver: false,
     });
     animation.start();
     return () => animation.stop();
@@ -57,6 +63,17 @@ export function SectionSwitch({ active, onSelect, plannerBadge = 0 }: SectionSwi
 
   const segment = (section: HomeSection, label: string, Icon: typeof BookOpen, badge: number): JSX.Element => {
     const isActive = active === section;
+    // 0 while this segment is inactive, 1 once active; colors and
+    // the icon crossfade follow it, in step with the pill.
+    const amount =
+      section === 'planner'
+        ? progress.interpolate({ inputRange: [0, 1], outputRange: [0, 1], extrapolate: 'clamp' })
+        : progress.interpolate({ inputRange: [0, 1], outputRange: [1, 0], extrapolate: 'clamp' });
+    const labelColor = amount.interpolate({
+      inputRange: [0, 1],
+      outputRange: [theme.muted, theme.onAccent],
+      extrapolate: 'clamp',
+    });
     return (
       <Pressable
         accessibilityRole="button"
@@ -65,8 +82,17 @@ export function SectionSwitch({ active, onSelect, plannerBadge = 0 }: SectionSwi
         onPress={() => onSelect(section)}
         style={styles.segment}
       >
-        <Icon size={17} color={isActive ? theme.onAccent : theme.muted} strokeWidth={2} />
-        <Text style={[styles.segmentText, isActive ? styles.segmentTextActive : null]}>{label}</Text>
+        <View style={styles.iconStack}>
+          <Icon size={17} color={theme.muted} strokeWidth={2} />
+          <Animated.View style={[styles.iconStackLayer, { opacity: amount }]}>
+            <Icon size={17} color={theme.onAccent} strokeWidth={2} />
+          </Animated.View>
+        </View>
+        <Animated.Text
+          style={[styles.segmentText, isActive ? styles.segmentTextActive : null, { color: labelColor }]}
+        >
+          {label}
+        </Animated.Text>
         {badge > 0 ? (
           <View style={[styles.badge, isActive ? styles.badgeActive : null]}>
             <Text style={styles.badgeText}>{persianDigits(String(badge))}</Text>
@@ -130,8 +156,18 @@ function createStyles(theme: ThemeTokens) {
       lineHeight: 23,
     },
     segmentTextActive: {
-      color: theme.onAccent,
       fontFamily: theme.font.bold,
+    },
+    iconStack: {
+      width: 17,
+      height: 17,
+    },
+    iconStackLayer: {
+      position: 'absolute',
+      top: 0,
+      left: 0,
+      right: 0,
+      bottom: 0,
     },
     badge: {
       minWidth: 20,

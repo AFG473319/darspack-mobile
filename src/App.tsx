@@ -12,7 +12,7 @@
  */
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { JSX } from 'react';
-import { ActivityIndicator, Alert, Animated, BackHandler, Pressable, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Alert, Animated, BackHandler, Easing, Keyboard, Pressable, StyleSheet, Text, View } from 'react-native';
 import { useFonts } from 'expo-font';
 import { StatusBar } from 'expo-status-bar';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
@@ -140,7 +140,9 @@ import { OnboardingScreen } from './ui/OnboardingScreen';
 import { PlannerScreen } from './ui/PlannerScreen';
 import { TaskFormScreen } from './ui/TaskFormScreen';
 import { TrashScreen } from './ui/TrashScreen';
-import { FadeRise } from './ui/motion';
+import { FadeRise, SECTION_SPRING, useReducedMotion } from './ui/motion';
+import { SectionSwitch } from './ui/SectionSwitch';
+import type { HomeSection } from './ui/SectionSwitch';
 import { ThemeProvider, useTheme } from './ui/ThemeContext';
 import { isLightPalette } from './ui/theme';
 import type { ThemeTokens } from './ui/theme';
@@ -260,9 +262,12 @@ function AppShell(): JSX.Element {
 
   const learned = useMemo(() => loadHintsFromVotes(hintVotes), [hintVotes]);
 
-  // Screen transition: fade + slight rise on every screen change;
-  // switching between the two home sections slides sideways instead
-  // (into the planner from the left, back to the library from the right).
+  // Screen transition: fade + slight rise on every screen change.
+  // Switching between the two home sections is handled separately
+  // below: both sections stay mounted as layers and cross-move on
+  // one spring (into the planner from the left, back to the
+  // library from the right), under one shared section switch.
+  const reducedMotion = useReducedMotion();
   const screenAnim = useRef(new Animated.Value(1)).current;
   const prevScreenNameRef = useRef<Screen['name']>(screen.name);
   const [enterFrom, setEnterFrom] = useState({ x: 0, y: 12 });
@@ -280,16 +285,108 @@ function AppShell(): JSX.Element {
     const cur = screen.name;
     const isSectionSwitch =
       (prev === 'home' && cur === 'planner') || (prev === 'planner' && cur === 'home');
-    const fromX = prev === 'home' && cur === 'planner' ? -56 : prev === 'planner' && cur === 'home' ? 56 : 0;
     prevScreenNameRef.current = cur;
-    setEnterFrom({ x: fromX, y: isSectionSwitch ? 0 : 12 });
+    if (isSectionSwitch || reducedMotion) {
+      // The section spring drives home ⇄ planner; with reduced
+      // motion every screen simply appears in its final state.
+      screenAnim.setValue(1);
+      return undefined;
+    }
+    setEnterFrom({ x: 0, y: 12 });
     screenAnim.setValue(0);
-    Animated.timing(screenAnim, {
+    const animation = Animated.timing(screenAnim, {
       toValue: 1,
-      duration: isSectionSwitch ? 280 : 220,
+      duration: 220,
+      easing: Easing.out(Easing.cubic),
       useNativeDriver: true,
-    }).start();
-  }, [screenKey, screenAnim]);
+    });
+    animation.start();
+    return () => animation.stop();
+  }, [screenKey, screenAnim, reducedMotion]);
+
+  // Home-section layers: 0 = library, 1 = planner. The outgoing
+  // layer drifts a little in the travel direction and fades first;
+  // the incoming layer starts offset on the side it arrives from,
+  // slightly scaled down, and settles as it fades in. The planner
+  // layer mounts on first visit so its rows are not built upfront.
+  const sectionProgress = useRef(new Animated.Value(0)).current;
+  const [plannerVisited, setPlannerVisited] = useState(false);
+  const [sectionSwitchTop, setSectionSwitchTop] = useState<number | null>(null);
+  useEffect(() => {
+    if (screen.name !== 'home' && screen.name !== 'planner') return undefined;
+    // A focused search field in the layer being left must not keep
+    // the keyboard up over the incoming section.
+    Keyboard.dismiss();
+    if (screen.name === 'planner') setPlannerVisited(true);
+    const toValue = screen.name === 'planner' ? 1 : 0;
+    if (reducedMotion) {
+      sectionProgress.setValue(toValue);
+      return undefined;
+    }
+    const animation = Animated.spring(sectionProgress, {
+      toValue,
+      ...SECTION_SPRING,
+      useNativeDriver: true,
+    });
+    animation.start();
+    return () => animation.stop();
+  }, [screen.name, reducedMotion, sectionProgress]);
+  const libraryLayerStyle = useMemo(
+    () => ({
+      opacity: sectionProgress.interpolate({
+        inputRange: [0, 0.45],
+        outputRange: [1, 0],
+        extrapolate: 'clamp' as const,
+      }),
+      transform: [
+        {
+          translateX: sectionProgress.interpolate({
+            inputRange: [0, 1],
+            outputRange: [0, 44],
+            extrapolate: 'clamp' as const,
+          }),
+        },
+        {
+          scale: sectionProgress.interpolate({
+            inputRange: [0, 1],
+            outputRange: [1, 0.985],
+            extrapolate: 'clamp' as const,
+          }),
+        },
+      ],
+    }),
+    [sectionProgress],
+  );
+  const plannerLayerStyle = useMemo(
+    () => ({
+      opacity: sectionProgress.interpolate({
+        inputRange: [0.35, 1],
+        outputRange: [0, 1],
+        extrapolate: 'clamp' as const,
+      }),
+      transform: [
+        {
+          translateX: sectionProgress.interpolate({
+            inputRange: [0, 1],
+            outputRange: [-64, 0],
+            extrapolate: 'clamp' as const,
+          }),
+        },
+        {
+          scale: sectionProgress.interpolate({
+            inputRange: [0, 1],
+            outputRange: [0.97, 1],
+            extrapolate: 'clamp' as const,
+          }),
+        },
+      ],
+    }),
+    [sectionProgress],
+  );
+  const selectSection = (section: HomeSection): void => {
+    Keyboard.dismiss();
+    setScreen(section === 'planner' ? { name: 'planner' } : { name: 'home' });
+  };
 
   // Import progress bar fill eases toward the latest done/total.
   const importBarAnim = useRef(new Animated.Value(0)).current;
@@ -2219,23 +2316,6 @@ function AppShell(): JSX.Element {
             onShare={handleShareFile}
             onSaveToDownloads={handleSaveToDownloads}
           />
-        ) : screen.name === 'planner' ? (
-          <PlannerScreen
-            tasks={taskStore.tasks}
-            todayKey={todayKey}
-            plannerBadge={plannerBadge}
-            onOpenLibrary={() => setScreen({ name: 'home' })}
-            onOpenTrash={() => setScreen({ name: 'trash' })}
-            onOpenSettings={() => {
-              settingsOriginRef.current = 'planner';
-              setScreen({ name: 'settings' });
-            }}
-            onAddTask={() => setScreen({ name: 'taskNew' })}
-            onEditTask={(task) => setScreen({ name: 'taskEdit', id: task.id })}
-            onToggleTask={(task, done) => handleToggleTask(task.id, done)}
-            onDeleteTask={(task) => handleDeleteTask(task.id)}
-            trashCount={trashedFiles.length}
-          />
         ) : screen.name === 'taskNew' ? (
           <TaskFormScreen
             initial={{ title: '', note: '', dueDate: null, plannedAt: null }}
@@ -2250,28 +2330,79 @@ function AppShell(): JSX.Element {
             onBack={goBack}
           />
         ) : (
-          <LibraryScreen
-            files={activeFiles}
-            issues={issues}
-            trashCount={trashedFiles.length}
-            busy={busy}
-            onAddFiles={handleAddFiles}
-            onAddFolder={handleAddFolder}
-            onOpenTrash={() => setScreen({ name: 'trash' })}
-            onOpenSettings={() => {
-              settingsOriginRef.current = 'home';
-              setScreen({ name: 'settings' });
-            }}
-            onOpenAiChat={createAiChat}
-            onOpenPlanner={() => setScreen({ name: 'planner' })}
-            plannerBadge={plannerBadge}
-            onSelectFile={(file) => setScreen({ name: 'detail', id: file.id })}
-            onRevalidate={handleRevalidate}
-            onBulkEdit={(ids) => setScreen({ name: 'bulkEdit', ids })}
-            onBulkTrash={handleBulkTrash}
-            onCancelImport={handleCancelImport}
-            importCancelling={importCancelling}
-          />
+          <View style={styles.sectionPager}>
+            <Animated.View
+              style={[styles.sectionLayer, libraryLayerStyle]}
+              pointerEvents={screen.name === 'home' ? 'auto' : 'none'}
+              accessibilityElementsHidden={screen.name !== 'home'}
+              importantForAccessibility={screen.name === 'home' ? 'auto' : 'no-hide-descendants'}
+            >
+              <LibraryScreen
+                files={activeFiles}
+                issues={issues}
+                trashCount={trashedFiles.length}
+                busy={busy}
+                onAddFiles={handleAddFiles}
+                onAddFolder={handleAddFolder}
+                onOpenTrash={() => setScreen({ name: 'trash' })}
+                onOpenSettings={() => {
+                  settingsOriginRef.current = 'home';
+                  setScreen({ name: 'settings' });
+                }}
+                onOpenAiChat={createAiChat}
+                onOpenPlanner={() => setScreen({ name: 'planner' })}
+                plannerBadge={plannerBadge}
+                onSelectFile={(file) => setScreen({ name: 'detail', id: file.id })}
+                onRevalidate={handleRevalidate}
+                onBulkEdit={(ids) => setScreen({ name: 'bulkEdit', ids })}
+                onBulkTrash={handleBulkTrash}
+                onCancelImport={handleCancelImport}
+                importCancelling={importCancelling}
+                active={screen.name === 'home'}
+                hideSectionSwitch
+                onSectionSwitchLayout={(y) => setSectionSwitchTop(y)}
+              />
+            </Animated.View>
+            <Animated.View
+              style={[styles.sectionLayer, plannerLayerStyle]}
+              pointerEvents={screen.name === 'planner' ? 'auto' : 'none'}
+              accessibilityElementsHidden={screen.name !== 'planner'}
+              importantForAccessibility={screen.name === 'planner' ? 'auto' : 'no-hide-descendants'}
+            >
+              {plannerVisited ? (
+                <PlannerScreen
+                  tasks={taskStore.tasks}
+                  todayKey={todayKey}
+                  plannerBadge={plannerBadge}
+                  onOpenLibrary={() => setScreen({ name: 'home' })}
+                  onOpenTrash={() => setScreen({ name: 'trash' })}
+                  onOpenSettings={() => {
+                    settingsOriginRef.current = 'planner';
+                    setScreen({ name: 'settings' });
+                  }}
+                  onAddTask={() => setScreen({ name: 'taskNew' })}
+                  onEditTask={(task) => setScreen({ name: 'taskEdit', id: task.id })}
+                  onToggleTask={(task, done) => handleToggleTask(task.id, done)}
+                  onDeleteTask={(task) => handleDeleteTask(task.id)}
+                  trashCount={trashedFiles.length}
+                  hideSectionSwitch
+                  onSectionSwitchLayout={(y) => setSectionSwitchTop(y)}
+                />
+              ) : null}
+            </Animated.View>
+            {sectionSwitchTop !== null ? (
+              <View
+                style={[styles.sectionSwitchMount, { top: sectionSwitchTop }]}
+                pointerEvents="box-none"
+              >
+                <SectionSwitch
+                  active={screen.name === 'planner' ? 'planner' : 'library'}
+                  onSelect={selectSection}
+                  plannerBadge={plannerBadge}
+                />
+              </View>
+            ) : null}
+          </View>
         )}
         </Animated.View>
         {aiPinOpen ? (
@@ -2375,6 +2506,25 @@ function createStyles(theme: ThemeTokens) {
   root: {
     flex: 1,
     backgroundColor: theme.background,
+  },
+  sectionPager: {
+    flex: 1,
+    backgroundColor: theme.background,
+    overflow: 'hidden',
+  },
+  sectionLayer: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    bottom: 0,
+  },
+  sectionSwitchMount: {
+    position: 'absolute',
+    left: theme.spacing.lg,
+    right: theme.spacing.lg,
+    zIndex: 10,
+    elevation: 10,
   },
   loading: {
     flex: 1,
