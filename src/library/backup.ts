@@ -18,12 +18,43 @@
 import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate';
 import { parseCatalog, serializeCatalog } from './catalog';
 import type { Catalog } from './catalog';
+import { findZipEocd, parseZipCentralDirectory } from './contentText';
 import { parseTaskStore, serializeTaskStore } from '../planner/tasks';
 import type { TaskStore } from '../planner/tasks';
 import type { LibraryFile } from '../core/types';
 
 export const BACKUP_FORMAT = 'darspack-mobile-backup';
 export const BACKUP_VERSION = 1;
+
+/** Largest whole backup ZIP accepted on restore. */
+export const MAX_BACKUP_BYTES = 512 * 1024 * 1024;
+/** Largest single entry (uncompressed) allowed in a backup. */
+export const MAX_BACKUP_ENTRY_BYTES = 512 * 1024 * 1024;
+/** Largest summed uncompressed entry size allowed in a backup. */
+export const MAX_BACKUP_TOTAL_BYTES = 1024 * 1024 * 1024;
+
+const BACKUP_TOO_LARGE_MESSAGE = 'حجم پشتیبان بزرگ‌تر از حد مجاز است.';
+
+function assertEntryWithinBudget(uncompressedSize: number, runningTotal: number): void {
+  if (uncompressedSize > MAX_BACKUP_ENTRY_BYTES || runningTotal + uncompressedSize > MAX_BACKUP_TOTAL_BYTES) {
+    throw new Error(BACKUP_TOO_LARGE_MESSAGE);
+  }
+}
+
+/**
+ * Reject a set of declared entry sizes when any single entry exceeds
+ * MAX_BACKUP_ENTRY_BYTES or the summed size exceeds
+ * MAX_BACKUP_TOTAL_BYTES.
+ */
+export function assertBackupEntriesWithinBudget(
+  entries: readonly { uncompressedSize: number }[],
+): void {
+  let total = 0;
+  for (const entry of entries) {
+    assertEntryWithinBudget(entry.uncompressedSize, total);
+    total += entry.uncompressedSize;
+  }
+}
 
 export interface ParsedBackup {
   catalog: Catalog;
@@ -50,6 +81,12 @@ export async function buildBackupZip(
   const manifestFiles: BackupManifest['files'] = [];
   let included = 0;
   let missing = 0;
+  let totalBytes = 0;
+  const addEntry = (name: string, bytes: Uint8Array): void => {
+    assertEntryWithinBudget(bytes.length, totalBytes);
+    totalBytes += bytes.length;
+    entries[name] = bytes;
+  };
 
   for (const record of catalog.files) {
     const storedName = record.storedName ?? `${record.id}-file`;
@@ -58,7 +95,7 @@ export async function buildBackupZip(
       missing += 1;
       continue;
     }
-    entries[`files/${storedName}`] = bytes;
+    addEntry(`files/${storedName}`, bytes);
     manifestFiles.push({ storedName, trashed: Boolean(record.deletedAt) });
     included += 1;
   }
@@ -69,10 +106,10 @@ export async function buildBackupZip(
     createdAt: new Date().toISOString(),
     files: manifestFiles,
   };
-  entries['manifest.json'] = strToU8(JSON.stringify(manifest, null, 2));
-  entries['catalog.json'] = strToU8(serializeCatalog(catalog));
+  addEntry('manifest.json', strToU8(JSON.stringify(manifest, null, 2)));
+  addEntry('catalog.json', strToU8(serializeCatalog(catalog)));
   if (tasks) {
-    entries['tasks.json'] = strToU8(serializeTaskStore(tasks));
+    addEntry('tasks.json', strToU8(serializeTaskStore(tasks)));
   }
 
   // Level 0 (store): school PDFs are already compressed, and storing
@@ -81,12 +118,25 @@ export async function buildBackupZip(
 }
 
 export function parseBackupZip(bytes: Uint8Array): ParsedBackup {
+  if (bytes.length > MAX_BACKUP_BYTES) {
+    throw new Error(BACKUP_TOO_LARGE_MESSAGE);
+  }
+  // Reject oversized declared entries from the central directory
+  // before any decompression allocates their contents.
+  const eocd = findZipEocd(bytes, 0);
+  if (eocd) {
+    const infos = parseZipCentralDirectory(bytes.subarray(eocd.cdOffset, eocd.cdOffset + eocd.cdSize));
+    assertBackupEntriesWithinBudget(infos);
+  }
   let entries: Record<string, Uint8Array>;
   try {
     entries = unzipSync(bytes);
   } catch {
     throw new Error('این فایل یک پشتیبان خوانا نیست.');
   }
+  assertBackupEntriesWithinBudget(
+    Object.values(entries).map((data) => ({ uncompressedSize: data.length })),
+  );
 
   const manifestBytes = entries['manifest.json'];
   if (!manifestBytes) {

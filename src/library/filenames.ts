@@ -215,6 +215,22 @@ export function mimeTypeOf(name: string): string {
   return MIME_BY_EXTENSION[extensionOf(name)] ?? '';
 }
 
+/**
+ * `name` when free, otherwise the first free name with ` (2)`, ` (3)`,
+ * … inserted before the extension. Pure: existence is decided by the
+ * caller's `exists` check.
+ */
+export function uniqueExportName(name: string, exists: (candidate: string) => boolean): string {
+  if (!exists(name)) return name;
+  const dot = name.lastIndexOf('.');
+  const stem = dot > 0 ? name.slice(0, dot) : name;
+  const ext = dot > 0 ? name.slice(dot) : '';
+  for (let n = 2; ; n += 1) {
+    const candidate = `${stem} (${n})${ext}`;
+    if (!exists(candidate)) return candidate;
+  }
+}
+
 /** Append `ext` (with dot, '' allowed) when `name` has no extension. */
 export function ensureExtension(name: string, ext: string): string {
   if (extensionOf(name) || !ext) return name;

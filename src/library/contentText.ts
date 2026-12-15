@@ -7,7 +7,7 @@
  * normal (scanned page, CID-font glyph ids) and callers fall back to
  * the filename heuristic.
  */
-import { inflateSync } from 'fflate';
+import { Inflate } from 'fflate';
 
 function bytesToLatin1(bytes: Uint8Array): string {
   let out = '';
@@ -108,10 +108,72 @@ function collectParenTexts(bodyLatin1: string, chunks: string[]): number {
 const MAX_STREAM_RAW_BYTES = 512 * 1024;
 const MAX_TOTAL_STREAM_BYTES = 8 * 1024 * 1024;
 
+// Thrown from the inflate data callback to stop decompression as soon
+// as the output budget is exceeded; caught by inflateAttempt below.
+const INFLATE_BUDGET_EXCEEDED = new Error('inflate budget exceeded');
+
+interface InflateAttempt {
+  data: Uint8Array | null;
+  /** True when decompression stopped for the size budget, false for invalid input. */
+  exceeded: boolean;
+}
+
+/**
+ * Inflate `data` with a hard output budget. The streaming Inflate
+ * class invokes its callback synchronously from `push`; chunks are
+ * accumulated and decompression aborts once the total exceeds
+ * `maxBytes`. Input is also fed in slices so feeding stops between
+ * slices after an abort. Returns null on any failure.
+ */
+function inflateAttempt(data: Uint8Array, maxBytes: number): InflateAttempt {
+  if (!Number.isFinite(maxBytes) || maxBytes < 0) return { data: null, exceeded: true };
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  let exceeded = false;
+  const inflater = new Inflate((chunk) => {
+    if (exceeded) return;
+    total += chunk.length;
+    if (total > maxBytes) {
+      exceeded = true;
+      chunks.length = 0;
+      throw INFLATE_BUDGET_EXCEEDED;
+    }
+    if (chunk.length > 0) chunks.push(chunk);
+  });
+  const SLICE_BYTES = 64 * 1024;
+  try {
+    if (data.length === 0) {
+      inflater.push(data, true);
+    } else {
+      for (let offset = 0; offset < data.length; offset += SLICE_BYTES) {
+        if (exceeded) break;
+        const end = Math.min(data.length, offset + SLICE_BYTES);
+        inflater.push(data.subarray(offset, end), end === data.length);
+      }
+    }
+  } catch {
+    return { data: null, exceeded };
+  }
+  if (exceeded) return { data: null, exceeded: true };
+  const out = new Uint8Array(total);
+  let pos = 0;
+  for (const chunk of chunks) {
+    out.set(chunk, pos);
+    pos += chunk.length;
+  }
+  return { data: out, exceeded: false };
+}
+
+/** Inflate `data`, or null when decompression fails or exceeds `maxBytes` of output. */
+export function inflateCapped(data: Uint8Array, maxBytes: number): Uint8Array | null {
+  return inflateAttempt(data, maxBytes).data;
+}
+
 function pdfStreamTextFromLatin1(latin1: string, maxChars = 4000): string {
   const chunks: string[] = [];
   let total = 0;
   let scannedBytes = 0;
+  let inflatedBytes = 0;
   const streamRe = /stream[\r\n]+([\s\S]*?)[\r\n]+endstream/g;
   let match: RegExpExecArray | null;
   while ((match = streamRe.exec(latin1)) !== null) {
@@ -119,13 +181,19 @@ function pdfStreamTextFromLatin1(latin1: string, maxChars = 4000): string {
     if (rawText.length > MAX_STREAM_RAW_BYTES) continue;
     scannedBytes += rawText.length;
     if (scannedBytes > MAX_TOTAL_STREAM_BYTES) break;
+    const remaining = MAX_TOTAL_STREAM_BYTES - inflatedBytes;
+    if (remaining <= 0) break;
     const raw = latin1ToBytes(rawText);
+    const attempt = inflateAttempt(raw, remaining);
     let body: Uint8Array;
-    try {
-      body = inflateSync(raw);
-    } catch {
+    if (attempt.data) {
+      body = attempt.data;
+    } else if (attempt.exceeded) {
+      continue; // inflated size would exceed the total budget: skip the stream
+    } else {
       body = raw; // uncompressed stream, or another filter
     }
+    inflatedBytes += body.length;
     total += collectParenTexts(bytesToLatin1(body), chunks);
     if (total >= maxChars * 2) break;
   }
@@ -366,13 +434,11 @@ export function zipEntryDataOffset(localHeader: Uint8Array): number | null {
 /** Inflate one ZIP entry; null for unsupported methods or oversized ones. */
 export function inflateZipEntry(data: Uint8Array, method: number, uncompressedSize: number): Uint8Array | null {
   if (data.length > MAX_ZIP_COMPRESSED_BYTES || uncompressedSize > MAX_ZIP_ENTRY_BYTES) return null;
-  if (method === 0) return data;
+  if (method === 0) return data.length > MAX_ZIP_ENTRY_BYTES ? null : data;
   if (method !== 8) return null;
-  try {
-    return inflateSync(data);
-  } catch {
-    return null;
-  }
+  const inflated = inflateCapped(data, MAX_ZIP_ENTRY_BYTES);
+  if (!inflated || inflated.length > MAX_ZIP_ENTRY_BYTES) return null;
+  return inflated;
 }
 
 /** ZIP parts sampled for an Office extension (empty when unsupported). */

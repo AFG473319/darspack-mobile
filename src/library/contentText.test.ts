@@ -1,8 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { zipSync, strToU8 } from 'fflate';
+import { zipSync, strToU8, deflateSync } from 'fflate';
 
 import {
   findZipEocd,
+  inflateCapped,
   inflateZipEntry,
   officeSampleText,
   parseZipCentralDirectory,
@@ -117,6 +118,21 @@ describe('zip directory parsing', () => {
   });
 });
 
+describe('inflateCapped', () => {
+  it('round-trips within budget and refuses output over budget', () => {
+    const data = strToU8('hello hello hello '.repeat(200));
+    const compressed = deflateSync(data);
+    expect(inflateCapped(compressed, data.length)).toEqual(data);
+    expect(inflateCapped(compressed, data.length - 1)).toBeNull();
+    expect(inflateCapped(compressed, 0)).toBeNull();
+  });
+
+  it('handles empty output and invalid input', () => {
+    expect(inflateCapped(deflateSync(new Uint8Array(0)), 0)).toEqual(new Uint8Array(0));
+    expect(inflateCapped(new Uint8Array([0xff, 0xff, 0xff, 0xff]), 1024)).toBeNull();
+  });
+});
+
 describe('pdfStreamText bounds', () => {
   it('reads small content streams', () => {
     const bytes = latin1Bytes('%PDF\n1 0 obj <<>> stream\nBT (math chapter 3) Tj ET\nendstream');
@@ -126,6 +142,33 @@ describe('pdfStreamText bounds', () => {
   it('skips oversized streams instead of inflating them', () => {
     const pad = 'x'.repeat(600 * 1024);
     const bytes = latin1Bytes(`%PDF\n1 0 obj <<>> stream\n${pad} (سلام) Tj\nendstream`);
+    expect(pdfStreamText(bytes)).toBe('');
+  });
+
+  it('reads a small deflated stream', () => {
+    const compressed = deflateSync(strToU8('BT (deflated math) Tj ET'));
+    const head = latin1Bytes('%PDF\n1 0 obj <<>> stream\n');
+    const tail = latin1Bytes('\nendstream');
+    const bytes = new Uint8Array(head.length + compressed.length + tail.length);
+    bytes.set(head, 0);
+    bytes.set(compressed, head.length);
+    bytes.set(tail, head.length + compressed.length);
+    expect(pdfStreamText(bytes)).toContain('deflated math');
+  });
+
+  it('skips a stream whose inflated size exceeds the total budget', () => {
+    // Small on disk (highly repetitive), over 8 MiB inflated: the
+    // capped inflate must refuse it rather than scan the output.
+    const unit = '(bomb text) Tj ';
+    const body = unit.repeat(Math.ceil((9 * 1024 * 1024) / unit.length));
+    const compressed = deflateSync(strToU8(body));
+    expect(compressed.length).toBeLessThan(512 * 1024);
+    const head = latin1Bytes('%PDF\n1 0 obj <<>> stream\n');
+    const tail = latin1Bytes('\nendstream');
+    const bytes = new Uint8Array(head.length + compressed.length + tail.length);
+    bytes.set(head, 0);
+    bytes.set(compressed, head.length);
+    bytes.set(tail, head.length + compressed.length);
     expect(pdfStreamText(bytes)).toBe('');
   });
 });
