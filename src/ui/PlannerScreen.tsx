@@ -423,8 +423,8 @@ function createStyles(theme: ThemeTokens) {
       alignItems: 'flex-end',
       backgroundColor: theme.background,
       paddingHorizontal: theme.spacing.lg,
-      paddingTop: theme.spacing.md,
-      paddingBottom: theme.spacing.sm,
+      paddingTop: theme.spacing.sm,
+      paddingBottom: theme.spacing.xs,
       gap: theme.spacing.xs,
     },
     headerText: {
@@ -434,15 +434,15 @@ function createStyles(theme: ThemeTokens) {
     title: {
       color: theme.text,
       fontFamily: theme.font.bold,
-      fontSize: 25,
-      lineHeight: 40,
+      fontSize: 23,
+      lineHeight: 34,
       textAlign: 'right',
     },
     subtitle: {
       color: theme.muted,
       fontFamily: theme.font.regular,
-      fontSize: 12.5,
-      lineHeight: 21,
+      fontSize: 12,
+      lineHeight: 19,
       textAlign: 'right',
     },
     addButton: {
@@ -469,7 +469,7 @@ function createStyles(theme: ThemeTokens) {
     },
     switchMount: {
       marginHorizontal: theme.spacing.lg,
-      marginTop: theme.spacing.sm,
+      marginTop: theme.spacing.xs,
     },
     searchMount: {
       marginHorizontal: theme.spacing.lg,
