@@ -6,15 +6,24 @@
  * files stay where they were, and the count badge pops each time the
  * selection changes. Long labels are avoided — icon over a short word,
  * so every action keeps its full tap target and its label never clips.
+ *
+ * Dismissal mirrors the entrance: while `visible` is false the dock
+ * stays mounted for one short sink-and-fade and only then unmounts.
+ * The count and actions on screen during that exit are the last ones
+ * shown while visible, so clearing the selection does not blank the
+ * dock (count zero, every action greyed) mid-animation.
  */
-import { useEffect, useMemo, useRef } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { JSX } from 'react';
-import { Animated, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Animated, Easing, Pressable, StyleSheet, Text, View } from 'react-native';
 import { X } from 'lucide-react-native';
 import { persianDigits } from '../core/normalize';
-import { useEnter, useReducedMotion } from './motion';
+import { useReducedMotion } from './motion';
 import { useTheme } from './ThemeContext';
 import type { ThemeTokens } from './theme';
+
+const ENTER_MS = 260;
+const EXIT_MS = 190;
 
 export interface DockAction {
   key: string;
@@ -29,22 +38,59 @@ export interface DockAction {
 }
 
 export interface SelectionDockProps {
+  /** Whether the dock is shown; dropping it plays the exit before unmounting. */
+  visible: boolean;
   count: number;
   actions: DockAction[];
   onClose: () => void;
 }
 
-export function SelectionDock({ count, actions, onClose }: SelectionDockProps): JSX.Element {
+export function SelectionDock({ visible, count, actions, onClose }: SelectionDockProps): JSX.Element | null {
   const { theme } = useTheme();
   const styles = useMemo(() => createStyles(theme), [theme]);
-  const enter = useEnter(0, { rise: 18, scaleFrom: 0.99 });
   const reduced = useReducedMotion();
+
+  const progress = useRef(new Animated.Value(0)).current;
+  const [mounted, setMounted] = useState(visible);
+  // Last content shown while visible, replayed during the exit so the
+  // dock keeps its count and enabled actions while it sinks away.
+  const lastShownRef = useRef({ count, actions });
+  useEffect(() => {
+    if (visible) lastShownRef.current = { count, actions };
+  }, [visible, count, actions]);
+  const shownCount = visible ? count : lastShownRef.current.count;
+  const shownActions = visible ? actions : lastShownRef.current.actions;
+
+  useEffect(() => {
+    if (visible) {
+      setMounted(true);
+      progress.stopAnimation();
+      const animation = Animated.timing(progress, {
+        toValue: 1,
+        duration: reduced ? 0 : ENTER_MS,
+        easing: Easing.out(Easing.cubic),
+        useNativeDriver: true,
+      });
+      animation.start();
+      return () => animation.stop();
+    }
+    const animation = Animated.timing(progress, {
+      toValue: 0,
+      duration: reduced ? 0 : EXIT_MS,
+      easing: Easing.in(Easing.cubic),
+      useNativeDriver: true,
+    });
+    animation.start(({ finished }) => {
+      if (finished) setMounted(false);
+    });
+    return () => animation.stop();
+  }, [visible, reduced, progress]);
 
   const badgeScale = useRef(new Animated.Value(1)).current;
   // Pop once the count settles: during slide-to-select the count
   // changes continuously, and popping on every step reads as jitter.
   useEffect(() => {
-    if (reduced) return undefined;
+    if (!visible || reduced) return undefined;
     const timer = setTimeout(() => {
       badgeScale.setValue(0.75);
       Animated.spring(badgeScale, {
@@ -56,30 +102,47 @@ export function SelectionDock({ count, actions, onClose }: SelectionDockProps): 
       }).start();
     }, 220);
     return () => clearTimeout(timer);
-  }, [count, reduced, badgeScale]);
+  }, [count, visible, reduced, badgeScale]);
+
+  if (!mounted) return null;
 
   return (
-    <Animated.View style={[styles.dock, enter]} pointerEvents="box-none">
+    <Animated.View
+      style={[
+        styles.dock,
+        {
+          opacity: progress,
+          transform: [
+            { translateY: progress.interpolate({ inputRange: [0, 1], outputRange: [28, 0] }) },
+            { scale: progress.interpolate({ inputRange: [0, 1], outputRange: [0.97, 1] }) },
+          ],
+        },
+      ]}
+      pointerEvents={visible ? 'box-none' : 'none'}
+      accessibilityElementsHidden={!visible}
+      importantForAccessibility={visible ? 'auto' : 'no-hide-descendants'}
+    >
       <Pressable
         accessibilityRole="button"
         accessibilityLabel="لغو انتخاب"
+        disabled={!visible}
         onPress={onClose}
         style={({ pressed }) => [styles.closeButton, pressed ? styles.closePressed : null]}
       >
         <X size={18} color={theme.muted} strokeWidth={2.2} />
       </Pressable>
       <Animated.View style={[styles.countBadge, { transform: [{ scale: badgeScale }] }]}>
-        <Text style={styles.countBadgeText}>{persianDigits(String(count))}</Text>
+        <Text style={styles.countBadgeText}>{persianDigits(String(shownCount))}</Text>
       </Animated.View>
       <Text style={styles.countLabel}>انتخاب شده</Text>
       <View style={styles.divider} />
-      {actions.map((action) => (
+      {shownActions.map((action) => (
         <Pressable
           key={action.key}
           accessibilityRole="button"
           accessibilityLabel={action.accessibilityLabel ?? action.label}
-          accessibilityState={{ disabled: Boolean(action.disabled) }}
-          disabled={action.disabled}
+          accessibilityState={{ disabled: Boolean(action.disabled) || !visible }}
+          disabled={action.disabled || !visible}
           onPress={action.onPress}
           style={({ pressed }) => [
             styles.action,
@@ -112,7 +175,7 @@ function createStyles(theme: ThemeTokens) {
       zIndex: 10,
       left: theme.spacing.lg,
       right: theme.spacing.lg,
-      bottom: theme.spacing.lg,
+      bottom: theme.spacing.md,
       flexDirection: 'row-reverse',
       alignItems: 'center',
       gap: theme.spacing.xs,
@@ -121,7 +184,7 @@ function createStyles(theme: ThemeTokens) {
       borderWidth: 1,
       borderRadius: theme.radius.lg + 4,
       paddingHorizontal: theme.spacing.sm,
-      paddingVertical: theme.spacing.sm,
+      paddingVertical: 6,
       shadowColor: '#000000',
       shadowOpacity: 0.22,
       shadowRadius: 14,
@@ -175,7 +238,7 @@ function createStyles(theme: ThemeTokens) {
       // no spacer inflating the middle and squeezing them narrow.
       flex: 1,
       minWidth: 0,
-      minHeight: 52,
+      minHeight: 48,
       alignItems: 'center',
       justifyContent: 'center',
       gap: 3,

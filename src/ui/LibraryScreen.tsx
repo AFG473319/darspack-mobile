@@ -30,7 +30,7 @@ import type { FileIssue } from '../core/dedupe';
 import { CheckCheck, ChevronLeft, FileUp, FolderOpen, Pencil, Plus, Search, Settings as SettingsIcon, SlidersHorizontal, Sparkles, Trash2, X } from 'lucide-react-native';
 import { FileRow } from './FileRow';
 import { AnimatedPressable, FadeRise } from './motion';
-import { SectionSwitch } from './SectionSwitch';
+import { SECTION_SWITCH_HEIGHT, SectionSwitch } from './SectionSwitch';
 import { SelectionDock } from './SelectionDock';
 import { FilterSheet } from './FilterSheet';
 import type { SubjectFilter } from './FilterSheet';
@@ -64,6 +64,18 @@ export interface LibraryScreenProps {
   initialFilterOpen?: boolean;
   initialAddPanelOpen?: boolean;
   initialSelectedIds?: readonly number[];
+  /**
+   * Whether this section is the visible one. An inactive section
+   * ignores hardware back; omitted in previews (treated as active).
+   */
+  active?: boolean;
+  /**
+   * Reserve the section-switch slot without rendering the switch:
+   * the app shell draws one shared switch over both home sections.
+   */
+  hideSectionSwitch?: boolean;
+  /** Reports the reserved slot's Y offset within this screen. */
+  onSectionSwitchLayout?: (y: number) => void;
 }
 
 function fa(n: number): string {
@@ -137,6 +149,9 @@ export function LibraryScreen({
   initialFilterOpen,
   initialAddPanelOpen,
   initialSelectedIds,
+  active = true,
+  hideSectionSwitch = false,
+  onSectionSwitchLayout,
 }: LibraryScreenProps): JSX.Element {
   const { theme } = useTheme();
   const styles = useMemo(() => createStyles(theme), [theme]);
@@ -214,13 +229,13 @@ export function LibraryScreen({
   // Back with the filter sheet open only closes the sheet — it must
   // never fall through to the app-level handler and exit the app.
   useEffect(() => {
-    if (!filterOpen) return;
+    if (!filterOpen || !active) return;
     const subscription = BackHandler.addEventListener('hardwareBackPress', () => {
       setFilterOpen(false);
       return true;
     });
     return () => subscription.remove();
-  }, [filterOpen]);
+  }, [filterOpen, active]);
 
   // Multi-selection: long-press a row to enter, taps toggle. Hardware
   // back exits selection mode (never the app from here).
@@ -229,6 +244,7 @@ export function LibraryScreen({
       endScrub();
       return;
     }
+    if (!active) return undefined;
     const subscription = BackHandler.addEventListener('hardwareBackPress', () => {
       setSelectionMode(false);
       setSelectedIds(new Set());
@@ -236,7 +252,7 @@ export function LibraryScreen({
     });
     return () => subscription.remove();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selectionMode]);
+  }, [selectionMode, active]);
 
   // Prune stale ids (files trashed/edited away) so the bar never counts ghosts.
   useEffect(() => {
@@ -301,8 +317,8 @@ export function LibraryScreen({
     const scrubFiles = scrubFilesRef.current;
     if (scrubFiles.length === 0) return 0;
     const measured = [...rowHeightsRef.current.values()];
-    const fallback = measured.length > 0 ? measured.reduce((a, b) => a + b, 0) / measured.length : 88;
-    let y = theme.spacing.sm; // listContent paddingTop
+    const fallback = measured.length > 0 ? measured.reduce((a, b) => a + b, 0) / measured.length : 61;
+    let y = theme.spacing.xs; // listContent paddingTop
     for (let i = 0; i < scrubFiles.length; i += 1) {
       const h = rowHeightsRef.current.get(scrubFiles[i].id) ?? fallback;
       if (contentY < y + h) return i;
@@ -448,13 +464,20 @@ export function LibraryScreen({
         </AnimatedPressable>
       </View>
 
-      <FadeRise delay={30} style={styles.switchMount}>
-        <SectionSwitch
-          active="library"
-          onSelect={(section) => { if (section === 'planner') onOpenPlanner(); }}
-          plannerBadge={plannerBadge}
+      {hideSectionSwitch ? (
+        <View
+          style={[styles.switchMount, styles.switchSpacer]}
+          onLayout={(event) => onSectionSwitchLayout?.(event.nativeEvent.layout.y)}
         />
-      </FadeRise>
+      ) : (
+        <FadeRise delay={30} style={styles.switchMount}>
+          <SectionSwitch
+            active="library"
+            onSelect={(section) => { if (section === 'planner') onOpenPlanner(); }}
+            plannerBadge={plannerBadge}
+          />
+        </FadeRise>
+      )}
 
       {addPanelMounted ? (
         <Animated.View
@@ -672,43 +695,43 @@ export function LibraryScreen({
         onClose={() => setFilterOpen(false)}
       />
 
-      {/* Mounted last so the dock draws above the list's opaque rows. */}
-      {selectionMode ? (
-        <SelectionDock
-          count={selectedIds.size}
-          onClose={exitSelection}
-          actions={[
-            {
-              key: 'selectAll',
-              label: 'همه',
-              accessibilityLabel: 'انتخاب همه',
-              Icon: CheckCheck,
-              disabled: selectedIds.size === visibleFiles.length,
-              onPress: selectAllVisible,
+      {/* Mounted last so the dock draws above the list's opaque rows;
+          kept mounted while hidden so its dismissal can animate out. */}
+      <SelectionDock
+        visible={selectionMode}
+        count={selectedIds.size}
+        onClose={exitSelection}
+        actions={[
+          {
+            key: 'selectAll',
+            label: 'همه',
+            accessibilityLabel: 'انتخاب همه',
+            Icon: CheckCheck,
+            disabled: selectedIds.size === visibleFiles.length,
+            onPress: selectAllVisible,
+          },
+          {
+            key: 'edit',
+            label: 'ویرایش',
+            accessibilityLabel: 'ویرایش گروهی',
+            Icon: Pencil,
+            disabled: selectedIds.size === 0,
+            onPress: () => onBulkEdit([...selectedIds]),
+          },
+          {
+            key: 'trash',
+            label: 'حذف',
+            accessibilityLabel: 'انتقال به سطل زباله',
+            Icon: Trash2,
+            danger: true,
+            disabled: selectedIds.size === 0,
+            onPress: () => {
+              onBulkTrash([...selectedIds]);
+              exitSelection();
             },
-            {
-              key: 'edit',
-              label: 'ویرایش',
-              accessibilityLabel: 'ویرایش گروهی',
-              Icon: Pencil,
-              disabled: selectedIds.size === 0,
-              onPress: () => onBulkEdit([...selectedIds]),
-            },
-            {
-              key: 'trash',
-              label: 'حذف',
-              accessibilityLabel: 'انتقال به سطل زباله',
-              Icon: Trash2,
-              danger: true,
-              disabled: selectedIds.size === 0,
-              onPress: () => {
-                onBulkTrash([...selectedIds]);
-                exitSelection();
-              },
-            },
-          ]}
-        />
-      ) : null}
+          },
+        ]}
+      />
     </View>
   );
 }
@@ -724,8 +747,8 @@ function createStyles(theme: ThemeTokens) {
       alignItems: 'flex-end',
       backgroundColor: theme.background,
       paddingHorizontal: theme.spacing.lg,
-      paddingTop: theme.spacing.md,
-      paddingBottom: theme.spacing.sm,
+      paddingTop: theme.spacing.sm,
+      paddingBottom: theme.spacing.xs,
       gap: theme.spacing.xs,
     },
     headerText: {
@@ -735,15 +758,15 @@ function createStyles(theme: ThemeTokens) {
     title: {
       color: theme.text,
       fontFamily: theme.font.bold,
-      fontSize: 25,
-      lineHeight: 40,
+      fontSize: 23,
+      lineHeight: 34,
       textAlign: 'right',
     },
     subtitle: {
       color: theme.muted,
       fontFamily: theme.font.regular,
-      fontSize: 12.5,
-      lineHeight: 21,
+      fontSize: 12,
+      lineHeight: 19,
       textAlign: 'right',
     },
     iconButton: {
@@ -796,26 +819,29 @@ function createStyles(theme: ThemeTokens) {
       textAlign: 'right',
     },
     listContentSelected: {
-      paddingBottom: 120,
+      paddingBottom: 96,
     },
     listWrap: {
       flex: 1,
     },
     switchMount: {
       marginHorizontal: theme.spacing.lg,
-      marginTop: theme.spacing.sm,
+      marginTop: theme.spacing.xs,
+    },
+    switchSpacer: {
+      height: SECTION_SWITCH_HEIGHT,
     },
     searchMount: {
       marginHorizontal: theme.spacing.lg,
-      marginTop: theme.spacing.md,
+      marginTop: theme.spacing.sm,
     },
     filterMount: {
       marginHorizontal: theme.spacing.lg,
-      marginTop: theme.spacing.xs,
+      marginTop: 2,
     },
     nudgeMount: {
       marginHorizontal: theme.spacing.lg,
-      marginTop: theme.spacing.xs,
+      marginTop: 2,
     },
     addPanel: {
       backgroundColor: theme.surface,
@@ -899,7 +925,7 @@ function createStyles(theme: ThemeTokens) {
       gap: theme.spacing.sm,
       backgroundColor: theme.surface2,
       borderRadius: theme.radius.md,
-      minHeight: 54,
+      minHeight: 48,
       paddingHorizontal: theme.spacing.md,
     },
     searchInput: {
@@ -908,7 +934,7 @@ function createStyles(theme: ThemeTokens) {
       fontFamily: theme.font.regular,
       fontSize: 15.5,
       lineHeight: 26,
-      minHeight: 54,
+      minHeight: 48,
       textAlign: 'right',
       paddingVertical: theme.spacing.sm,
     },
@@ -922,7 +948,7 @@ function createStyles(theme: ThemeTokens) {
       flexDirection: 'row-reverse',
       alignItems: 'center',
       gap: theme.spacing.sm,
-      minHeight: 48,
+      minHeight: 44,
       paddingHorizontal: theme.spacing.xs,
     },
     filterBarPressed: {
@@ -957,7 +983,7 @@ function createStyles(theme: ThemeTokens) {
       textAlign: 'right',
     },
     listContent: {
-      paddingTop: theme.spacing.sm,
+      paddingTop: theme.spacing.xs,
       paddingBottom: theme.spacing.xl,
     },
     emptyBox: {

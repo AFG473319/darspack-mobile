@@ -13,6 +13,8 @@
   { "id": "detail-conflict", "palette": "dark" },
   { "id": "detail-missing", "palette": "dark" },
   { "id": "detail-minimal", "palette": "dark" },
+  { "id": "detail-downloads-notice", "palette": "dark" },
+  { "id": "detail-downloads-notice", "palette": "light" },
   { "id": "edit-filled", "palette": "dark" },
   { "id": "edit-empty", "palette": "dark" },
   { "id": "import-review", "palette": "dark" },
@@ -57,5 +59,8 @@
   { "id": "planner-populated", "palette": "light" },
   { "id": "task-form", "palette": "dark" },
   { "id": "task-form-datetime", "palette": "dark" },
-  { "id": "task-form-delete-confirm", "palette": "dark" }
+  { "id": "task-form-delete-confirm", "palette": "dark" },
+  { "id": "ai-chat-empty", "palette": "dark" },
+  { "id": "ai-chat-tier-menu", "palette": "dark" },
+  { "id": "ai-chat-model-picker", "palette": "dark" }
 ]

@@ -12,7 +12,7 @@
  */
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { JSX } from 'react';
-import { ActivityIndicator, Alert, Animated, BackHandler, Pressable, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Alert, Animated, BackHandler, Easing, Keyboard, Pressable, StyleSheet, Text, View } from 'react-native';
 import { useFonts } from 'expo-font';
 import { StatusBar } from 'expo-status-bar';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
@@ -125,6 +125,7 @@ import {
 import { runAgentTurn, type AgentEvent } from './ai/agent';
 import { loadAiChats, saveAiChats, autoTitle, settleDanglingToolCalls } from './ai/chatStore';
 import { loadApiKey, saveApiKey } from './ai/keyStore';
+import { invalidateModelCatalog } from './ai/modelCatalog';
 import { createLibraryToolExecutor, describeToolAction, type AiToolContext } from './ai/libraryTools';
 import { generateChatTitle } from './ai/providers';
 import { TOOL_MAP } from './ai/tools';
@@ -134,18 +135,23 @@ import type { ParsedBackup } from './library/backup';
 import { AiChatListScreen } from './ui/AiChatListScreen';
 import { AiChatScreen, type AiLiveTool } from './ui/AiChatScreen';
 import { AiConfirmCard, AiPinCard, confirmFallbackText } from './ui/AiConfirmCard';
+import { ltr } from './ui/bidi';
 import { BulkEditScreen } from './ui/BulkEditScreen';
+import { ConfirmSheet } from './ui/ConfirmSheet';
 import { EditScreen } from './ui/EditScreen';
 import { SettingsScreen } from './ui/SettingsScreen';
 import { SyncScreen } from './ui/SyncScreen';
 import { FileDetail } from './ui/FileDetail';
 import { ImportReviewScreen } from './ui/ImportReviewScreen';
 import { LibraryScreen } from './ui/LibraryScreen';
+import { NoticeSheet } from './ui/NoticeSheet';
 import { OnboardingScreen } from './ui/OnboardingScreen';
 import { PlannerScreen } from './ui/PlannerScreen';
 import { TaskFormScreen } from './ui/TaskFormScreen';
 import { TrashScreen } from './ui/TrashScreen';
-import { FadeRise } from './ui/motion';
+import { FadeRise, SECTION_SPRING, useReducedMotion } from './ui/motion';
+import { SectionSwitch } from './ui/SectionSwitch';
+import type { HomeSection } from './ui/SectionSwitch';
 import { ThemeProvider, useTheme } from './ui/ThemeContext';
 import { isLightPalette } from './ui/theme';
 import type { ThemeTokens } from './ui/theme';
@@ -164,6 +170,13 @@ type Screen =
   | { name: 'bulkEdit'; ids: number[] }
   | { name: 'aiChat'; id: string }
   | { name: 'aiList' };
+
+interface NoticeRequest {
+  id: number;
+  title: string;
+  message: string;
+  detail?: string;
+}
 
 /** Detected chapter/lesson/kind at or above this score are stored at
  * import; filename-only hits stay suggestions. Subject never stores. */
@@ -286,6 +299,10 @@ function AppShell(): JSX.Element {
     pin: string;
   } | null>(null);
   const pendingBackupRef = useRef<Map<string, ParsedBackup>>(new Map());
+  const [noticeQueue, setNoticeQueue] = useState<NoticeRequest[]>([]);
+  const noticeIdRef = useRef(0);
+  const [downloadsConfirmOpen, setDownloadsConfirmOpen] = useState(false);
+  const downloadsConfirmResolveRef = useRef<((allowed: boolean) => void) | null>(null);
   const [libraryBusy, setLibraryBusy] = useState<string | null>(null);
   const [detections, setDetections] = useState<Map<number, DetectionResult>>(new Map());
   const [hintVotes, setHintVotes] = useState<HintVotes>({});
@@ -299,9 +316,12 @@ function AppShell(): JSX.Element {
 
   const learned = useMemo(() => loadHintsFromVotes(hintVotes), [hintVotes]);
 
-  // Screen transition: fade + slight rise on every screen change;
-  // switching between the two home sections slides sideways instead
-  // (into the planner from the left, back to the library from the right).
+  // Screen transition: fade + slight rise on every screen change.
+  // Switching between the two home sections is handled separately
+  // below: both sections stay mounted as layers and cross-move on
+  // one spring (into the planner from the left, back to the
+  // library from the right), under one shared section switch.
+  const reducedMotion = useReducedMotion();
   const screenAnim = useRef(new Animated.Value(1)).current;
   const prevScreenNameRef = useRef<Screen['name']>(screen.name);
   const [enterFrom, setEnterFrom] = useState({ x: 0, y: 12 });
@@ -319,16 +339,108 @@ function AppShell(): JSX.Element {
     const cur = screen.name;
     const isSectionSwitch =
       (prev === 'home' && cur === 'planner') || (prev === 'planner' && cur === 'home');
-    const fromX = prev === 'home' && cur === 'planner' ? -56 : prev === 'planner' && cur === 'home' ? 56 : 0;
     prevScreenNameRef.current = cur;
-    setEnterFrom({ x: fromX, y: isSectionSwitch ? 0 : 12 });
+    if (isSectionSwitch || reducedMotion) {
+      // The section spring drives home ⇄ planner; with reduced
+      // motion every screen simply appears in its final state.
+      screenAnim.setValue(1);
+      return undefined;
+    }
+    setEnterFrom({ x: 0, y: 12 });
     screenAnim.setValue(0);
-    Animated.timing(screenAnim, {
+    const animation = Animated.timing(screenAnim, {
       toValue: 1,
-      duration: isSectionSwitch ? 280 : 220,
+      duration: 220,
+      easing: Easing.out(Easing.cubic),
       useNativeDriver: true,
-    }).start();
-  }, [screenKey, screenAnim]);
+    });
+    animation.start();
+    return () => animation.stop();
+  }, [screenKey, screenAnim, reducedMotion]);
+
+  // Home-section layers: 0 = library, 1 = planner. The outgoing
+  // layer drifts a little in the travel direction and fades first;
+  // the incoming layer starts offset on the side it arrives from,
+  // slightly scaled down, and settles as it fades in. The planner
+  // layer mounts on first visit so its rows are not built upfront.
+  const sectionProgress = useRef(new Animated.Value(0)).current;
+  const [plannerVisited, setPlannerVisited] = useState(false);
+  const [sectionSwitchTop, setSectionSwitchTop] = useState<number | null>(null);
+  useEffect(() => {
+    if (screen.name !== 'home' && screen.name !== 'planner') return undefined;
+    // A focused search field in the layer being left must not keep
+    // the keyboard up over the incoming section.
+    Keyboard.dismiss();
+    if (screen.name === 'planner') setPlannerVisited(true);
+    const toValue = screen.name === 'planner' ? 1 : 0;
+    if (reducedMotion) {
+      sectionProgress.setValue(toValue);
+      return undefined;
+    }
+    const animation = Animated.spring(sectionProgress, {
+      toValue,
+      ...SECTION_SPRING,
+      useNativeDriver: true,
+    });
+    animation.start();
+    return () => animation.stop();
+  }, [screen.name, reducedMotion, sectionProgress]);
+  const libraryLayerStyle = useMemo(
+    () => ({
+      opacity: sectionProgress.interpolate({
+        inputRange: [0, 0.45],
+        outputRange: [1, 0],
+        extrapolate: 'clamp' as const,
+      }),
+      transform: [
+        {
+          translateX: sectionProgress.interpolate({
+            inputRange: [0, 1],
+            outputRange: [0, 44],
+            extrapolate: 'clamp' as const,
+          }),
+        },
+        {
+          scale: sectionProgress.interpolate({
+            inputRange: [0, 1],
+            outputRange: [1, 0.985],
+            extrapolate: 'clamp' as const,
+          }),
+        },
+      ],
+    }),
+    [sectionProgress],
+  );
+  const plannerLayerStyle = useMemo(
+    () => ({
+      opacity: sectionProgress.interpolate({
+        inputRange: [0.35, 1],
+        outputRange: [0, 1],
+        extrapolate: 'clamp' as const,
+      }),
+      transform: [
+        {
+          translateX: sectionProgress.interpolate({
+            inputRange: [0, 1],
+            outputRange: [-64, 0],
+            extrapolate: 'clamp' as const,
+          }),
+        },
+        {
+          scale: sectionProgress.interpolate({
+            inputRange: [0, 1],
+            outputRange: [0.97, 1],
+            extrapolate: 'clamp' as const,
+          }),
+        },
+      ],
+    }),
+    [sectionProgress],
+  );
+  const selectSection = (section: HomeSection): void => {
+    Keyboard.dismiss();
+    setScreen(section === 'planner' ? { name: 'planner' } : { name: 'home' });
+  };
 
   // Import progress bar fill eases toward the latest done/total.
   const importBarAnim = useRef(new Animated.Value(0)).current;
@@ -1020,17 +1132,28 @@ function AppShell(): JSX.Element {
     await shareRecordFile(file);
   };
 
+  /** Queue a one-message notice sheet; dismissing shows the next one. */
+  const showNotice = (title: string, message: string, detail?: string): void => {
+    noticeIdRef.current += 1;
+    const id = noticeIdRef.current;
+    setNoticeQueue((queue) => [...queue, { id, title, message, detail }]);
+  };
+
+  const dismissNotice = (): void => setNoticeQueue((queue) => queue.slice(1));
+
+  const currentNotice: NoticeRequest | null = noticeQueue[0] ?? null;
+
+  const answerDownloadsConfirm = (allowed: boolean): void => {
+    downloadsConfirmResolveRef.current?.(allowed);
+    downloadsConfirmResolveRef.current = null;
+    setDownloadsConfirmOpen(false);
+  };
+
   /** One-time explanation before the system folder picker opens. */
   const confirmPickDownloadsFolder = (): Promise<boolean> =>
     new Promise((resolve) => {
-      Alert.alert(
-        'ذخیره در دانلودها',
-        'اندروید اجازهٔ انتخاب مستقیم پوشهٔ دانلودها را نمی\u200cدهد. در پنجرهٔ انتخاب، یک پوشهٔ تازه به نام DarsPack داخل دانلودها بسازید و همان را انتخاب کنید؛ فایل\u200cها آنجا ذخیره می\u200cشوند و فقط همین یک بار لازم است.',
-        [
-          { text: 'لغو', style: 'cancel', onPress: () => resolve(false) },
-          { text: 'انتخاب پوشه', onPress: () => resolve(true) },
-        ],
-      );
+      downloadsConfirmResolveRef.current = resolve;
+      setDownloadsConfirmOpen(true);
     });
 
   /** One-time explanation before the system folder picker opens for backups. */
@@ -1059,9 +1182,9 @@ function AppShell(): JSX.Element {
         uri = found.uri;
         setDownloadsUriState(uri);
         await saveDownloadsUri(uri);
-        Alert.alert(
+        showNotice(
           'پوشهٔ ذخیره',
-          'پوشهٔ دانلودها پیدا شد. فایل\u200cها از این به بعد در پوشهٔ DarsPack داخل دانلودها ذخیره می\u200cشوند و آنجا در برنامهٔ فایل\u200cها پیدا می\u200cشوند.',
+          `پوشهٔ دانلودها پیدا شد. فایل\u200cها از این به بعد در پوشهٔ ${ltr('DarsPack')} داخل دانلودها ذخیره می\u200cشوند و آنجا در برنامهٔ فایل\u200cها پیدا می\u200cشوند.`,
         );
       } else {
         if (!(await confirmPickDownloadsFolder())) return;
@@ -1071,9 +1194,9 @@ function AppShell(): JSX.Element {
         uri = target.uri;
         setDownloadsUriState(uri);
         await saveDownloadsUri(uri);
-        Alert.alert(
+        showNotice(
           'پوشهٔ ذخیره',
-          'فایل\u200cها از این به بعد در پوشهٔ DarsPack داخل دانلودها ذخیره می\u200cشوند. می\u200cتوانی آن را از برنامهٔ فایل\u200cها پیدا کنی.',
+          `فایل\u200cها از این به بعد در پوشهٔ ${ltr('DarsPack')} داخل دانلودها ذخیره می\u200cشوند. می\u200cتوانی آن را از برنامهٔ فایل\u200cها پیدا کنی.`,
         );
       }
     } else if (!isDarsPackDownloadsUri(uri)) {
@@ -1085,7 +1208,11 @@ function AppShell(): JSX.Element {
     }
     try {
       const dest = await saveRecordToDirectory(file, uri);
-      Alert.alert('ذخیره در دانلودها', `فایل «${dest.name}» در پوشهٔ دانلودها/DarsPack ذخیره شد.`);
+      showNotice(
+        'ذخیره در دانلودها',
+        `فایل در پوشهٔ ${ltr('DarsPack')} داخل دانلودها ذخیره شد:`,
+        dest.name,
+      );
     } catch (e) {
       // The picked folder may have lost access; forget it so the next
       // tap asks for the folder again instead of failing forever.
@@ -2364,6 +2491,15 @@ function AppShell(): JSX.Element {
                 settings={aiSettings}
                 tier={chat.tier ?? aiSettings.defaultTier}
                 onTierChange={(tier) => patchAiChat(chat.id, { tier })}
+                onModelChange={(provider, model) => {
+                  setAiSettings((s) =>
+                    provider === 'openrouter'
+                      ? { ...s, provider, openrouterModel: model }
+                      : { ...s, provider, googleModel: model },
+                  );
+                  saveAiProvider(provider);
+                  saveAiModel(provider, model);
+                }}
                 onBack={goBack}
                 onOpenHistory={() => {
                   setCurrentAiChatId(chat.id);
@@ -2428,8 +2564,11 @@ function AppShell(): JSX.Element {
               },
               onModelChange: (provider, model) => {
                 setAiSettings((s) =>
-                  provider === 'openrouter' ? { ...s, openrouterModel: model } : { ...s, googleModel: model },
+                  provider === 'openrouter'
+                    ? { ...s, provider, openrouterModel: model }
+                    : { ...s, provider, googleModel: model },
                 );
+                saveAiProvider(provider);
                 saveAiModel(provider, model);
               },
               onDefaultTierChange: (tier: AiAccessTier) => {
@@ -2446,6 +2585,8 @@ function AppShell(): JSX.Element {
               },
               onSaveKey: async (provider, key) => {
                 const ok = await saveApiKey(provider, key);
+                // A changed key can expose a different model list.
+                await invalidateModelCatalog(provider);
                 const actual = await loadApiKey(provider);
                 setAiKeyPresent((prev) => ({ ...prev, [provider]: Boolean(actual) }));
                 if (!ok) {
@@ -2505,23 +2646,6 @@ function AppShell(): JSX.Element {
             onShare={handleShareFile}
             onSaveToDownloads={handleSaveToDownloads}
           />
-        ) : screen.name === 'planner' ? (
-          <PlannerScreen
-            tasks={taskStore.tasks}
-            todayKey={todayKey}
-            plannerBadge={plannerBadge}
-            onOpenLibrary={() => setScreen({ name: 'home' })}
-            onOpenTrash={() => setScreen({ name: 'trash' })}
-            onOpenSettings={() => {
-              settingsOriginRef.current = 'planner';
-              setScreen({ name: 'settings' });
-            }}
-            onAddTask={() => setScreen({ name: 'taskNew' })}
-            onEditTask={(task) => setScreen({ name: 'taskEdit', id: task.id })}
-            onToggleTask={(task, done) => handleToggleTask(task.id, done)}
-            onDeleteTask={(task) => handleDeleteTask(task.id)}
-            trashCount={trashedFiles.length}
-          />
         ) : screen.name === 'taskNew' ? (
           <TaskFormScreen
             initial={{ title: '', note: '', dueDate: null, plannedAt: null }}
@@ -2536,28 +2660,79 @@ function AppShell(): JSX.Element {
             onBack={goBack}
           />
         ) : (
-          <LibraryScreen
-            files={activeFiles}
-            issues={issues}
-            trashCount={trashedFiles.length}
-            busy={busy}
-            onAddFiles={handleAddFiles}
-            onAddFolder={handleAddFolder}
-            onOpenTrash={() => setScreen({ name: 'trash' })}
-            onOpenSettings={() => {
-              settingsOriginRef.current = 'home';
-              setScreen({ name: 'settings' });
-            }}
-            onOpenAiChat={createAiChat}
-            onOpenPlanner={() => setScreen({ name: 'planner' })}
-            plannerBadge={plannerBadge}
-            onSelectFile={(file) => setScreen({ name: 'detail', id: file.id })}
-            onRevalidate={handleRevalidate}
-            onBulkEdit={(ids) => setScreen({ name: 'bulkEdit', ids })}
-            onBulkTrash={handleBulkTrash}
-            onCancelImport={handleCancelImport}
-            importCancelling={importCancelling}
-          />
+          <View style={styles.sectionPager}>
+            <Animated.View
+              style={[styles.sectionLayer, libraryLayerStyle]}
+              pointerEvents={screen.name === 'home' ? 'auto' : 'none'}
+              accessibilityElementsHidden={screen.name !== 'home'}
+              importantForAccessibility={screen.name === 'home' ? 'auto' : 'no-hide-descendants'}
+            >
+              <LibraryScreen
+                files={activeFiles}
+                issues={issues}
+                trashCount={trashedFiles.length}
+                busy={busy}
+                onAddFiles={handleAddFiles}
+                onAddFolder={handleAddFolder}
+                onOpenTrash={() => setScreen({ name: 'trash' })}
+                onOpenSettings={() => {
+                  settingsOriginRef.current = 'home';
+                  setScreen({ name: 'settings' });
+                }}
+                onOpenAiChat={createAiChat}
+                onOpenPlanner={() => setScreen({ name: 'planner' })}
+                plannerBadge={plannerBadge}
+                onSelectFile={(file) => setScreen({ name: 'detail', id: file.id })}
+                onRevalidate={handleRevalidate}
+                onBulkEdit={(ids) => setScreen({ name: 'bulkEdit', ids })}
+                onBulkTrash={handleBulkTrash}
+                onCancelImport={handleCancelImport}
+                importCancelling={importCancelling}
+                active={screen.name === 'home'}
+                hideSectionSwitch
+                onSectionSwitchLayout={(y) => setSectionSwitchTop(y)}
+              />
+            </Animated.View>
+            <Animated.View
+              style={[styles.sectionLayer, plannerLayerStyle]}
+              pointerEvents={screen.name === 'planner' ? 'auto' : 'none'}
+              accessibilityElementsHidden={screen.name !== 'planner'}
+              importantForAccessibility={screen.name === 'planner' ? 'auto' : 'no-hide-descendants'}
+            >
+              {plannerVisited ? (
+                <PlannerScreen
+                  tasks={taskStore.tasks}
+                  todayKey={todayKey}
+                  plannerBadge={plannerBadge}
+                  onOpenLibrary={() => setScreen({ name: 'home' })}
+                  onOpenTrash={() => setScreen({ name: 'trash' })}
+                  onOpenSettings={() => {
+                    settingsOriginRef.current = 'planner';
+                    setScreen({ name: 'settings' });
+                  }}
+                  onAddTask={() => setScreen({ name: 'taskNew' })}
+                  onEditTask={(task) => setScreen({ name: 'taskEdit', id: task.id })}
+                  onToggleTask={(task, done) => handleToggleTask(task.id, done)}
+                  onDeleteTask={(task) => handleDeleteTask(task.id)}
+                  trashCount={trashedFiles.length}
+                  hideSectionSwitch
+                  onSectionSwitchLayout={(y) => setSectionSwitchTop(y)}
+                />
+              ) : null}
+            </Animated.View>
+            {sectionSwitchTop !== null ? (
+              <View
+                style={[styles.sectionSwitchMount, { top: sectionSwitchTop }]}
+                pointerEvents="box-none"
+              >
+                <SectionSwitch
+                  active={screen.name === 'planner' ? 'planner' : 'library'}
+                  onSelect={selectSection}
+                  plannerBadge={plannerBadge}
+                />
+              </View>
+            ) : null}
+          </View>
         )}
         </Animated.View>
         {aiPinOpen ? (
@@ -2634,6 +2809,22 @@ function AppShell(): JSX.Element {
             </FadeRise>
           </View>
         ) : null}
+        <NoticeSheet
+          visible={currentNotice !== null}
+          title={currentNotice?.title ?? ''}
+          message={currentNotice?.message ?? ''}
+          detail={currentNotice?.detail}
+          onClose={dismissNotice}
+        />
+        <ConfirmSheet
+          visible={downloadsConfirmOpen}
+          title="ذخیره در دانلودها"
+          message={`اندروید اجازهٔ انتخاب مستقیم پوشهٔ دانلودها را نمی\u200cدهد. در پنجرهٔ انتخاب، یک پوشهٔ تازه به نام ${ltr('DarsPack')} داخل دانلودها بسازید و همان را انتخاب کنید؛ فایل\u200cها آنجا ذخیره می\u200cشوند و فقط همین یک بار لازم است.`}
+          confirmLabel="انتخاب پوشه"
+          tone="accent"
+          onConfirm={() => answerDownloadsConfirm(true)}
+          onClose={() => answerDownloadsConfirm(false)}
+        />
       </SafeAreaView>
   );
 }
@@ -2661,6 +2852,25 @@ function createStyles(theme: ThemeTokens) {
   root: {
     flex: 1,
     backgroundColor: theme.background,
+  },
+  sectionPager: {
+    flex: 1,
+    backgroundColor: theme.background,
+    overflow: 'hidden',
+  },
+  sectionLayer: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    bottom: 0,
+  },
+  sectionSwitchMount: {
+    position: 'absolute',
+    left: theme.spacing.lg,
+    right: theme.spacing.lg,
+    zIndex: 10,
+    elevation: 10,
   },
   loading: {
     flex: 1,

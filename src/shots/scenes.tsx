@@ -6,12 +6,16 @@
  */
 import type { JSX } from 'react';
 import type { LibraryFile } from '../core/types';
+import { AiChatScreen } from '../ui/AiChatScreen';
+import type { AiChatScreenProps } from '../ui/AiChatScreen';
 import { BulkEditScreen } from '../ui/BulkEditScreen';
 import { EditScreen } from '../ui/EditScreen';
 import { FileDetail } from '../ui/FileDetail';
 import { ImportReviewScreen } from '../ui/ImportReviewScreen';
 import { LibraryScreen } from '../ui/LibraryScreen';
+import { NoticeSheet } from '../ui/NoticeSheet';
 import { OnboardingScreen } from '../ui/OnboardingScreen';
+import { ltr } from '../ui/bidi';
 import { PlannerScreen } from '../ui/PlannerScreen';
 import { TaskFormScreen } from '../ui/TaskFormScreen';
 import type { LibraryScreenProps } from '../ui/LibraryScreen';
@@ -33,6 +37,10 @@ import {
   SHOT_IMPORT_DETECTIONS,
   SHOT_IMPORT_FILES,
   SHOT_IMPORT_ISSUES,
+  SHOT_AI_CATALOG_FETCHED_AT,
+  SHOT_AI_CHAT_EMPTY,
+  SHOT_AI_MODELS,
+  SHOT_AI_SETTINGS,
   SHOT_IMPORT_SINGLE,
   SHOT_ISSUES,
   SHOT_SUBJECTS,
@@ -149,6 +157,28 @@ function trashScene(extra: Partial<TrashScreenProps> = {}): JSX.Element {
   );
 }
 
+function aiChatScene(extra: Partial<AiChatScreenProps> = {}): JSX.Element {
+  return (
+    <AiChatScreen
+      chat={SHOT_AI_CHAT_EMPTY}
+      settings={SHOT_AI_SETTINGS}
+      tier={SHOT_AI_CHAT_EMPTY.tier ?? SHOT_AI_SETTINGS.defaultTier}
+      onTierChange={noop}
+      onModelChange={noop}
+      onBack={noop}
+      onOpenHistory={noop}
+      onNewChat={noop}
+      onOpenSettings={noop}
+      running={false}
+      streamingText=""
+      liveTools={[]}
+      onSend={() => Promise.resolve()}
+      onStop={noop}
+      {...extra}
+    />
+  );
+}
+
 /** Render one harness scene by id. Unknown ids fall back to the populated library. */
 export function renderShotScene(id: ShotSceneId): JSX.Element {
   switch (id) {
@@ -184,6 +214,19 @@ export function renderShotScene(id: ShotSceneId): JSX.Element {
       return detailScene(SHOT_FILE_MISSING);
     case 'detail-minimal':
       return detailScene(SHOT_FILE_MINIMAL);
+    case 'detail-downloads-notice':
+      return (
+        <>
+          {detailScene(SHOT_FILE_FULL)}
+          <NoticeSheet
+            visible
+            title="ذخیره در دانلودها"
+            message={`فایل در پوشهٔ ${ltr('DarsPack')} داخل دانلودها ذخیره شد:`}
+            detail="biology-final-exam-chapter-14-answers-1029384756.pdf"
+            onClose={noop}
+          />
+        </>
+      );
     case 'edit-filled':
       return <EditScreen file={SHOT_FILE_FULL} subjects={SHOT_SUBJECTS} onSave={noop} onBack={noop} />;
     case 'edit-empty':
@@ -328,6 +371,16 @@ export function renderShotScene(id: ShotSceneId): JSX.Element {
           initialConfirmDelete
         />
       );
+    case 'ai-chat-empty':
+      return aiChatScene();
+    case 'ai-chat-tier-menu':
+      return aiChatScene({ initialTierMenuOpen: true });
+    case 'ai-chat-model-picker':
+      return aiChatScene({
+        initialModelSheetOpen: true,
+        initialModels: SHOT_AI_MODELS,
+        initialFetchedAt: SHOT_AI_CATALOG_FETCHED_AT,
+      });
   }
   return libraryScene();
 }

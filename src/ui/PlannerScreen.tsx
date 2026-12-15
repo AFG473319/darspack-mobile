@@ -32,7 +32,7 @@ import {
 import type { PlannerTask, TaskSection } from '../planner/tasks';
 import { AnimatedPressable, FadeRise, useReducedMotion } from './motion';
 import { ConfirmSheet } from './ConfirmSheet';
-import { SectionSwitch } from './SectionSwitch';
+import { SECTION_SWITCH_HEIGHT, SectionSwitch } from './SectionSwitch';
 import { useTheme } from './ThemeContext';
 import type { ThemeTokens } from './theme';
 
@@ -51,6 +51,13 @@ export interface PlannerScreenProps {
   onDeleteTask: (task: PlannerTask) => void;
   /** Optional starting query for preview harnesses; omitted in the app. */
   initialQuery?: string;
+  /**
+   * Reserve the section-switch slot without rendering the switch:
+   * the app shell draws one shared switch over both home sections.
+   */
+  hideSectionSwitch?: boolean;
+  /** Reports the reserved slot's Y offset within this screen. */
+  onSectionSwitchLayout?: (y: number) => void;
 }
 
 function fa(n: number): string {
@@ -250,6 +257,8 @@ export function PlannerScreen({
   onToggleTask,
   onDeleteTask,
   initialQuery,
+  hideSectionSwitch = false,
+  onSectionSwitchLayout,
 }: PlannerScreenProps): JSX.Element {
   const { theme } = useTheme();
   const styles = useMemo(() => createStyles(theme), [theme]);
@@ -308,9 +317,16 @@ export function PlannerScreen({
         </AnimatedPressable>
       </View>
 
-      <FadeRise delay={40} style={styles.switchMount}>
-        <SectionSwitch active="planner" onSelect={(section) => { if (section === 'library') onOpenLibrary(); }} plannerBadge={plannerBadge} />
-      </FadeRise>
+      {hideSectionSwitch ? (
+        <View
+          style={[styles.switchMount, styles.switchSpacer]}
+          onLayout={(event) => onSectionSwitchLayout?.(event.nativeEvent.layout.y)}
+        />
+      ) : (
+        <FadeRise delay={40} style={styles.switchMount}>
+          <SectionSwitch active="planner" onSelect={(section) => { if (section === 'library') onOpenLibrary(); }} plannerBadge={plannerBadge} />
+        </FadeRise>
+      )}
 
       <FadeRise delay={80} style={styles.searchMount}>
         <View style={styles.searchWrap}>
@@ -423,8 +439,8 @@ function createStyles(theme: ThemeTokens) {
       alignItems: 'flex-end',
       backgroundColor: theme.background,
       paddingHorizontal: theme.spacing.lg,
-      paddingTop: theme.spacing.md,
-      paddingBottom: theme.spacing.sm,
+      paddingTop: theme.spacing.sm,
+      paddingBottom: theme.spacing.xs,
       gap: theme.spacing.xs,
     },
     headerText: {
@@ -434,15 +450,15 @@ function createStyles(theme: ThemeTokens) {
     title: {
       color: theme.text,
       fontFamily: theme.font.bold,
-      fontSize: 25,
-      lineHeight: 40,
+      fontSize: 23,
+      lineHeight: 34,
       textAlign: 'right',
     },
     subtitle: {
       color: theme.muted,
       fontFamily: theme.font.regular,
-      fontSize: 12.5,
-      lineHeight: 21,
+      fontSize: 12,
+      lineHeight: 19,
       textAlign: 'right',
     },
     addButton: {
@@ -469,7 +485,10 @@ function createStyles(theme: ThemeTokens) {
     },
     switchMount: {
       marginHorizontal: theme.spacing.lg,
-      marginTop: theme.spacing.sm,
+      marginTop: theme.spacing.xs,
+    },
+    switchSpacer: {
+      height: SECTION_SWITCH_HEIGHT,
     },
     searchMount: {
       marginHorizontal: theme.spacing.lg,

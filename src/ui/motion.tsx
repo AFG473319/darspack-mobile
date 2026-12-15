@@ -22,6 +22,16 @@ import { useTheme } from './ThemeContext';
 
 const ENTRANCE_MS = 260;
 
+/**
+ * Spring shared by the section switch pill and the home-section
+ * layers, so the pill travel and the content move land together.
+ */
+export const SECTION_SPRING = {
+  stiffness: 300,
+  damping: 24,
+  mass: 0.85,
+} as const;
+
 export function useReducedMotion(): boolean {
   const [reduced, setReduced] = useState(false);
   useEffect(() => {
@@ -99,6 +109,54 @@ export function FadeRise({
 }): JSX.Element {
   const anim = useEnter(delay, { rise, scaleFrom });
   return <Animated.View style={[style, anim]}>{children}</Animated.View>;
+}
+
+/**
+ * A boolean state as a 0..1 fade: animates in when it turns on and,
+ * when it turns off, keeps reporting `present` until the fade-out
+ * finishes so the caller can unmount on completion instead of in one
+ * frame. Reduced motion jumps straight to the end state.
+ */
+export function useActiveFade(
+  active: boolean,
+  opts?: { enterMs?: number; exitMs?: number },
+): { value: Animated.Value; present: boolean } {
+  const reduced = useReducedMotion();
+  const enterMs = opts?.enterMs ?? 180;
+  const exitMs = opts?.exitMs ?? 180;
+  const value = useRef(new Animated.Value(active ? 1 : 0)).current;
+  const [present, setPresent] = useState(active);
+
+  useEffect(() => {
+    if (reduced) {
+      value.setValue(active ? 1 : 0);
+      setPresent(active);
+      return undefined;
+    }
+    if (active) {
+      setPresent(true);
+      const animation = Animated.timing(value, {
+        toValue: 1,
+        duration: enterMs,
+        easing: Easing.out(Easing.cubic),
+        useNativeDriver: true,
+      });
+      animation.start();
+      return () => animation.stop();
+    }
+    const animation = Animated.timing(value, {
+      toValue: 0,
+      duration: exitMs,
+      easing: Easing.in(Easing.cubic),
+      useNativeDriver: true,
+    });
+    animation.start(({ finished }) => {
+      if (finished) setPresent(false);
+    });
+    return () => animation.stop();
+  }, [active, reduced, value, enterMs, exitMs]);
+
+  return { value, present };
 }
 
 /** Spring pop toward 1 whenever `active` turns true (checks, badges). */
