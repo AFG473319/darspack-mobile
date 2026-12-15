@@ -716,7 +716,7 @@ function createStyles(theme: ThemeTokens) {
       borderRadius: theme.radius.md,
       gap: 2,
     },
-    headerModelButtonPressed: { backgroundColor: theme.surface2 },
+    headerModelButtonPressed: { opacity: 0.7 },
     headerTitle: {
       color: theme.text,
       fontFamily: theme.font.semiBold,
