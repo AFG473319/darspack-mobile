@@ -674,8 +674,7 @@ function AppShell(): JSX.Element {
     const total = sources.length;
     let doneCount = 0;
     setImportProgress({ done: 0, total, name: sources[0]?.name ?? '' });
-    const baseId = catalogRef.current.nextId;
-    const nextId = baseId + total;
+    const reservedIds = catalogStore.reserveIds(sources.length).ids;
     const slots: Array<LibraryFile | null> = sources.map(() => null);
     const foundDetections = new Map<number, DetectionResult>();
     // Added files start unclassified (subject null), so the subject
@@ -700,7 +699,8 @@ function AppShell(): JSX.Element {
     const processSource = async (index: number): Promise<void> => {
       const source = sources[index];
       if (!source) return;
-      const id = baseId + index;
+      const id = reservedIds[index];
+      if (id === undefined) return;
       setImportProgress({ done: doneCount, total, name: source.name });
       // The record carries the picked file's own name as both display
       // and original name; the generated stored name is only the
@@ -763,7 +763,7 @@ function AppShell(): JSX.Element {
           importedAt: new Date().toISOString(),
         };
         slots[index] = slotRecord;
-        persist({ files: [...catalogRef.current.files, slotRecord], nextId });
+        catalogStore.appendFiles([slotRecord]);
       } catch (e) {
         if (e instanceof Error && e.message === IMPORT_CANCELLED) {
           cancelled = true;
@@ -799,6 +799,7 @@ function AppShell(): JSX.Element {
       setImportProgress(null);
       setImportCancelling(false);
     }
+    sweepOrphansIfIdle();
 
     const added = slots.filter((slot): slot is LibraryFile => slot !== null);
     if (added.length > 0) {
@@ -825,13 +826,6 @@ function AppShell(): JSX.Element {
         setScreen({ name: 'import', ids: added.map((file) => file.id) });
       }
     } else {
-      // Burn this batch's ids even when nothing landed (cancelled or
-      // failed copies): a native copy orphaned by a cancel may still
-      // be writing its stored name in the background, and the next
-      // import must never reuse it.
-      if (nextId !== catalogRef.current.nextId) {
-        persist({ files: catalogRef.current.files, nextId });
-      }
       if (cancelled) {
         Alert.alert('افزودن لغو شد', 'هیچ فایلی افزوده نشد.');
       }
@@ -983,28 +977,22 @@ function AppShell(): JSX.Element {
 
   const handleSaveImport = (drafts: Map<number, ClassifyValues>): void => {
     const saved: LibraryFile[] = [];
-    const files = catalogRef.current.files.map((file) => {
-      const draft = drafts.get(file.id);
-      if (!draft) return file;
-      const applied = applyDraft(file, draft);
-      saved.push(applied);
-      return applied;
-    });
-    persist({ ...catalogRef.current, files });
+    catalogStore.mutateFiles((files) =>
+      files.map((file) => {
+        const draft = drafts.get(file.id);
+        if (!draft) return file;
+        const applied = applyDraft(file, draft);
+        saved.push(applied);
+        return applied;
+      }),
+    );
     learnFromSaves(saved);
     setScreen({ name: 'home' });
   };
 
   const handleSaveEdit = (id: number, draft: ClassifyValues): void => {
-    const saved: LibraryFile[] = [];
-    const files = catalogRef.current.files.map((file) => {
-      if (file.id !== id) return file;
-      const applied = applyDraft(file, draft);
-      saved.push(applied);
-      return applied;
-    });
-    persist({ ...catalogRef.current, files });
-    learnFromSaves(saved);
+    const applied = catalogStore.updateFile(id, (file) => applyDraft(file, draft));
+    if (applied) learnFromSaves([applied]);
     setScreen({ name: 'detail', id });
   };
 
@@ -1059,10 +1047,7 @@ function AppShell(): JSX.Element {
         Alert.alert('انتقال به سطل زباله', 'انتقال فایل ناموفق بود؛ فایل سر جایش ماند.');
         return;
       }
-      const files = catalogRef.current.files.map((entry) =>
-        entry.id === id ? { ...entry, deletedAt: new Date().toISOString() } : entry,
-      );
-      persist({ ...catalogRef.current, files });
+      catalogStore.updateFile(id, (entry) => ({ ...entry, deletedAt: new Date().toISOString() }));
       setScreen({ name: 'home' });
     })();
   };
@@ -1077,10 +1062,7 @@ function AppShell(): JSX.Element {
         Alert.alert('بازگردانی فایل', 'بازگردانی فایل ناموفق بود؛ فایل در سطل زباله ماند.');
         return;
       }
-      const files = catalogRef.current.files.map((entry) =>
-        entry.id === id ? { ...entry, deletedAt: null } : entry,
-      );
-      persist({ ...catalogRef.current, files });
+      catalogStore.updateFile(id, (entry) => ({ ...entry, deletedAt: null }));
     })();
   };
 
@@ -1095,8 +1077,7 @@ function AppShell(): JSX.Element {
           return;
         }
       }
-      const files = catalogRef.current.files.filter((entry) => entry.id !== id);
-      persist({ ...catalogRef.current, files });
+      catalogStore.mutateFiles((files) => files.filter((entry) => entry.id !== id));
     })();
   };
 
@@ -1126,31 +1107,31 @@ function AppShell(): JSX.Element {
         Alert.alert('انتقال به سطل زباله', 'انتقال بعضی فایل‌ها ناموفق بود؛ آن فایل‌ها سر جایشان ماندند.');
       }
       if (succeeded.size === 0) return;
-      const files = catalogRef.current.files.map((entry) =>
-        succeeded.has(entry.id) ? { ...entry, deletedAt: now } : entry,
+      catalogStore.mutateFiles((files) =>
+        files.map((entry) => (succeeded.has(entry.id) ? { ...entry, deletedAt: now } : entry)),
       );
-      persist({ ...catalogRef.current, files });
     })();
   };
 
   const handleBulkApply = (ids: number[], values: BulkApplyValues): void => {
     const idSet = new Set(ids);
-    const candidates = subjectChoices(catalogRef.current.files);
+    const candidates = subjectChoices(catalogStore.getSnapshot().files);
     const saved: LibraryFile[] = [];
-    const files = catalogRef.current.files.map((file) => {
-      if (!idSet.has(file.id)) return file;
-      const next: LibraryFile = { ...file };
-      if (values.subject !== undefined) {
-        next.subject = values.subject ? canonicalSubject(values.subject, candidates) : null;
-      }
-      if (values.chapter !== undefined) next.chapter = values.chapter;
-      if (values.lesson !== undefined) next.lesson = values.lesson;
-      if (values.kind !== undefined) next.kind = values.kind;
-      if (values.schoolYear !== undefined) next.schoolYear = values.schoolYear;
-      saved.push(next);
-      return next;
-    });
-    persist({ ...catalogRef.current, files });
+    catalogStore.mutateFiles((files) =>
+      files.map((file) => {
+        if (!idSet.has(file.id)) return file;
+        const next: LibraryFile = { ...file };
+        if (values.subject !== undefined) {
+          next.subject = values.subject ? canonicalSubject(values.subject, candidates) : null;
+        }
+        if (values.chapter !== undefined) next.chapter = values.chapter;
+        if (values.lesson !== undefined) next.lesson = values.lesson;
+        if (values.kind !== undefined) next.kind = values.kind;
+        if (values.schoolYear !== undefined) next.schoolYear = values.schoolYear;
+        saved.push(next);
+        return next;
+      }),
+    );
     learnFromSaves(saved);
     setScreen({ name: 'home' });
   };
@@ -1160,14 +1141,15 @@ function AppShell(): JSX.Element {
   ): void => {
     const byId = new Map(items.map((item) => [item.id, item.values]));
     const saved: LibraryFile[] = [];
-    const files = catalogRef.current.files.map((file) => {
-      const draft = byId.get(file.id);
-      if (!draft) return file;
-      const applied = applyDraft(file, draft);
-      saved.push(applied);
-      return applied;
-    });
-    persist({ ...catalogRef.current, files });
+    catalogStore.mutateFiles((files) =>
+      files.map((file) => {
+        const draft = byId.get(file.id);
+        if (!draft) return file;
+        const applied = applyDraft(file, draft);
+        saved.push(applied);
+        return applied;
+      }),
+    );
     learnFromSaves(saved);
     setScreen({ name: 'home' });
   };
@@ -1186,10 +1168,9 @@ function AppShell(): JSX.Element {
         Alert.alert('بازگردانی فایل‌ها', 'بازگردانی بعضی فایل‌ها ناموفق بود؛ آن فایل‌ها در سطل زباله ماندند.');
       }
       if (succeeded.size === 0) return;
-      const files = catalogRef.current.files.map((entry) =>
-        succeeded.has(entry.id) ? { ...entry, deletedAt: null } : entry,
+      catalogStore.mutateFiles((files) =>
+        files.map((entry) => (succeeded.has(entry.id) ? { ...entry, deletedAt: null } : entry)),
       );
-      persist({ ...catalogRef.current, files });
     })();
   };
 
@@ -1211,8 +1192,7 @@ function AppShell(): JSX.Element {
         Alert.alert('حذف قطعی فایل‌ها', 'حذف بعضی فایل‌ها ناموفق بود؛ آن فایل‌ها ماندند.');
       }
       if (succeeded.size === 0) return;
-      const files = catalogRef.current.files.filter((entry) => !succeeded.has(entry.id));
-      persist({ ...catalogRef.current, files });
+      catalogStore.mutateFiles((files) => files.filter((entry) => !succeeded.has(entry.id)));
     })();
   };
 
@@ -1221,11 +1201,12 @@ function AppShell(): JSX.Element {
   };
 
   const handleRevalidate = (): void => {
-    const files = catalogRef.current.files.map((file) => ({
-      ...file,
-      available: recordExists(file),
-    }));
-    persist({ ...catalogRef.current, files });
+    catalogStore.mutateFiles((files) =>
+      files.map((file) => ({
+        ...file,
+        available: recordExists(file),
+      })),
+    );
   };
 
   // ----- file actions from the detail screen -----
@@ -1554,23 +1535,21 @@ function AppShell(): JSX.Element {
     e instanceof SyncError ? syncErrorFa(e.code) : fallback;
 
   /** Fill in missing content hashes from the stored copies (persisted). */
-  const backfillLocalHashes = async (): Promise<void> => {
-    let changed = false;
-    const files: LibraryFile[] = [];
-    for (const file of catalogRef.current.files) {
-      if (file.hash?.trim() || !recordExists(file)) {
-        files.push(file);
-        continue;
-      }
+  const backfillLocalHashes = async (token?: { cancelled: boolean }): Promise<void> => {
+    const digests = new Map<number, string>();
+    for (const file of catalogStore.getSnapshot().files) {
+      if (token?.cancelled) break;
+      if (file.hash?.trim() || !recordExists(file)) continue;
       const digest = await hashOf(storedFileFor(file));
-      if (digest) {
-        files.push({ ...file, hash: digest.toLowerCase() });
-        changed = true;
-      } else {
-        files.push(file);
-      }
+      if (digest) digests.set(file.id, digest.toLowerCase());
     }
-    if (changed) persist({ files, nextId: catalogRef.current.nextId });
+    if (digests.size === 0) return;
+    catalogStore.mutateFiles((files) =>
+      files.map((file) => {
+        const digest = digests.get(file.id);
+        return digest ? { ...file, hash: digest } : file;
+      }),
+    );
   };
 
   const handleSyncConnect = async (baseUrl: string, pin: string): Promise<SyncPlan> => {
@@ -1612,7 +1591,6 @@ function AppShell(): JSX.Element {
       remoteMetaEntries.length +
       localMetaEntries.length;
     let done = 0;
-    let nextId = catalogRef.current.nextId;
     const report = (label: string, currentName: string | null): void =>
       onProgress({ label, done, total, currentName });
     const wasCancelled = (e: unknown): boolean =>
@@ -1620,16 +1598,19 @@ function AppShell(): JSX.Element {
 
     try {
       // Downloads: verify the content hash before the record exists.
+      const localHashes = new Set<string>();
+      for (const file of catalogStore.getSnapshot().files) {
+        const hash = normalizeHash(file.hash);
+        if (hash) localHashes.add(hash);
+      }
       for (const candidate of selection.downloads) {
         if (token.cancelled) {
           result.cancelled = true;
           break;
         }
         report('در حال دریافت از رایانه…', candidate.name);
-        const alreadyHere = catalogRef.current.files.some(
-          (file) => normalizeHash(file.hash) === normalizeHash(candidate.sha256) && normalizeHash(candidate.sha256) !== '',
-        );
-        if (alreadyHere) {
+        const candidateHash = normalizeHash(candidate.sha256);
+        if (candidateHash && localHashes.has(candidateHash)) {
           result.failed.push({
             name: candidate.name,
             reason: 'این فایل پس از برنامه‌ریزی همگام‌سازی در کتابخانه هست یا از آن حذف شده است.',
@@ -1637,8 +1618,7 @@ function AppShell(): JSX.Element {
           done += 1;
           continue;
         }
-        const id = nextId;
-        nextId += 1;
+        const id = catalogStore.reserveId();
         try {
           const bytes = await downloadRemoteFile(selection.baseUrl, selection.pin, candidate.remoteId, {
             signal,
@@ -1693,7 +1673,8 @@ function AppShell(): JSX.Element {
             available: true,
             importedAt: remote.importedAt ?? new Date().toISOString(),
           };
-          persist({ files: [...catalogRef.current.files, record], nextId });
+          catalogStore.appendFiles([record]);
+          if (candidateHash) localHashes.add(candidateHash);
           result.downloaded += 1;
         } catch (e) {
           if (wasCancelled(e)) {
@@ -1703,12 +1684,6 @@ function AppShell(): JSX.Element {
           result.failed.push({ name: candidate.name, reason: syncFailureReason(e, 'دریافت فایل ناموفق بود.') });
         }
         done += 1;
-      }
-
-      // Ids spent on failed downloads stay spent: persist the counter
-      // so a later import can never reuse a stored name.
-      if (nextId !== catalogRef.current.nextId) {
-        persist({ files: catalogRef.current.files, nextId });
       }
 
       // Uploads: one file in memory at a time, raw bytes + metadata.
@@ -1805,16 +1780,18 @@ function AppShell(): JSX.Element {
           }
           report('در حال تکمیل اطلاعات روی این گوشی…', entry.name);
           let changed = false;
-          const files = catalogRef.current.files.map((file) => {
-            if (file.deletedAt || file.hash?.trim().toLowerCase() !== entry.sha256) return file;
-            const filled = applyMetaFillLocal(file, entry.toLocal);
-            if (filled !== file) changed = true;
-            return filled;
+          catalogStore.mutateFiles((files) => {
+            let entryChanged = false;
+            const mapped = files.map((file) => {
+              if (file.deletedAt || file.hash?.trim().toLowerCase() !== entry.sha256) return file;
+              const filled = applyMetaFillLocal(file, entry.toLocal);
+              if (filled !== file) entryChanged = true;
+              return filled;
+            });
+            changed = entryChanged;
+            return entryChanged ? mapped : files;
           });
-          if (changed) {
-            persist({ files, nextId: catalogRef.current.nextId });
-            result.metaLocal += 1;
-          }
+          if (changed) result.metaLocal += 1;
           done += 1;
         }
       }
@@ -1880,10 +1857,9 @@ function AppShell(): JSX.Element {
     importingRef.current = true;
     setBusy('در حال افزودن فایل‌ها با دستیار…');
     const imported: LibraryFile[] = [];
-    let nextId = catalogRef.current.nextId;
     try {
       for (const source of sources) {
-        const id = nextId;
+        const id = catalogStore.reserveId();
         const recordName = recordNameFrom(source.name);
         const storedName = storedNameFor(id, recordName);
         try {
@@ -1918,8 +1894,7 @@ function AppShell(): JSX.Element {
             importedAt: new Date().toISOString(),
           };
           imported.push(importedRecord);
-          nextId += 1;
-          persist({ files: [...catalogRef.current.files, importedRecord], nextId });
+          catalogStore.appendFiles([importedRecord]);
         } catch {
           try {
             const target = new File(libraryDir(), storedName);
@@ -1933,6 +1908,7 @@ function AppShell(): JSX.Element {
     } finally {
       importingRef.current = false;
       setBusy(null);
+      sweepOrphansIfIdle();
     }
   };
 
@@ -2143,60 +2119,50 @@ function AppShell(): JSX.Element {
     getFiles: () => catalogRef.current.files,
     findFile: (id) => catalogRef.current.files.find((f) => f.id === id),
     updateFileMetadata: (id, draft) => {
-      const applied = applyDraft(catalogRef.current.files.find((f) => f.id === id) as LibraryFile, draft);
-      persist({
-        ...catalogRef.current,
-        files: catalogRef.current.files.map((f) => (f.id === id ? applied : f)),
-      });
-      learnFromSaves([applied]);
+      const applied = catalogStore.updateFile(id, (file) => applyDraft(file, draft)) as LibraryFile;
+      if (applied) learnFromSaves([applied]);
       return applied;
     },
     bulkUpdate: (ids, values) => {
       const idSet = new Set(ids);
-      const candidates = subjectChoices(catalogRef.current.files);
+      const candidates = subjectChoices(catalogStore.getSnapshot().files);
       let count = 0;
-      const files = catalogRef.current.files.map((file) => {
-        if (!idSet.has(file.id)) return file;
-        const next: LibraryFile = { ...file };
-        if (values.subject !== undefined) {
-          next.subject = values.subject ? canonicalSubject(values.subject, candidates) : null;
-        }
-        if (values.chapter !== undefined) next.chapter = values.chapter;
-        if (values.lesson !== undefined) next.lesson = values.lesson;
-        if (values.kind !== undefined) next.kind = values.kind;
-        if (values.schoolYear !== undefined) next.schoolYear = values.schoolYear;
-        count += 1;
-        return next;
+      catalogStore.mutateFiles((files) => {
+        let mappedChanged = false;
+        const mapped = files.map((file) => {
+          if (!idSet.has(file.id)) return file;
+          const next: LibraryFile = { ...file };
+          if (values.subject !== undefined) {
+            next.subject = values.subject ? canonicalSubject(values.subject, candidates) : null;
+          }
+          if (values.chapter !== undefined) next.chapter = values.chapter;
+          if (values.lesson !== undefined) next.lesson = values.lesson;
+          if (values.kind !== undefined) next.kind = values.kind;
+          if (values.schoolYear !== undefined) next.schoolYear = values.schoolYear;
+          count += 1;
+          mappedChanged = true;
+          return next;
+        });
+        return mappedChanged ? mapped : files;
       });
-      if (count > 0) persist({ ...catalogRef.current, files });
       return count;
     },
     trashFile: async (id) => {
-      const file = findFile(id);
+      const file = catalogStore.getSnapshot().files.find((f) => f.id === id);
       if (!file) return;
       await moveRecordFile(file, true);
-      const now = new Date().toISOString();
-      persist({
-        ...catalogRef.current,
-        files: catalogRef.current.files.map((f) => (f.id === id ? { ...f, deletedAt: now } : f)),
-      });
+      catalogStore.updateFile(id, (f) => ({ ...f, deletedAt: new Date().toISOString() }));
     },
     restoreFile: async (id) => {
-      const file = findFile(id);
+      const file = catalogStore.getSnapshot().files.find((f) => f.id === id);
       if (!file) return;
       await moveRecordFile(file, false);
-      persist({
-        ...catalogRef.current,
-        files: catalogRef.current.files.map((f) => (f.id === id ? { ...f, deletedAt: null } : f)),
-      });
+      catalogStore.updateFile(id, (f) => ({ ...f, deletedAt: null }));
     },
     eraseFile: async (id) => {
-      const file = findFile(id);
+      const file = catalogStore.getSnapshot().files.find((f) => f.id === id);
       if (file) await eraseRecordFile(file);
-      persist({
-        ...catalogRef.current,
-        files: catalogRef.current.files.filter((f) => f.id !== id),
-      });
+      catalogStore.mutateFiles((files) => files.filter((f) => f.id !== id));
     },
     eraseAllTrash: async () => {
       const targets = catalogRef.current.files.filter((f) => f.deletedAt);
@@ -2211,10 +2177,7 @@ function AppShell(): JSX.Element {
         if (result.status === 'fulfilled') succeeded.add(result.value);
       });
       if (succeeded.size > 0) {
-        persist({
-          ...catalogRef.current,
-          files: catalogRef.current.files.filter((f) => !succeeded.has(f.id)),
-        });
+        catalogStore.mutateFiles((files) => files.filter((f) => !succeeded.has(f.id)));
       }
       if (succeeded.size < targets.length) {
         throw new Error('حذف قطعی بعضی فایل‌های سطل زباله ناموفق بود.');
