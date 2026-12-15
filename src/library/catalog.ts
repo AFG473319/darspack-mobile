@@ -108,7 +108,7 @@ function regeneratedStoredName(file: LibraryFile, taken: ReadonlySet<string>): s
 }
 
 export function serializeCatalog(catalog: Catalog): string {
-  return JSON.stringify(catalog);
+  return JSON.stringify(normalizeCatalog(catalog));
 }
 
 export function parseCatalogDetailed(text: string | null | undefined): {
@@ -152,3 +152,82 @@ export function parseCatalogDetailed(text: string | null | undefined): {
 export function parseCatalog(text: string | null | undefined): Catalog {
   return parseCatalogDetailed(text).catalog;
 }
+
+/** Smallest safe `nextId` for a file list: one past the largest id. */
+export function nextIdFloor(files: readonly LibraryFile[]): number {
+  let maxId = 0;
+  for (const file of files) {
+    if (Number.isFinite(file.id) && file.id > maxId) maxId = Math.trunc(file.id);
+  }
+  return maxId + 1;
+}
+
+function saneNextId(value: number): number {
+  return Number.isFinite(value) ? Math.max(1, Math.trunc(value)) : 1;
+}
+
+/**
+ * Catalog with `nextId` raised to at least `floor` and past every file
+ * id. The counter never moves down, so a snapshot taken before an
+ * `await` cannot roll it back when written back later. Returns the
+ * input unchanged when it already satisfies the bound.
+ */
+export function withNextIdAtLeast(catalog: Catalog, floor: number): Catalog {
+  const nextId = Math.max(saneNextId(catalog.nextId), saneNextId(floor), nextIdFloor(catalog.files));
+  return nextId === catalog.nextId ? catalog : { ...catalog, nextId };
+}
+
+/**
+ * Canonical form of a catalog held or persisted in memory: malformed
+ * entries dropped, duplicate ids dropped (first wins, matching the
+ * parser), duplicate stored names regenerated, and `nextId` raised
+ * to at least `floor` and past every live id. Serializing runs
+ * through this, so a stored catalog can never carry a duplicate id
+ * or a counter that would reuse one.
+ */
+export function normalizeCatalog(catalog: Catalog, floor = 1): Catalog {
+  const seen = new Set<number>();
+  const seenStoredNames = new Set<string>();
+  const files: LibraryFile[] = [];
+  let maxId = 0;
+  for (const entry of catalog.files) {
+    const file = coerceFile(entry);
+    if (!file || seen.has(file.id)) continue;
+    seen.add(file.id);
+    if (file.storedName) {
+      if (seenStoredNames.has(file.storedName)) {
+        file.storedName = regeneratedStoredName(file, seenStoredNames);
+      }
+      seenStoredNames.add(file.storedName);
+    }
+    files.push(file);
+    if (file.id > maxId) maxId = file.id;
+  }
+  const nextId = Math.max(saneNextId(catalog.nextId), saneNextId(floor), maxId + 1, 1);
+  return { files, nextId };
+}
+
+export interface ReserveIdsResult {
+  catalog: Catalog;
+  ids: number[];
+}
+
+/**
+ * Reserve `count` ids from `catalog`, advancing its counter in the
+ * returned catalog. Pure and synchronous: callers reserve before any
+ * `await` that uses the ids (copying to a stored name derived from
+ * the id, downloading, hashing), so concurrent work can never hand
+ * out the same id twice. Reserved ids stay spent even when the work
+ * using them fails or is cancelled; gaps in the sequence are safe.
+ */
+export function reserveCatalogIds(catalog: Catalog, count: number): ReserveIdsResult {
+  if (!Number.isInteger(count) || count < 0) {
+    throw new RangeError('id count must be a non-negative integer');
+  }
+  const base = withNextIdAtLeast(catalog, 1);
+  if (count === 0) return { catalog: base, ids: [] };
+  const ids = Array.from({ length: count }, (_, i) => base.nextId + i);
+  return { catalog: { ...base, nextId: base.nextId + count }, ids };
+}
+
+
