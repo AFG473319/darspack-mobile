@@ -129,13 +129,16 @@ import type { ParsedBackup } from './library/backup';
 import { AiChatListScreen } from './ui/AiChatListScreen';
 import { AiChatScreen, type AiLiveTool } from './ui/AiChatScreen';
 import { AiConfirmCard, AiPinCard, confirmFallbackText } from './ui/AiConfirmCard';
+import { ltr } from './ui/bidi';
 import { BulkEditScreen } from './ui/BulkEditScreen';
+import { ConfirmSheet } from './ui/ConfirmSheet';
 import { EditScreen } from './ui/EditScreen';
 import { SettingsScreen } from './ui/SettingsScreen';
 import { SyncScreen } from './ui/SyncScreen';
 import { FileDetail } from './ui/FileDetail';
 import { ImportReviewScreen } from './ui/ImportReviewScreen';
 import { LibraryScreen } from './ui/LibraryScreen';
+import { NoticeSheet } from './ui/NoticeSheet';
 import { OnboardingScreen } from './ui/OnboardingScreen';
 import { PlannerScreen } from './ui/PlannerScreen';
 import { TaskFormScreen } from './ui/TaskFormScreen';
@@ -161,6 +164,13 @@ type Screen =
   | { name: 'bulkEdit'; ids: number[] }
   | { name: 'aiChat'; id: string }
   | { name: 'aiList' };
+
+interface NoticeRequest {
+  id: number;
+  title: string;
+  message: string;
+  detail?: string;
+}
 
 /** Detected chapter/lesson/kind at or above this score are stored at
  * import; filename-only hits stay suggestions. Subject never stores. */
@@ -249,6 +259,10 @@ function AppShell(): JSX.Element {
     pin: string;
   } | null>(null);
   const pendingBackupRef = useRef<Map<string, ParsedBackup>>(new Map());
+  const [noticeQueue, setNoticeQueue] = useState<NoticeRequest[]>([]);
+  const noticeIdRef = useRef(0);
+  const [downloadsConfirmOpen, setDownloadsConfirmOpen] = useState(false);
+  const downloadsConfirmResolveRef = useRef<((allowed: boolean) => void) | null>(null);
   const [libraryBusy, setLibraryBusy] = useState<string | null>(null);
   const [detections, setDetections] = useState<Map<number, DetectionResult>>(new Map());
   const [hintVotes, setHintVotes] = useState<HintVotes>({});
@@ -979,17 +993,28 @@ function AppShell(): JSX.Element {
     await shareRecordFile(file);
   };
 
+  /** Queue a one-message notice sheet; dismissing shows the next one. */
+  const showNotice = (title: string, message: string, detail?: string): void => {
+    noticeIdRef.current += 1;
+    const id = noticeIdRef.current;
+    setNoticeQueue((queue) => [...queue, { id, title, message, detail }]);
+  };
+
+  const dismissNotice = (): void => setNoticeQueue((queue) => queue.slice(1));
+
+  const currentNotice: NoticeRequest | null = noticeQueue[0] ?? null;
+
+  const answerDownloadsConfirm = (allowed: boolean): void => {
+    downloadsConfirmResolveRef.current?.(allowed);
+    downloadsConfirmResolveRef.current = null;
+    setDownloadsConfirmOpen(false);
+  };
+
   /** One-time explanation before the system folder picker opens. */
   const confirmPickDownloadsFolder = (): Promise<boolean> =>
     new Promise((resolve) => {
-      Alert.alert(
-        'ذخیره در دانلودها',
-        'اندروید اجازهٔ انتخاب مستقیم پوشهٔ دانلودها را نمی\u200cدهد. در پنجرهٔ انتخاب، یک پوشهٔ تازه به نام DarsPack داخل دانلودها بسازید و همان را انتخاب کنید؛ فایل\u200cها آنجا ذخیره می\u200cشوند و فقط همین یک بار لازم است.',
-        [
-          { text: 'لغو', style: 'cancel', onPress: () => resolve(false) },
-          { text: 'انتخاب پوشه', onPress: () => resolve(true) },
-        ],
-      );
+      downloadsConfirmResolveRef.current = resolve;
+      setDownloadsConfirmOpen(true);
     });
 
   /** One-time explanation before the system folder picker opens for backups. */
@@ -1018,9 +1043,9 @@ function AppShell(): JSX.Element {
         uri = found.uri;
         setDownloadsUriState(uri);
         await saveDownloadsUri(uri);
-        Alert.alert(
+        showNotice(
           'پوشهٔ ذخیره',
-          'پوشهٔ دانلودها پیدا شد. فایل\u200cها از این به بعد در پوشهٔ DarsPack داخل دانلودها ذخیره می\u200cشوند و آنجا در برنامهٔ فایل\u200cها پیدا می\u200cشوند.',
+          `پوشهٔ دانلودها پیدا شد. فایل\u200cها از این به بعد در پوشهٔ ${ltr('DarsPack')} داخل دانلودها ذخیره می\u200cشوند و آنجا در برنامهٔ فایل\u200cها پیدا می\u200cشوند.`,
         );
       } else {
         if (!(await confirmPickDownloadsFolder())) return;
@@ -1030,9 +1055,9 @@ function AppShell(): JSX.Element {
         uri = target.uri;
         setDownloadsUriState(uri);
         await saveDownloadsUri(uri);
-        Alert.alert(
+        showNotice(
           'پوشهٔ ذخیره',
-          'فایل\u200cها از این به بعد در پوشهٔ DarsPack داخل دانلودها ذخیره می\u200cشوند. می\u200cتوانی آن را از برنامهٔ فایل\u200cها پیدا کنی.',
+          `فایل\u200cها از این به بعد در پوشهٔ ${ltr('DarsPack')} داخل دانلودها ذخیره می\u200cشوند. می\u200cتوانی آن را از برنامهٔ فایل\u200cها پیدا کنی.`,
         );
       }
     } else if (!isDarsPackDownloadsUri(uri)) {
@@ -1044,7 +1069,11 @@ function AppShell(): JSX.Element {
     }
     try {
       const dest = await saveRecordToDirectory(file, uri);
-      Alert.alert('ذخیره در دانلودها', `فایل «${dest.name}» در پوشهٔ دانلودها/DarsPack ذخیره شد.`);
+      showNotice(
+        'ذخیره در دانلودها',
+        `فایل در پوشهٔ ${ltr('DarsPack')} داخل دانلودها ذخیره شد:`,
+        dest.name,
+      );
     } catch (e) {
       // The picked folder may have lost access; forget it so the next
       // tap asks for the folder again instead of failing forever.
@@ -2479,6 +2508,22 @@ function AppShell(): JSX.Element {
             </FadeRise>
           </View>
         ) : null}
+        <NoticeSheet
+          visible={currentNotice !== null}
+          title={currentNotice?.title ?? ''}
+          message={currentNotice?.message ?? ''}
+          detail={currentNotice?.detail}
+          onClose={dismissNotice}
+        />
+        <ConfirmSheet
+          visible={downloadsConfirmOpen}
+          title="ذخیره در دانلودها"
+          message={`اندروید اجازهٔ انتخاب مستقیم پوشهٔ دانلودها را نمی\u200cدهد. در پنجرهٔ انتخاب، یک پوشهٔ تازه به نام ${ltr('DarsPack')} داخل دانلودها بسازید و همان را انتخاب کنید؛ فایل\u200cها آنجا ذخیره می\u200cشوند و فقط همین یک بار لازم است.`}
+          confirmLabel="انتخاب پوشه"
+          tone="accent"
+          onConfirm={() => answerDownloadsConfirm(true)}
+          onClose={() => answerDownloadsConfirm(false)}
+        />
       </SafeAreaView>
   );
 }
