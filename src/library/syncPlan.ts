@@ -370,13 +370,18 @@ function representative(group: LibraryFile[], usableOnly: boolean): LibraryFile 
  * first non-blank value by row id; tags union across all rows.
  */
 function unionLocalMeta(group: readonly LibraryFile[], rep: LibraryFile): SyncMetaValues {
-  const unioned: SyncMetaValues = { ...metaValuesOfFile(rep), tags: [] };
-  const byId = [...group].sort((a, b) => a.id - b.id);
+  // Each row's values are read once up front (the field/tag passes
+  // below would otherwise remap every row per scalar field).
+  const paired = group
+    .map((file) => ({ file, values: metaValuesOfFile(file) }))
+    .sort((a, b) => a.file.id - b.file.id);
+  const repValues = paired.find((entry) => entry.file === rep)?.values ?? metaValuesOfFile(rep);
+  const unioned: SyncMetaValues = { ...repValues, tags: [] };
   const writable = unioned as unknown as Record<string, unknown>;
   for (const field of SCALAR_FIELDS) {
     if (!isBlankField(field, unioned[field])) continue;
-    for (const file of byId) {
-      const value = metaValuesOfFile(file)[field];
+    for (const entry of paired) {
+      const value = entry.values[field];
       if (!isBlankField(field, value)) {
         writable[field] = value;
         break;
@@ -384,8 +389,8 @@ function unionLocalMeta(group: readonly LibraryFile[], rep: LibraryFile): SyncMe
     }
   }
   const seen = new Set<string>();
-  for (const file of byId) {
-    for (const tag of metaValuesOfFile(file).tags ?? []) {
+  for (const entry of paired) {
+    for (const tag of entry.values.tags ?? []) {
       if (typeof tag !== 'string' || !tag.trim()) continue;
       const key = matchKey(tag);
       if (!key || seen.has(key)) continue;
@@ -396,10 +401,15 @@ function unionLocalMeta(group: readonly LibraryFile[], rep: LibraryFile): SyncMe
   return unioned;
 }
 
-function compareNames(a: string, b: string): number {
-  const ka = matchKey(a);
-  const kb = matchKey(b);
-  return ka < kb ? -1 : ka > kb ? 1 : 0;
+/**
+ * Sort by the match key of each item's name, computing each key once
+ * (a comparator would renormalize both names on every comparison).
+ * Ties keep their original order: the decorated sort is stable.
+ */
+function sortedByNameKey<T>(items: readonly T[], nameOf: (item: T) => string): T[] {
+  const decorated = items.map((item) => ({ item, key: matchKey(nameOf(item)) }));
+  decorated.sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+  return decorated.map((entry) => entry.item);
 }
 
 /**
@@ -447,6 +457,8 @@ export function planSync(
   const metadata: MetaMergeEntry[] = [];
   const conflicts: SyncPlan['conflicts'] = [];
   const sameContentDifferentName: NameDifference[] = [];
+  let metaToLocalCount = 0;
+  let metaToRemoteCount = 0;
 
   for (const [hash, remoteFile] of remoteByHash) {
     const localGroup = localByHash.get(hash);
@@ -463,11 +475,11 @@ export function planSync(
         tags: remoteFile.tags,
       };
       const pair = mergePair(localMeta, remoteMeta);
-      if (
-        !fillIsEmpty(pair.toLocal) ||
-        !fillIsEmpty(pair.toRemote) ||
-        pair.conflicts.length > 0
-      ) {
+      const fillsLocal = !fillIsEmpty(pair.toLocal);
+      const fillsRemote = !fillIsEmpty(pair.toRemote);
+      if (fillsLocal || fillsRemote || pair.conflicts.length > 0) {
+        if (fillsLocal) metaToLocalCount += 1;
+        if (fillsRemote) metaToRemoteCount += 1;
         metadata.push({
           sha256: hash,
           name: localRep.name,
@@ -512,9 +524,11 @@ export function planSync(
   for (const [hash, group] of localByHash) {
     if (remoteByHash.has(hash)) continue; // handled as metadata above
     if (remoteTrashedHashes.has(hash)) continue; // trashed there: not sent back
-    const usable = group.some((f) => f.available !== false);
+    // `representative(group, true)` picks an available row when one
+    // exists and falls back to the full group only when none does, so
+    // its result being unavailable is exactly the unusable case.
     const rep = representative(group, true);
-    if (!usable) {
+    if (rep.available === false) {
       skipped.push({ sha256: hash, name: rep.name, side: 'local', reason: 'missing-file' });
       continue;
     }
@@ -523,22 +537,22 @@ export function planSync(
     uploads.push({ sha256: hash, localId: rep.id, name: originalNameOfRecord(rep), size: rep.size });
   }
 
-  downloads.sort((a, b) => compareNames(a.name, b.name));
-  uploads.sort((a, b) => compareNames(a.name, b.name));
-  metadata.sort((a, b) => compareNames(a.name, b.name));
-  skipped.sort((a, b) => compareNames(a.name, b.name));
-  sameContentDifferentName.sort((a, b) => compareNames(a.localName, b.localName));
+  const sortedDownloads = sortedByNameKey(downloads, (d) => d.name);
+  const sortedUploads = sortedByNameKey(uploads, (u) => u.name);
+  const sortedMetadata = sortedByNameKey(metadata, (m) => m.name);
+  const sortedSkipped = sortedByNameKey(skipped, (s) => s.name);
+  const sortedSameName = sortedByNameKey(sameContentDifferentName, (d) => d.localName);
 
   return {
-    downloads,
-    uploads,
-    metadata,
+    downloads: sortedDownloads,
+    uploads: sortedUploads,
+    metadata: sortedMetadata,
     conflicts,
-    skipped,
-    sameContentDifferentName,
-    downloadBytes: downloads.reduce((sum, c) => sum + Math.max(0, c.size), 0),
-    uploadBytes: uploads.reduce((sum, c) => sum + Math.max(0, c.size), 0),
-    metaToLocalCount: metadata.filter((m) => !fillIsEmpty(m.toLocal)).length,
-    metaToRemoteCount: metadata.filter((m) => !fillIsEmpty(m.toRemote)).length,
+    skipped: sortedSkipped,
+    sameContentDifferentName: sortedSameName,
+    downloadBytes: sortedDownloads.reduce((sum, c) => sum + Math.max(0, c.size), 0),
+    uploadBytes: sortedUploads.reduce((sum, c) => sum + Math.max(0, c.size), 0),
+    metaToLocalCount,
+    metaToRemoteCount,
   };
 }

@@ -12,6 +12,8 @@
  */
 import { latinDigits, matchKey } from '../core/normalize';
 import { resolveKind } from '../core/types';
+import { concatChunks, STREAM_CHUNK_BYTES } from './streaming';
+import type { ChunkPull, ChunkSink } from './streaming';
 import type { RemoteFile, RemoteManifest, RemoteTrashed, SyncMetaRecord } from './syncPlan';
 
 export const SYNC_MANIFEST_FORMAT = 'darspack-sync-manifest';
@@ -39,12 +41,36 @@ export interface SyncSignalLike {
 
 export type SyncAbortSignal = AbortSignal | SyncSignalLike;
 
+/** One step of a streamed response body. */
+export interface SyncBodyStep {
+  done: boolean;
+  value?: Uint8Array;
+}
+
+/** Reader over a streamed response body (fetch `body.getReader()` shape). */
+export interface SyncBodyReader {
+  read(): Promise<SyncBodyStep>;
+  cancel?: () => Promise<void> | void;
+}
+
+/**
+ * Streamed response body, when the fetch implementation offers one.
+ * React Native's fetch does not reliably stream response bodies, so
+ * this stays optional: downloads fall back to `arrayBuffer()` and feed
+ * the sink bounded slices of that one buffer instead.
+ */
+export interface SyncBodyLike {
+  getReader?: () => SyncBodyReader | null;
+  [Symbol.asyncIterator]?: () => { next(): Promise<SyncBodyStep>; return?(): Promise<unknown> };
+}
+
 export interface SyncFetchResponse {
   status: number;
   ok?: boolean;
   json?: () => Promise<unknown>;
   text?: () => Promise<string>;
   arrayBuffer?: () => Promise<ArrayBuffer>;
+  body?: SyncBodyLike | null;
   headers?:
     | { get?: (name: string) => string | null }
     | Record<string, string>;
@@ -651,13 +677,16 @@ function contentLengthOf(res: SyncFetchResponse): number | null {
   return Number.isFinite(parsed) && parsed >= 0 ? parsed : null;
 }
 
-/** GET /api/file/<id>?download=1 — the stored bytes of one desktop row. */
-export async function downloadRemoteFile(
+/**
+ * GET /api/file/<id>?download=1 with the status and declared-size
+ * checks applied before any body bytes move.
+ */
+async function fetchDownloadResponse(
   baseUrl: string,
   pin: string,
   remoteId: number,
   opts?: SyncRequestOptions,
-): Promise<Uint8Array> {
+): Promise<SyncFetchResponse> {
   const url = `${baseUrl}/api/file/${remoteId}?${pinQuery(pin)}&download=1`;
   const res = await callFetch(
     url,
@@ -671,16 +700,150 @@ export async function downloadRemoteFile(
   if (declared !== null && declared > limit) {
     throw new SyncError('too-large', res.status);
   }
-  let bytes: Uint8Array;
-  if (typeof res.arrayBuffer === 'function') {
-    bytes = new Uint8Array(await res.arrayBuffer());
-  } else if (typeof res.text === 'function') {
-    bytes = new TextEncoder().encode(await res.text());
-  } else {
-    throw new SyncError('bad-response', res.status);
+  return res;
+}
+
+/**
+ * Feed a download body to `sink` in bounded chunks: streamed readers
+ * first, then the async-iterator body, then `arrayBuffer()`/`text()`
+ * fallbacks sliced into chunk views. The byte limit is enforced as
+ * chunks arrive — a chunk that crosses it is rejected before the sink
+ * sees it — and the caller's abort signal is checked between chunks.
+ * Returns the total byte count. On failure the sink may already hold
+ * a prefix of the body; discarding it is the caller's job.
+ */
+async function forEachResponseChunk(
+  res: SyncFetchResponse,
+  sink: ChunkSink,
+  opts?: SyncRequestOptions,
+): Promise<number> {
+  const limit = downloadLimit(opts);
+  let total = 0;
+  let sinkError: unknown = null;
+  const throwIfAborted = (): void => {
+    if (opts?.signal?.aborted) throw new SyncError('cancelled');
+  };
+  const emit = async (chunk: Uint8Array): Promise<void> => {
+    throwIfAborted();
+    if (chunk.length === 0) return;
+    total += chunk.length;
+    if (total > limit) throw new SyncError('too-large', res.status);
+    try {
+      await sink(chunk);
+    } catch (e) {
+      // A sink failure (e.g. a full disk) is not a transfer failure:
+      // keep the original error for the caller.
+      sinkError = e;
+      throw e;
+    }
+  };
+  const bodyError = (e: unknown): SyncError => {
+    if (e instanceof SyncError) return e;
+    if (opts?.signal?.aborted) return new SyncError('cancelled');
+    return new SyncError('incomplete', res.status);
+  };
+
+  const body = res.body;
+  if (body && typeof body.getReader === 'function') {
+    let reader: SyncBodyReader | null = null;
+    try {
+      reader = body.getReader();
+    } catch {
+      reader = null;
+    }
+    if (reader) {
+      try {
+        for (;;) {
+          throwIfAborted();
+          const step = await reader.read();
+          if (step.done) break;
+          if (step.value) await emit(step.value);
+        }
+      } catch (e) {
+        try {
+          await reader.cancel?.();
+        } catch {
+          // The body error below is the one that matters.
+        }
+        throw sinkError !== null ? sinkError : bodyError(e);
+      }
+      return total;
+    }
   }
-  if (bytes.byteLength > limit) throw new SyncError('too-large', res.status);
-  return bytes;
+
+  const asyncIteratorFn = body?.[Symbol.asyncIterator];
+  if (typeof asyncIteratorFn === 'function') {
+    const iterator = asyncIteratorFn.call(body);
+    try {
+      for (;;) {
+        throwIfAborted();
+        const step = await iterator.next();
+        if (step.done) break;
+        if (step.value) await emit(step.value);
+      }
+    } catch (e) {
+      try {
+        await iterator.return?.();
+      } catch {
+        // The body error below is the one that matters.
+      }
+      throw sinkError !== null ? sinkError : bodyError(e);
+    }
+    return total;
+  }
+
+  let bytes: Uint8Array;
+  try {
+    if (typeof res.arrayBuffer === 'function') {
+      bytes = new Uint8Array(await res.arrayBuffer());
+    } else if (typeof res.text === 'function') {
+      bytes = new TextEncoder().encode(await res.text());
+    } else {
+      throw new SyncError('bad-response', res.status);
+    }
+  } catch (e) {
+    throw bodyError(e);
+  }
+  for (let offset = 0; offset < bytes.length; offset += STREAM_CHUNK_BYTES) {
+    await emit(bytes.subarray(offset, Math.min(bytes.length, offset + STREAM_CHUNK_BYTES)));
+  }
+  return total;
+}
+
+/** GET /api/file/<id>?download=1 — the stored bytes of one desktop row. */
+export async function downloadRemoteFile(
+  baseUrl: string,
+  pin: string,
+  remoteId: number,
+  opts?: SyncRequestOptions,
+): Promise<Uint8Array> {
+  const res = await fetchDownloadResponse(baseUrl, pin, remoteId, opts);
+  const chunks: Uint8Array[] = [];
+  await forEachResponseChunk(
+    res,
+    async (chunk) => {
+      chunks.push(chunk);
+    },
+    opts,
+  );
+  return concatChunks(chunks);
+}
+
+/**
+ * Stream one desktop file to `sink` chunk by chunk (the bounded-memory
+ * download path: pair with a file writer so a 512 MiB download never
+ * sits in memory whole). Returns the byte count; on failure the sink
+ * holds at most a prefix of the body and must be discarded.
+ */
+export async function downloadRemoteFileToSink(
+  baseUrl: string,
+  pin: string,
+  remoteId: number,
+  sink: ChunkSink,
+  opts?: SyncRequestOptions,
+): Promise<number> {
+  const res = await fetchDownloadResponse(baseUrl, pin, remoteId, opts);
+  return forEachResponseChunk(res, sink, opts);
 }
 
 export interface UploadLocalArgs {
@@ -703,18 +866,7 @@ function stringList(value: unknown): string[] {
   return value.filter((v): v is string => typeof v === 'string');
 }
 
-/**
- * POST /api/sync-upload with the raw file bytes as the body and the
- * sender's confirmed metadata as query parameters (tags repeated).
- * Both `imported` and `duplicate` answers are success.
- */
-export async function uploadLocalFile(
-  baseUrl: string,
-  pin: string,
-  args: UploadLocalArgs,
-  bytes: Uint8Array,
-  opts?: SyncRequestOptions,
-): Promise<UploadLocalResult> {
+function uploadUrl(baseUrl: string, pin: string, args: UploadLocalArgs): string {
   const params = new URLSearchParams();
   params.set('pin', pin);
   params.set('name', args.name);
@@ -727,22 +879,10 @@ export async function uploadLocalFile(
   if (meta.schoolYear) params.set('school_year', meta.schoolYear);
   if (meta.note) params.set('note', meta.note);
   for (const tag of meta.tags) params.append('tag', tag);
+  return `${baseUrl}/api/sync-upload?${params.toString()}`;
+}
 
-  const body = bytes.buffer.slice(
-    bytes.byteOffset,
-    bytes.byteOffset + bytes.byteLength,
-  ) as ArrayBuffer;
-  const res = await callFetch(
-    `${baseUrl}/api/sync-upload?${params.toString()}`,
-    {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/octet-stream', ...pinHeaders(pin) },
-      body,
-    },
-    opts,
-    SYNC_TRANSFER_TIMEOUT_MS,
-  );
-  if (res.status !== 200) await throwForStatus(res);
+async function parseUploadResult(res: SyncFetchResponse, args: UploadLocalArgs): Promise<UploadLocalResult> {
   let raw: unknown;
   try {
     raw = await readJsonBody(res);
@@ -763,6 +903,117 @@ export async function uploadLocalFile(
     metaConflicts: stringList(raw.meta_conflicts),
     rows: intOrNull(raw.rows) ?? 0,
   };
+}
+
+async function postUploadBody(
+  baseUrl: string,
+  pin: string,
+  args: UploadLocalArgs,
+  body: unknown,
+  opts?: SyncRequestOptions,
+): Promise<UploadLocalResult> {
+  const res = await callFetch(
+    uploadUrl(baseUrl, pin, args),
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/octet-stream', ...pinHeaders(pin) },
+      body,
+    },
+    opts,
+    SYNC_TRANSFER_TIMEOUT_MS,
+  );
+  if (res.status !== 200) await throwForStatus(res);
+  return parseUploadResult(res, args);
+}
+
+/**
+ * POST /api/sync-upload with the raw file bytes as the body and the
+ * sender's confirmed metadata as query parameters (tags repeated).
+ * Both `imported` and `duplicate` answers are success.
+ */
+export async function uploadLocalFile(
+  baseUrl: string,
+  pin: string,
+  args: UploadLocalArgs,
+  bytes: Uint8Array,
+  opts?: SyncRequestOptions,
+): Promise<UploadLocalResult> {
+  // Reuse the caller's buffer when the view spans it whole instead of
+  // copying the bytes a second time for the request body.
+  const body =
+    bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength
+      ? bytes.buffer
+      : bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
+  return postUploadBody(baseUrl, pin, args, body, opts);
+}
+
+/** A chunked upload source: declared size plus a pull for the bytes. */
+export interface UploadChunkSource {
+  size: number;
+  pull: ChunkPull;
+}
+
+export interface UploadFromSourceOptions extends SyncRequestOptions {
+  /**
+   * Pass the chunks to fetch as an async-iterable request body. Only
+   * enable this for fetch implementations known to accept streaming
+   * bodies — React Native's fetch does not, and otherwise the source
+   * is collected into one bounded buffer first (still a single copy,
+   * with the size cap enforced before and while pulling).
+   */
+  allowStreamingBody?: boolean;
+}
+
+/**
+ * Upload from a chunk source instead of a whole byte array: the
+ * declared size is checked against the upload cap before anything is
+ * pulled, the streamed total is checked again as chunks arrive, and
+ * (without a streaming-capable fetch) the chunks are concatenated
+ * once into the request body — no second copy of the file.
+ */
+export async function uploadLocalFileFromSource(
+  baseUrl: string,
+  pin: string,
+  args: UploadLocalArgs,
+  source: UploadChunkSource,
+  opts?: UploadFromSourceOptions,
+): Promise<UploadLocalResult> {
+  if (source.size > MAX_SYNC_UPLOAD_BYTES) {
+    throw new SyncError('too-large');
+  }
+  if (opts?.allowStreamingBody && typeof Symbol.asyncIterator === 'function') {
+    let streamed = 0;
+    let finished = false;
+    const body = {
+      [Symbol.asyncIterator]: () => ({
+        next: async (): Promise<SyncBodyStep> => {
+          if (finished) return { done: true };
+          if (opts?.signal?.aborted) throw new SyncError('cancelled');
+          const chunk = await source.pull();
+          if (chunk === null) {
+            finished = true;
+            return { done: true };
+          }
+          streamed += chunk.length;
+          if (streamed > MAX_SYNC_UPLOAD_BYTES) throw new SyncError('too-large');
+          return { done: false, value: chunk };
+        },
+      }),
+    };
+    return postUploadBody(baseUrl, pin, args, body, opts);
+  }
+
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    if (opts?.signal?.aborted) throw new SyncError('cancelled');
+    const chunk = await source.pull();
+    if (chunk === null) break;
+    total += chunk.length;
+    if (total > MAX_SYNC_UPLOAD_BYTES) throw new SyncError('too-large');
+    chunks.push(chunk);
+  }
+  return postUploadBody(baseUrl, pin, args, concatChunks(chunks).buffer, opts);
 }
 
 export interface SyncMetaResult {
