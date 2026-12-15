@@ -10,8 +10,7 @@
  */
 import { memo, useCallback, useMemo, useRef } from 'react';
 import type { JSX } from 'react';
-import { Animated, Easing, Pressable, StyleSheet, Text, View } from 'react-native';
-import type { LayoutChangeEvent } from 'react-native';
+import { Animated, Easing, Pressable, StyleSheet, Text, View, type LayoutChangeEvent } from 'react-native';
 import { Check } from 'lucide-react-native';
 import { formatBytes } from '../core/format';
 import { persianDigits } from '../core/normalize';

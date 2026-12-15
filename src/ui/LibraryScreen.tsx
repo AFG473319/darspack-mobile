@@ -22,12 +22,10 @@ import {
   Text,
   TextInput,
   View,
-} from 'react-native';
-import type {
-  GestureResponderEvent,
-  ListRenderItemInfo,
-  NativeScrollEvent,
-  NativeSyntheticEvent,
+  type GestureResponderEvent,
+  type ListRenderItemInfo,
+  type NativeScrollEvent,
+  type NativeSyntheticEvent,
 } from 'react-native';
 import { countBySubject, searchFiles, unclassifiedCount } from '../core/search';
 import { persianDigits } from '../core/normalize';
