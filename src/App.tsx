@@ -27,9 +27,10 @@ import { loadHintsFromVotes, voteHint } from './core/suggest';
 import type { HintVotes } from './core/suggest';
 import type { LibraryFile } from './core/types';
 import { loadCatalogDetailed, saveCatalog } from './library/catalogStorage';
+import { createCatalogStore, type CatalogStore } from './library/catalogMutations';
 import type { Catalog } from './library/catalog';
 import { todayDateKey } from './core/jalali';
-import { loadTaskStore, saveTaskStore } from './planner/tasksStorage';
+import { loadTaskStoreDetailed, saveTaskStore } from './planner/tasksStorage';
 import {
   applyTaskValues,
   normalizeTaskValues,
@@ -81,6 +82,7 @@ import {
   setLibraryRoot,
   shareRecordFile,
   storedFileFor,
+  sweepOrphanedStoredFiles,
   writeBytesToDirectory,
   writeStoredFile,
 } from './library/files';
@@ -104,8 +106,8 @@ import {
   uploadLocalFile,
 } from './library/syncClient';
 import {
-  loadAppSettings,
-  loadHintVotes,
+  loadAppSettingsDetailed,
+  loadHintVotesDetailed,
   saveOnboardingDone,
   saveDetectFromContent,
   saveBackupUri,
@@ -115,7 +117,7 @@ import {
   saveSyncAddress,
 } from './settings/appSettings';
 import {
-  loadAiSettings,
+  loadAiSettingsDetailed,
   saveAiDefaultTier,
   saveAiModel,
   saveAiProvider,
@@ -123,7 +125,7 @@ import {
   saveAiTitleProvider,
 } from './ai/aiSettings';
 import { runAgentTurn, type AgentEvent } from './ai/agent';
-import { loadAiChats, saveAiChats, autoTitle, settleDanglingToolCalls } from './ai/chatStore';
+import { loadAiChatsDetailed, saveAiChat, saveAiChats, autoTitle, settleDanglingToolCalls } from './ai/chatStore';
 import { loadApiKey, saveApiKey } from './ai/keyStore';
 import { invalidateModelCatalog } from './ai/modelCatalog';
 import { createLibraryToolExecutor, describeToolAction, type AiToolContext } from './ai/libraryTools';
@@ -181,6 +183,10 @@ interface NoticeRequest {
 /** Detected chapter/lesson/kind at or above this score are stored at
  * import; filename-only hits stay suggestions. Subject never stores. */
 const STORE_CONFIDENCE = 0.6;
+
+const CATALOG_SAVE_ERROR = 'ذخیرهٔ فهرست کتابخانه ناموفق بود؛ تغییرات فقط در حافظهٔ این جلسه مانده است.';
+const CHAT_SAVE_ERROR = 'ذخیرهٔ گفتگوها ناموفق بود؛ تغییرات فقط در حافظهٔ این جلسه مانده است.';
+const SETTINGS_SAVE_ERROR = 'ذخیرهٔ تنظیمات ناموفق بود؛ تغییر فقط در حافظهٔ این جلسه مانده است.';
 
 const MIME_EXTENSIONS: Record<string, string> = {
   'application/pdf': '.pdf',
@@ -287,7 +293,8 @@ function AppShell(): JSX.Element {
   const [catalogRecoveredWarning, setCatalogRecoveredWarning] = useState(false);
   const [catalogCorruptOpen, setCatalogCorruptOpen] = useState(false);
   const catalogCorruptBlockedRef = useRef(false);
-  const persistChainRef = useRef<Promise<void>>(Promise.resolve());
+  const taskPersistenceBlockedRef = useRef(false);
+  const chatPersistenceBlockedRef = useRef(false);
   const pendingShareRef = useRef<PickedSource[]>([]);
   const [aiNotice, setAiNotice] = useState<{ chatId: string } | null>(null);
   const screenRef = useRef<Screen>({ name: 'home' });
@@ -458,23 +465,56 @@ function AppShell(): JSX.Element {
     outputRange: ['0%', '100%'],
   });
 
+  const catalogStoreRef = useRef<CatalogStore | null>(null);
+  if (catalogStoreRef.current === null) {
+    catalogStoreRef.current = createCatalogStore({
+      initialCatalog: { files: [], nextId: 1 },
+      save: async (next) => {
+        if (catalogCorruptBlockedRef.current) return;
+        await saveCatalog(next);
+        setStorageError((prev) => (prev === CATALOG_SAVE_ERROR ? null : prev));
+      },
+      onChange: (next) => {
+        catalogRef.current = next;
+        setCatalog(next);
+      },
+      onSaveError: () => setStorageError(CATALOG_SAVE_ERROR),
+    });
+  }
+  const catalogStore = catalogStoreRef.current;
+
   const persist = (next: Catalog): void => {
-    catalogRef.current = next;
-    setCatalog(next);
-    if (catalogCorruptBlockedRef.current) return;
-    persistChainRef.current = persistChainRef.current.then(async () => {
-      try {
-        await saveCatalog(catalogRef.current);
-        setStorageError(null);
-      } catch {
-        setStorageError('ذخیرهٔ فهرست کتابخانه ناموفق بود؛ تغییرات فقط در حافظهٔ این جلسه مانده است.');
-      }
+    catalogStore.replace(next);
+  };
+
+  /** Remove stored files no record references; only when no import is running. */
+  const sweepOrphansIfIdle = (): void => {
+    if (importingRef.current) return;
+    void sweepOrphanedStoredFiles(catalogStore.getSnapshot().files).catch(() => undefined);
+  };
+
+  /** A cancellation token that fires when the given signal aborts. */
+  const tokenFromSignal = (signal?: AbortSignal): { cancelled: boolean } => {
+    const token = { cancelled: Boolean(signal?.aborted) };
+    if (signal && !signal.aborted && typeof signal.addEventListener === 'function') {
+      signal.addEventListener('abort', () => {
+        token.cancelled = true;
+      }, { once: true });
+    }
+    return token;
+  };
+
+  /** Report a boolean save result through the storage banner on failure. */
+  const reportFailedSave = (result: Promise<boolean>, message: string): void => {
+    void result.then((ok) => {
+      if (!ok) setStorageError(message);
     });
   };
 
   const persistTasks = (next: TaskStore): void => {
     taskStoreRef.current = next;
     setTaskStore(next);
+    if (taskPersistenceBlockedRef.current) return;
     void saveTaskStore(next).then((ok) => {
       if (!ok) setStorageError('ذخیرهٔ برنامه‌ها ناموفق بود؛ تغییرات فقط در حافظهٔ این جلسه مانده است.');
     });
@@ -485,45 +525,106 @@ function AppShell(): JSX.Element {
     let cancelled = false;
     Promise.all([
       loadCatalogDetailed(),
-      loadAppSettings(),
-      loadHintVotes(),
-      loadTaskStore(),
-      loadAiSettings(),
-      loadAiChats(),
+      loadAppSettingsDetailed(),
+      loadHintVotesDetailed(),
+      loadTaskStoreDetailed(),
+      loadAiSettingsDetailed(),
+      loadAiChatsDetailed(),
       loadApiKey('openrouter'),
       loadApiKey('google'),
     ])
-      .then(async ([detailed, settings, votes, tasks, ai, chats, openRouterKey, googleKey]) => {
-        if (cancelled) return;
-        setLibraryRoot(settings.libraryUri);
-        setLibraryUriState(settings.libraryUri);
-        setDownloadsUriState(settings.downloadsUri);
-        setBackupUriState(settings.backupUri);
-        setDetectEnabled(settings.detectFromContent);
-        setSyncAddress(settings.syncAddress);
-        setShowOnboarding(!settings.onboardingDone);
-        setHintVotes(votes);
-        taskStoreRef.current = tasks;
-        setTaskStore(tasks);
-        setAiSettings(ai);
-        setAiKeyPresent({ openrouter: Boolean(openRouterKey), google: Boolean(googleKey) });
-        const settledChats = settleDanglingToolCalls(chats);
-        aiChatsRef.current = settledChats;
-        setAiChats(settledChats);
-        if (settledChats !== chats) void saveAiChats(settledChats);
-        if (detailed.corrupt && detailed.recoveredFromBackup) {
-          setCatalogRecoveredWarning(true);
-        }
-        if (detailed.corrupt && !detailed.recoveredFromBackup) {
-          setCatalogCorruptOpen(true);
-          catalogCorruptBlockedRef.current = true;
-        }
-        const files = await reconcileLibraryFiles(detailed.catalog.files);
-        if (cancelled) return;
-        const next: Catalog = { files, nextId: detailed.catalog.nextId };
-        catalogRef.current = next;
-        setCatalog(next);
-      })
+      .then(
+        async ([
+          detailed,
+          appSettings,
+          hintVotesLoad,
+          taskLoad,
+          aiSettingsLoad,
+          aiChatsLoad,
+          openRouterKey,
+          googleKey,
+        ]) => {
+          if (cancelled) return;
+          const settings = appSettings.settings;
+          setLibraryRoot(settings.libraryUri);
+          setLibraryUriState(settings.libraryUri);
+          setDownloadsUriState(settings.downloadsUri);
+          setBackupUriState(settings.backupUri);
+          setDetectEnabled(settings.detectFromContent);
+          setSyncAddress(settings.syncAddress);
+          setShowOnboarding(!settings.onboardingDone);
+          setHintVotes(hintVotesLoad.votes);
+          taskStoreRef.current = taskLoad.store;
+          setTaskStore(taskLoad.store);
+          setAiSettings(aiSettingsLoad.settings);
+          setAiKeyPresent({ openrouter: Boolean(openRouterKey), google: Boolean(googleKey) });
+
+          const bootProblems: string[] = [];
+          if (appSettings.readFailed) {
+            bootProblems.push('بعضی از تنظیمات برنامه خوانده نشد؛ برای آن‌ها مقدار پیش‌فرض در نظر گرفته شد.');
+          }
+          if (hintVotesLoad.status === 'read-failed' || hintVotesLoad.corrupt) {
+            bootProblems.push('داده‌های یادگیری دسته‌بندی خوانده نشد.');
+          }
+          if (aiSettingsLoad.readFailed) {
+            bootProblems.push('بعضی از تنظیمات دستیار خوانده نشد؛ برای آن‌ها مقدار پیش‌فرض در نظر گرفته شد.');
+          }
+          if (taskLoad.status === 'read-failed' || taskLoad.status === 'corrupt') {
+            taskPersistenceBlockedRef.current = true;
+            bootProblems.push(
+              'برنامه‌های ذخیره‌شده خوانا نبودند؛ ذخیره‌سازی برنامه‌ها در این جلسه متوقف است تا داده‌های قبلی رونویسی نشوند.',
+            );
+          }
+          if (aiChatsLoad.status === 'error') {
+            chatPersistenceBlockedRef.current = true;
+            bootProblems.push(
+              'گفتگوهای ذخیره‌شده خوانده نشدند؛ ذخیره‌سازی گفتگوها در این جلسه متوقف است تا داده‌های قبلی رونویسی نشوند.',
+            );
+          } else if (aiChatsLoad.status === 'corrupt') {
+            bootProblems.push('بعضی گفتگوهای ذخیره‌شده خوانا نبودند و نادیده گرفته شدند.');
+          }
+          if (detailed.status === 'ok' && detailed.readFailed) {
+            bootProblems.push(
+              detailed.error ? `خواندن فهرست کتابخانه ناقص بود: ${detailed.error}` : 'خواندن فهرست کتابخانه ناقص بود.',
+            );
+          }
+          if (detailed.status === 'read-failed') {
+            bootProblems.push(
+              detailed.error ? `فهرست کتابخانه خوانده نشد: ${detailed.error}` : 'فهرست کتابخانه خوانده نشد.',
+            );
+          }
+          if (bootProblems.length > 0) setStorageError(bootProblems.join('\n'));
+
+          const chats = aiChatsLoad.chats;
+          const settledChats = settleDanglingToolCalls(chats);
+          aiChatsRef.current = settledChats;
+          setAiChats(settledChats);
+          if (aiChatsLoad.status !== 'error') {
+            settledChats.forEach((chat, index) => {
+              if (chat === chats[index]) return;
+              void saveAiChat(chat).then((ok) => {
+                if (!ok) setStorageError(CHAT_SAVE_ERROR);
+              });
+            });
+          }
+          if (detailed.corrupt && detailed.recoveredFromBackup) {
+            setCatalogRecoveredWarning(true);
+          }
+          const catalogBlocked =
+            detailed.status === 'corrupt' ||
+            detailed.status === 'read-failed' ||
+            (detailed.source === 'none' && detailed.status !== 'missing');
+          if (catalogBlocked) {
+            setCatalogCorruptOpen(true);
+            catalogCorruptBlockedRef.current = true;
+          }
+          const files = await reconcileLibraryFiles(detailed.catalog.files);
+          if (cancelled) return;
+          const next: Catalog = { files, nextId: detailed.catalog.nextId };
+          catalogStore.replace(next);
+          sweepOrphansIfIdle();
+        },
+      )
       .catch(() => undefined)
       .finally(() => {
         if (!cancelled) setLoaded(true);
@@ -876,7 +977,7 @@ function AppShell(): JSX.Element {
     }
     if (next !== hintVotes) {
       setHintVotes(next);
-      saveHintVotes(next);
+      reportFailedSave(saveHintVotes(next), SETTINGS_SAVE_ERROR);
     }
   };
 
@@ -1181,7 +1282,7 @@ function AppShell(): JSX.Element {
       if (found) {
         uri = found.uri;
         setDownloadsUriState(uri);
-        await saveDownloadsUri(uri);
+        if (!(await saveDownloadsUri(uri))) setStorageError(SETTINGS_SAVE_ERROR);
         showNotice(
           'پوشهٔ ذخیره',
           `پوشهٔ دانلودها پیدا شد. فایل\u200cها از این به بعد در پوشهٔ ${ltr('DarsPack')} داخل دانلودها ذخیره می\u200cشوند و آنجا در برنامهٔ فایل\u200cها پیدا می\u200cشوند.`,
@@ -1193,7 +1294,7 @@ function AppShell(): JSX.Element {
         const target = await ensureDarsPackDownloadsDirectory(dir.uri);
         uri = target.uri;
         setDownloadsUriState(uri);
-        await saveDownloadsUri(uri);
+        if (!(await saveDownloadsUri(uri))) setStorageError(SETTINGS_SAVE_ERROR);
         showNotice(
           'پوشهٔ ذخیره',
           `فایل\u200cها از این به بعد در پوشهٔ ${ltr('DarsPack')} داخل دانلودها ذخیره می\u200cشوند. می\u200cتوانی آن را از برنامهٔ فایل\u200cها پیدا کنی.`,
@@ -1204,7 +1305,7 @@ function AppShell(): JSX.Element {
       const target = await ensureDarsPackDownloadsDirectory(uri);
       uri = target.uri;
       setDownloadsUriState(uri);
-      await saveDownloadsUri(uri);
+      if (!(await saveDownloadsUri(uri))) setStorageError(SETTINGS_SAVE_ERROR);
     }
     try {
       const dest = await saveRecordToDirectory(file, uri);
@@ -1217,7 +1318,7 @@ function AppShell(): JSX.Element {
       // The picked folder may have lost access; forget it so the next
       // tap asks for the folder again instead of failing forever.
       setDownloadsUriState(null);
-      await saveDownloadsUri(null);
+      if (!(await saveDownloadsUri(null))) setStorageError(SETTINGS_SAVE_ERROR);
       const message = e instanceof Error ? e.message : String(e);
       throw new Error(
         `ذخیره در دانلودها ناموفق بود؛ پوشهٔ انتخاب‌شده در دسترس نیست و دفعهٔ بعد دوباره انتخابش می‌کنی.\n\n${message.slice(0, 200)}`,
@@ -1228,7 +1329,7 @@ function AppShell(): JSX.Element {
   // ----- settings: detection, library directory, backup -----
   const handleDetectChange = (enabled: boolean): void => {
     setDetectEnabled(enabled);
-    saveDetectFromContent(enabled);
+    reportFailedSave(saveDetectFromContent(enabled), SETTINGS_SAVE_ERROR);
   };
 
   const handleChangeLibraryDirectory = (): void => {
@@ -1728,8 +1829,9 @@ function AppShell(): JSX.Element {
   const persistAiChats = (next: AiChat[]): void => {
     aiChatsRef.current = next;
     setAiChats(next);
+    if (chatPersistenceBlockedRef.current) return;
     void saveAiChats(next).then((ok) => {
-      if (!ok) setStorageError('ذخیرهٔ گفتگوها ناموفق بود؛ تغییرات فقط در حافظهٔ این جلسه مانده است.');
+      if (!ok) setStorageError(CHAT_SAVE_ERROR);
     });
   };
 
@@ -2180,7 +2282,7 @@ function AppShell(): JSX.Element {
       pendingSyncRef.current = { planId, plan, address: target, pin };
       if (target !== syncAddress) {
         setSyncAddress(target);
-        saveSyncAddress(target);
+        reportFailedSave(saveSyncAddress(target), SETTINGS_SAVE_ERROR);
       }
       return {
         planId,
@@ -2370,7 +2472,7 @@ function AppShell(): JSX.Element {
 
   const finishOnboarding = (): void => {
     setShowOnboarding(false);
-    saveOnboardingDone(true);
+    reportFailedSave(saveOnboardingDone(true), SETTINGS_SAVE_ERROR);
   };
 
   useEffect(() => {
@@ -2497,8 +2599,11 @@ function AppShell(): JSX.Element {
                       ? { ...s, provider, openrouterModel: model }
                       : { ...s, provider, googleModel: model },
                   );
-                  saveAiProvider(provider);
-                  saveAiModel(provider, model);
+                  void Promise.all([saveAiProvider(provider), saveAiModel(provider, model)]).then(
+                    ([providerOk, modelOk]) => {
+                      if (!providerOk || !modelOk) setStorageError(SETTINGS_SAVE_ERROR);
+                    },
+                  );
                 }}
                 onBack={goBack}
                 onOpenHistory={() => {
@@ -2560,7 +2665,7 @@ function AppShell(): JSX.Element {
               hasKey: aiKeyPresent,
               onProviderChange: (provider) => {
                 setAiSettings((s) => ({ ...s, provider }));
-                saveAiProvider(provider);
+                reportFailedSave(saveAiProvider(provider), SETTINGS_SAVE_ERROR);
               },
               onModelChange: (provider, model) => {
                 setAiSettings((s) =>
@@ -2568,20 +2673,23 @@ function AppShell(): JSX.Element {
                     ? { ...s, provider, openrouterModel: model }
                     : { ...s, provider, googleModel: model },
                 );
-                saveAiProvider(provider);
-                saveAiModel(provider, model);
+                void Promise.all([saveAiProvider(provider), saveAiModel(provider, model)]).then(
+                  ([providerOk, modelOk]) => {
+                    if (!providerOk || !modelOk) setStorageError(SETTINGS_SAVE_ERROR);
+                  },
+                );
               },
               onDefaultTierChange: (tier: AiAccessTier) => {
                 setAiSettings((s) => ({ ...s, defaultTier: tier }));
-                saveAiDefaultTier(tier);
+                reportFailedSave(saveAiDefaultTier(tier), SETTINGS_SAVE_ERROR);
               },
               onTitleProviderChange: (provider: AiProviderId) => {
                 setAiSettings((s) => ({ ...s, titleProvider: provider }));
-                saveAiTitleProvider(provider);
+                reportFailedSave(saveAiTitleProvider(provider), SETTINGS_SAVE_ERROR);
               },
               onTitleModelChange: (model: string | null) => {
                 setAiSettings((s) => ({ ...s, titleModel: model }));
-                saveAiTitleModel(model);
+                reportFailedSave(saveAiTitleModel(model), SETTINGS_SAVE_ERROR);
               },
               onSaveKey: async (provider, key) => {
                 const ok = await saveApiKey(provider, key);
@@ -2605,7 +2713,7 @@ function AppShell(): JSX.Element {
             onCancel={handleCancelSync}
             onRememberAddress={(address) => {
               setSyncAddress(address);
-              saveSyncAddress(address);
+              reportFailedSave(saveSyncAddress(address), SETTINGS_SAVE_ERROR);
             }}
           />
         ) : screen.name === 'bulkEdit' ? (

@@ -24,7 +24,7 @@ const CHATS_INDEX_KEY = 'darspack.aiChats.index.v2';
 const CHAT_KEY_PREFIX = 'darspack.aiChat.v2.';
 const CORRUPT_CHATS_KEY = 'darspack.aiChats.corrupt.v2';
 const CHAT_FORMAT_VERSION = 2;
-const MAX_MESSAGES_PER_CHAT = 400;
+export const MAX_MESSAGES_PER_CHAT = 400;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
