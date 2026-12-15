@@ -230,4 +230,40 @@ export function reserveCatalogIds(catalog: Catalog, count: number): ReserveIdsRe
   return { catalog: { ...base, nextId: base.nextId + count }, ids };
 }
 
+export interface AppendFilesResult {
+  catalog: Catalog;
+  added: LibraryFile[];
+  skipped: LibraryFile[];
+}
+
+/**
+ * Append records whose ids are not already present (first wins for
+ * duplicates within `additions` too), advancing `nextId` past every
+ * appended id. Existing records are never overwritten, so an append
+ * landing after concurrent edits cannot drop or revert them. When
+ * nothing is added the input catalog is returned unchanged.
+ */
+export function appendCatalogFiles(
+  catalog: Catalog,
+  additions: readonly LibraryFile[],
+): AppendFilesResult {
+  const taken = new Set(catalog.files.map((file) => file.id));
+  const added: LibraryFile[] = [];
+  const skipped: LibraryFile[] = [];
+  for (const file of additions) {
+    if (taken.has(file.id)) {
+      skipped.push(file);
+    } else {
+      taken.add(file.id);
+      added.push(file);
+    }
+  }
+  if (added.length === 0) return { catalog, added, skipped };
+  return {
+    catalog: normalizeCatalog({ files: [...catalog.files, ...added], nextId: catalog.nextId }),
+    added,
+    skipped,
+  };
+}
+
 

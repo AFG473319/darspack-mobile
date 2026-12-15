@@ -118,14 +118,14 @@ describe('createCatalogStore', () => {
       order.push('first-start');
       await gate.promise;
       return {
-        catalog: appendCatalogFiles(current, [makeFile(1, 'a.pdf')]),
+        catalog: appendCatalogFiles(current, [makeFile(1, 'a.pdf')]).catalog,
         result: 'r1',
       };
     });
     const second = store.mutate(async (current) => {
       order.push(`second-files:${current.files.length}`);
       return {
-        catalog: appendCatalogFiles(current, [makeFile(2, 'b.pdf')]),
+        catalog: appendCatalogFiles(current, [makeFile(2, 'b.pdf')]).catalog,
         result: 'r2',
       };
     });
@@ -145,7 +145,7 @@ describe('createCatalogStore', () => {
       throw new Error('boom');
     });
     const succeeding = store.mutate(async (current) => ({
-      catalog: appendCatalogFiles(current, [makeFile(1, 'a.pdf')]),
+      catalog: appendCatalogFiles(current, [makeFile(1, 'a.pdf')]).catalog,
       result: 'ok',
     }));
     await expect(failing).rejects.toThrow('boom');
@@ -193,9 +193,9 @@ describe('createCatalogStore', () => {
       },
     });
 
-    store.update((c) => appendCatalogFiles(c, [makeFile(1, 'a.pdf')]));
-    store.update((c) => appendCatalogFiles(c, [makeFile(2, 'b.pdf')]));
-    store.update((c) => appendCatalogFiles(c, [makeFile(3, 'c.pdf')]));
+    store.update((c) => appendCatalogFiles(c, [makeFile(1, 'a.pdf')]).catalog);
+    store.update((c) => appendCatalogFiles(c, [makeFile(2, 'b.pdf')]).catalog);
+    store.update((c) => appendCatalogFiles(c, [makeFile(3, 'c.pdf')]).catalog);
     gate.open();
     await store.flush();
 
@@ -219,12 +219,12 @@ describe('createCatalogStore', () => {
       },
     });
 
-    store.update((c) => appendCatalogFiles(c, [makeFile(1, 'a.pdf')]));
+    store.update((c) => appendCatalogFiles(c, [makeFile(1, 'a.pdf')]).catalog);
     await store.flush();
     expect(errors).toHaveLength(1);
     expect(store.getSnapshot().files.map((f) => f.name)).toEqual(['a.pdf']);
 
-    store.update((c) => appendCatalogFiles(c, [makeFile(2, 'b.pdf')]));
+    store.update((c) => appendCatalogFiles(c, [makeFile(2, 'b.pdf')]).catalog);
     await store.flush();
     expect(saved[saved.length - 1]?.files.map((f) => f.name)).toEqual(['a.pdf', 'b.pdf']);
   });
@@ -232,7 +232,7 @@ describe('createCatalogStore', () => {
   it('mirrors every applied catalog to onChange synchronously', () => {
     const { store, changes } = makeStore();
     const id = store.reserveId();
-    store.update((c) => appendCatalogFiles(c, [makeFile(id, 'a.pdf')]));
+    store.update((c) => appendCatalogFiles(c, [makeFile(id, 'a.pdf')]).catalog);
     expect(changes.length).toBeGreaterThanOrEqual(2);
     expect(changes[changes.length - 1]).toBe(store.getSnapshot());
   });
@@ -241,19 +241,21 @@ describe('createCatalogStore', () => {
 describe('appendCatalogFiles', () => {
   it('skips ids already present and duplicates within the additions', () => {
     const catalog = { files: [makeFile(1, 'a.pdf')], nextId: 2 };
-    const next = appendCatalogFiles(catalog, [
+    const { catalog: next, added, skipped } = appendCatalogFiles(catalog, [
       makeFile(1, 'again.pdf'),
       makeFile(2, 'b.pdf'),
       makeFile(2, 'b-dup.pdf'),
     ]);
     expect(next.files.map((f) => f.name)).toEqual(['a.pdf', 'b.pdf']);
     expect(next.nextId).toBe(3);
+    expect(added.map((f) => f.name)).toEqual(['b.pdf']);
+    expect(skipped.map((f) => f.name)).toEqual(['again.pdf', 'b-dup.pdf']);
   });
 
   it('returns the input catalog when nothing is added', () => {
     const catalog = { files: [makeFile(1, 'a.pdf')], nextId: 2 };
-    expect(appendCatalogFiles(catalog, [makeFile(1, 'again.pdf')])).toBe(catalog);
-    expect(appendCatalogFiles(catalog, [])).toBe(catalog);
+    expect(appendCatalogFiles(catalog, [makeFile(1, 'again.pdf')]).catalog).toBe(catalog);
+    expect(appendCatalogFiles(catalog, []).catalog).toBe(catalog);
   });
 });
 
@@ -279,7 +281,7 @@ describe('createCatalogStore interleavings', () => {
     // While the hashes are being computed, a new file lands and an
     // existing record is edited; neither may be lost or reverted.
     const landedId = store.reserveId();
-    store.update((c) => appendCatalogFiles(c, [makeFile(landedId, 'c.pdf')]));
+    store.update((c) => appendCatalogFiles(c, [makeFile(landedId, 'c.pdf')]).catalog);
     store.update((current) => ({
       ...current,
       files: current.files.map((f) => (f.id === 2 ? { ...f, subject: 'ریاضی' } : f)),
@@ -325,12 +327,12 @@ describe('createCatalogStore interleavings', () => {
     const restoreFlow = (async () => {
       const id = store.reserveId();
       await restoreGate.promise;
-      store.update((c) => appendCatalogFiles(c, [makeFile(id, 'restored.pdf')]));
+      store.update((c) => appendCatalogFiles(c, [makeFile(id, 'restored.pdf')]).catalog);
     })();
     const syncFlow = (async () => {
       const id = store.reserveId();
       await syncGate.promise;
-      store.update((c) => appendCatalogFiles(c, [makeFile(id, 'downloaded.pdf')]));
+      store.update((c) => appendCatalogFiles(c, [makeFile(id, 'downloaded.pdf')]).catalog);
     })();
 
     syncGate.open();
@@ -353,7 +355,7 @@ describe('createCatalogStore interleavings', () => {
 
   it('an updater returning the current catalog commits nothing', async () => {
     const { store, saved, changes } = makeStore();
-    store.update((c) => appendCatalogFiles(c, [makeFile(1, 'a.pdf')]));
+    store.update((c) => appendCatalogFiles(c, [makeFile(1, 'a.pdf')]).catalog);
     await store.flush();
     const changeCount = changes.length;
     const savedCount = saved.length;
