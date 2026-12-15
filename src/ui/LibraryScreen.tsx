@@ -7,7 +7,7 @@
  * and land in the import review. Files are listed as ruled rows, not
  * cards: a hairline between files, a coloured spine for the kind.
  */
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { ComponentRef, JSX } from 'react';
 import {
   ActivityIndicator,
@@ -22,6 +22,12 @@ import {
   Text,
   TextInput,
   View,
+} from 'react-native';
+import type {
+  GestureResponderEvent,
+  ListRenderItemInfo,
+  NativeScrollEvent,
+  NativeSyntheticEvent,
 } from 'react-native';
 import { countBySubject, searchFiles, unclassifiedCount } from '../core/search';
 import { persianDigits } from '../core/normalize';
@@ -76,6 +82,29 @@ export interface LibraryScreenProps {
   hideSectionSwitch?: boolean;
   /** Reports the reserved slot's Y offset within this screen. */
   onSectionSwitchLayout?: (y: number) => void;
+  /**
+   * Screen-local state to restore on mount (held by the app shell
+   * while this screen is unmounted). All optional; omitted in previews.
+   */
+  initialScrollOffset?: number;
+  onQueryChange?: (query: string) => void;
+  onKindFilterChange?: (kind: FileKind | null) => void;
+  onSubjectFilterChange?: (subject: SubjectFilter) => void;
+  onSelectionChange?: (ids: readonly number[]) => void;
+  onScrollOffsetChange?: (offset: number) => void;
+}
+
+/** Screen-local UI state the app shell can hold across unmounts. */
+export interface LibraryScreenUiState {
+  query: string;
+  kindFilter: FileKind | null;
+  subjectFilter: SubjectFilter;
+  selectedIds: readonly number[];
+  scrollOffset: number;
+}
+
+function keyExtractor(item: LibraryFile): string {
+  return String(item.id);
 }
 
 function fa(n: number): string {
@@ -152,6 +181,12 @@ export function LibraryScreen({
   active = true,
   hideSectionSwitch = false,
   onSectionSwitchLayout,
+  initialScrollOffset,
+  onQueryChange,
+  onKindFilterChange,
+  onSubjectFilterChange,
+  onSelectionChange,
+  onScrollOffsetChange,
 }: LibraryScreenProps): JSX.Element {
   const { theme } = useTheme();
   const styles = useMemo(() => createStyles(theme), [theme]);
@@ -162,6 +197,32 @@ export function LibraryScreen({
   const [addPanelOpen, setAddPanelOpen] = useState(initialAddPanelOpen ?? false);
   const [selectionMode, setSelectionMode] = useState((initialSelectedIds?.length ?? 0) > 0);
   const [selectedIds, setSelectedIds] = useState<ReadonlySet<number>>(() => new Set(initialSelectedIds ?? []));
+
+  // Latest notify callbacks for stable wrapper setters: the app shell
+  // may inline these, and the wrappers must not churn when it does.
+  const notifyRef = useRef({ onQueryChange, onKindFilterChange, onSubjectFilterChange, onSelectionChange, onScrollOffsetChange });
+  notifyRef.current.onQueryChange = onQueryChange;
+  notifyRef.current.onKindFilterChange = onKindFilterChange;
+  notifyRef.current.onSubjectFilterChange = onSubjectFilterChange;
+  notifyRef.current.onSelectionChange = onSelectionChange;
+  notifyRef.current.onScrollOffsetChange = onScrollOffsetChange;
+
+  const changeQuery = useCallback((next: string): void => {
+    setQuery(next);
+    notifyRef.current.onQueryChange?.(next);
+  }, []);
+  const changeKindFilter = useCallback((kind: FileKind | null): void => {
+    setKindFilter(kind);
+    notifyRef.current.onKindFilterChange?.(kind);
+  }, []);
+  const changeSubjectFilter = useCallback((subject: SubjectFilter): void => {
+    setSubjectFilter(subject);
+    notifyRef.current.onSubjectFilterChange?.(subject);
+  }, []);
+  const clearKindAndSubject = useCallback((): void => {
+    changeKindFilter(null);
+    changeSubjectFilter(null);
+  }, [changeKindFilter, changeSubjectFilter]);
 
   // Add panel mount/anim: closing plays a short fade+rises out before
   // unmounting instead of vanishing in one frame.
@@ -196,7 +257,12 @@ export function LibraryScreen({
   const listRef = useRef<FlatList<LibraryFile> | null>(null);
   const listWrapRef = useRef<ComponentRef<typeof View>>(null);
   const rowHeightsRef = useRef(new Map<number, number>());
-  const scrollOffsetRef = useRef(0);
+  const scrollOffsetRef = useRef(initialScrollOffset ?? 0);
+  const pendingRestoreRef = useRef((initialScrollOffset ?? 0) > 0);
+  const scrollNotifyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const visibleFilesRef = useRef<LibraryFile[]>([]);
+  const onSelectFileRef = useRef(onSelectFile);
+  onSelectFileRef.current = onSelectFile;
   const selectionModeRef = useRef(selectionMode);
   const selectedIdsRef = useRef(selectedIds);
   selectionModeRef.current = selectionMode;
@@ -210,19 +276,42 @@ export function LibraryScreen({
   const autoScrollTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const autoScrollDirRef = useRef(0);
 
-  const stopAutoScroll = (): void => {
+  const handleListScroll = useCallback((event: NativeSyntheticEvent<NativeScrollEvent>): void => {
+    scrollOffsetRef.current = event.nativeEvent.contentOffset.y;
+    if (scrollNotifyTimerRef.current) return;
+    scrollNotifyTimerRef.current = setTimeout(() => {
+      scrollNotifyTimerRef.current = null;
+      notifyRef.current.onScrollOffsetChange?.(scrollOffsetRef.current);
+    }, 400);
+  }, []);
+
+  const handleListContentSizeChange = useCallback((_width: number, _height: number): void => {
+    if (!pendingRestoreRef.current) return;
+    pendingRestoreRef.current = false;
+    listRef.current?.scrollToOffset({ offset: scrollOffsetRef.current, animated: false });
+  }, []);
+
+  useEffect(
+    () => () => {
+      if (scrollNotifyTimerRef.current) clearTimeout(scrollNotifyTimerRef.current);
+      notifyRef.current.onScrollOffsetChange?.(scrollOffsetRef.current);
+    },
+    [],
+  );
+
+  const stopAutoScroll = useCallback((): void => {
     if (autoScrollTimerRef.current) {
       clearInterval(autoScrollTimerRef.current);
       autoScrollTimerRef.current = null;
     }
     autoScrollDirRef.current = 0;
-  };
+  }, []);
 
-  const endScrub = (): void => {
+  const endScrub = useCallback((): void => {
     scrubArmedRef.current = false;
     scrubPageYRef.current = null;
     stopAutoScroll();
-  };
+  }, [stopAutoScroll]);
 
   useEffect(() => stopAutoScroll, []);
 
@@ -265,29 +354,40 @@ export function LibraryScreen({
     }
   }, [files, selectionMode, selectedIds]);
 
-  const enterSelection = (file: LibraryFile): void => {
-    setSelectionMode(true);
-    setSelectedIds(new Set([file.id]));
-  };
+  useEffect(() => {
+    notifyRef.current.onSelectionChange?.([...selectedIds]);
+  }, [selectedIds]);
 
-  const toggleSelection = (file: LibraryFile): void => {
-    const next = new Set(selectedIds);
+  const enterSelection = useCallback((file: LibraryFile): void => {
+    const next = new Set([file.id]);
+    selectedIdsRef.current = next;
+    setSelectionMode(true);
+    setSelectedIds(next);
+  }, []);
+
+  const toggleSelection = useCallback((file: LibraryFile): void => {
+    const next = new Set(selectedIdsRef.current);
     if (next.has(file.id)) next.delete(file.id);
     else next.add(file.id);
+    selectedIdsRef.current = next;
     setSelectedIds(next);
     if (next.size === 0) setSelectionMode(false);
-  };
+  }, []);
 
-  const exitSelection = (): void => {
+  const exitSelection = useCallback((): void => {
     endScrub();
+    selectedIdsRef.current = new Set();
     setSelectionMode(false);
     setSelectedIds(new Set());
-  };
+  }, [endScrub]);
 
-  const handleRowPress = (file: LibraryFile): void => {
-    if (selectionMode) toggleSelection(file);
-    else onSelectFile(file);
-  };
+  const handleRowPress = useCallback(
+    (file: LibraryFile): void => {
+      if (selectionModeRef.current) toggleSelection(file);
+      else onSelectFileRef.current(file);
+    },
+    [toggleSelection],
+  );
 
   const kindCounts = useMemo(() => {
     const counts = new Map<FileKind, number>();
@@ -308,12 +408,16 @@ export function LibraryScreen({
     return searchFiles(files, query, filters);
   }, [files, query, kindFilter, subjectFilter]);
 
-  const selectAllVisible = (): void => {
-    setSelectedIds(new Set(visibleFiles.map((f) => f.id)));
-  };
+  visibleFilesRef.current = visibleFiles;
+
+  const selectAllVisible = useCallback((): void => {
+    const next = new Set(visibleFilesRef.current.map((f) => f.id));
+    selectedIdsRef.current = next;
+    setSelectedIds(next);
+  }, []);
 
   /** Index of the scrubbed file under a content Y, from measured row heights. */
-  const indexAtContentY = (contentY: number): number => {
+  const indexAtContentY = useCallback((contentY: number): number => {
     const scrubFiles = scrubFilesRef.current;
     if (scrubFiles.length === 0) return 0;
     const measured = [...rowHeightsRef.current.values()];
@@ -325,10 +429,10 @@ export function LibraryScreen({
       y += h;
     }
     return scrubFiles.length - 1;
-  };
+  }, [theme]);
 
   /** Selection = pre-scrub selection plus the anchor..index range. */
-  const applyScrubRange = (index: number): void => {
+  const applyScrubRange = useCallback((index: number): void => {
     const scrubFiles = scrubFilesRef.current;
     const anchor = scrubAnchorRef.current;
     const lo = Math.min(anchor, index);
@@ -340,9 +444,9 @@ export function LibraryScreen({
     scrubAddedRef.current = desired;
     selectedIdsRef.current = next;
     setSelectedIds(next);
-  };
+  }, []);
 
-  const scrubToPageY = (pageY: number): void => {
+  const scrubToPageY = useCallback((pageY: number): void => {
     if (!scrubArmedRef.current) return;
     scrubPageYRef.current = pageY;
     const win = listWindowRef.current;
@@ -370,20 +474,39 @@ export function LibraryScreen({
       const rel = y - listWindowRef.current.y;
       applyScrubRange(indexAtContentY(nextOffset + rel));
     }, 16);
-  };
+  }, [applyScrubRange, indexAtContentY, stopAutoScroll]);
 
   /** Long-press: enter selection (or re-anchor), then arm slide-scrubbing. */
-  const handleRowLongPress = (file: LibraryFile, index: number): void => {
-    if (!selectionModeRef.current) enterSelection(file);
-    scrubFilesRef.current = visibleFiles;
-    scrubAnchorRef.current = index;
-    scrubAddedRef.current = new Set();
-    scrubArmedRef.current = true;
-    scrubPageYRef.current = null;
-    listWrapRef.current?.measureInWindow((_x, y, _w, h) => {
-      listWindowRef.current = { y, height: h };
-    });
-  };
+  const handleRowLongPress = useCallback(
+    (file: LibraryFile, index: number): void => {
+      if (!selectionModeRef.current) enterSelection(file);
+      const visible = visibleFilesRef.current;
+      const found = visible.findIndex((f) => f.id === file.id);
+      scrubFilesRef.current = visible;
+      scrubAnchorRef.current = found >= 0 ? found : index;
+      scrubAddedRef.current = new Set();
+      scrubArmedRef.current = true;
+      scrubPageYRef.current = null;
+      listWrapRef.current?.measureInWindow((_x, y, _w, h) => {
+        listWindowRef.current = { y, height: h };
+      });
+    },
+    [enterSelection],
+  );
+
+  const handleRowMeasure = useCallback((fileId: number, height: number): void => {
+    rowHeightsRef.current.set(fileId, height);
+  }, []);
+
+  const handleListTouchMove = useCallback(
+    (event: GestureResponderEvent): void => {
+      scrubToPageY(event.nativeEvent.pageY);
+    },
+    [scrubToPageY],
+  );
+  const handleListTouchEnd = useCallback((): void => {
+    endScrub();
+  }, [endScrub]);
 
   // The wrapper only claims the touch stream while a scrub session is
   // armed (a long-press is being held); otherwise taps and native
@@ -400,18 +523,135 @@ export function LibraryScreen({
         onPanResponderRelease: () => endScrub(),
         onPanResponderTerminate: () => endScrub(),
       }),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [],
+    [scrubToPageY, endScrub],
   );
 
   const hasActiveFilter = Boolean(query.trim() || kindFilter || subjectFilter !== null);
-  const summary = filterSummary(kindFilter, subjectFilter);
+  const summary = useMemo(() => filterSummary(kindFilter, subjectFilter), [kindFilter, subjectFilter]);
 
-  const clearFilters = (): void => {
-    setQuery('');
-    setKindFilter(null);
-    setSubjectFilter(null);
-  };
+  const clearFilters = useCallback((): void => {
+    changeQuery('');
+    changeKindFilter(null);
+    changeSubjectFilter(null);
+  }, [changeQuery, changeKindFilter, changeSubjectFilter]);
+
+  const renderFileRow = useCallback(
+    ({ item, index }: ListRenderItemInfo<LibraryFile>) => (
+      <FileRow
+        file={item}
+        issueKind={issues.get(item.id)?.kind ?? null}
+        index={index}
+        selected={selectionMode && selectedIds.has(item.id)}
+        onPress={handleRowPress}
+        onLongPress={handleRowLongPress}
+        onMeasureRow={handleRowMeasure}
+      />
+    ),
+    [issues, selectionMode, selectedIds, handleRowPress, handleRowLongPress, handleRowMeasure],
+  );
+
+  const listExtraData = useMemo(
+    () => ({ issues, selectionMode, selectedIds }),
+    [issues, selectionMode, selectedIds],
+  );
+
+  const listContentStyle = useMemo(
+    () => [styles.listContent, selectionMode ? styles.listContentSelected : null],
+    [styles, selectionMode],
+  );
+
+  const refreshControl = useMemo(
+    () => (
+      <RefreshControl
+        refreshing={false}
+        onRefresh={onRevalidate}
+        tintColor={theme.accent}
+        colors={[theme.accent]}
+      />
+    ),
+    [onRevalidate, theme.accent],
+  );
+
+  const listEmpty = useMemo(
+    () =>
+      files.length === 0 ? (
+        <FadeRise style={styles.emptyBox}>
+          <Text style={styles.emptyTitle}>کتابخانه‌ات خالی است</Text>
+          <Text style={styles.emptyText}>
+            فایل‌های درسی‌ات را اضافه کن تا همیشه پیداشان کنی؛ مثلاً جزوه‌ها و نمونه‌سوال‌ها.
+          </Text>
+          <View style={styles.emptyButtons}>
+            <AnimatedPressable onPress={onAddFiles} style={styles.emptyPrimary} innerStyle={styles.emptyPrimaryInner}>
+              <Text style={styles.emptyPrimaryText}>انتخاب فایل‌ها</Text>
+            </AnimatedPressable>
+            <AnimatedPressable onPress={onAddFolder} style={styles.emptySecondary} innerStyle={styles.emptySecondaryInner}>
+              <Text style={styles.emptySecondaryText}>انتخاب پوشه</Text>
+            </AnimatedPressable>
+          </View>
+          <Text style={styles.emptyHint}>
+            از برنامه‌های دیگر هم می‌توانی با «اشتراک‌گذاری» فایل بفرستی به درس‌پک.
+          </Text>
+        </FadeRise>
+      ) : (
+        <FadeRise style={styles.emptyBox}>
+          <Text style={styles.emptyTitle}>فایلی پیدا نشد</Text>
+          {hasActiveFilter ? (
+            <AnimatedPressable onPress={clearFilters} style={styles.clearFiltersButton} innerStyle={styles.clearFiltersButtonInner}>
+              <Text style={styles.clearFiltersText}>پاک کردن فیلترها</Text>
+            </AnimatedPressable>
+          ) : null}
+        </FadeRise>
+      ),
+    [files.length, hasActiveFilter, styles, onAddFiles, onAddFolder, clearFilters],
+  );
+
+  const visibleCount = visibleFiles.length;
+  const totalCount = files.length;
+  const listFooter = useMemo(
+    () =>
+      visibleCount > 0 ? (
+        <Text style={styles.footer}>
+          {hasActiveFilter
+            ? `نمایش ${fa(visibleCount)} از ${fa(totalCount)} فایل`
+            : `${fa(visibleCount)} فایل`}
+        </Text>
+      ) : undefined,
+    [visibleCount, totalCount, hasActiveFilter, styles],
+  );
+
+  const dockActions = useMemo(
+    () => [
+      {
+        key: 'selectAll',
+        label: 'همه',
+        accessibilityLabel: 'انتخاب همه',
+        Icon: CheckCheck,
+        disabled: selectedIds.size === visibleFiles.length,
+        onPress: selectAllVisible,
+      },
+      {
+        key: 'edit',
+        label: 'ویرایش',
+        accessibilityLabel: 'ویرایش گروهی',
+        Icon: Pencil,
+        disabled: selectedIds.size === 0,
+        onPress: () => onBulkEdit([...selectedIds]),
+      },
+      {
+        key: 'trash',
+        label: 'حذف',
+        accessibilityLabel: 'انتقال به سطل زباله',
+        Icon: Trash2,
+        danger: true,
+        disabled: selectedIds.size === 0,
+        onPress: () => {
+          onBulkTrash([...selectedIds]);
+          exitSelection();
+        },
+      },
+    ],
+    [selectedIds, visibleFiles.length, onBulkEdit, onBulkTrash, selectAllVisible, exitSelection],
+  );
 
   return (
     <View style={styles.root}>
@@ -553,7 +793,7 @@ export function LibraryScreen({
         <Search size={19} color={theme.faint} strokeWidth={2} />
         <TextInput
           value={query}
-          onChangeText={setQuery}
+          onChangeText={changeQuery}
           placeholder="جست‌وجو در فایل‌ها…"
           placeholderTextColor={theme.faint}
           returnKeyType="search"
@@ -563,7 +803,7 @@ export function LibraryScreen({
           <Pressable
             accessibilityRole="button"
             accessibilityLabel="پاک کردن جست‌وجو"
-            onPress={() => setQuery('')}
+            onPress={() => changeQuery('')}
             style={styles.clearButton}
           >
             <X size={19} color={theme.muted} strokeWidth={2.2} />
@@ -592,7 +832,7 @@ export function LibraryScreen({
         <FadeRise rise={6} style={styles.nudgeMount}>
           <Pressable
             accessibilityRole="button"
-            onPress={() => setSubjectFilter('unclassified')}
+            onPress={() => changeSubjectFilter('unclassified')}
             style={styles.nudgeRow}
           >
             <Text style={styles.nudgeText}>
@@ -607,74 +847,21 @@ export function LibraryScreen({
       <FlatList<LibraryFile>
         ref={listRef}
         data={visibleFiles}
-        keyExtractor={(item) => String(item.id)}
-        onScroll={(event) => {
-          scrollOffsetRef.current = event.nativeEvent.contentOffset.y;
-        }}
+        keyExtractor={keyExtractor}
+        extraData={listExtraData}
+        initialNumToRender={12}
+        windowSize={9}
+        maxToRenderPerBatch={12}
+        onScroll={handleListScroll}
+        onContentSizeChange={handleListContentSizeChange}
         scrollEventThrottle={16}
-        onTouchMove={(event) => scrubToPageY(event.nativeEvent.pageY)}
-        onTouchEnd={() => endScrub()}
-        renderItem={({ item, index }) => (
-          <FileRow
-            file={item}
-            issueKind={issues.get(item.id)?.kind ?? null}
-            index={index}
-            selected={selectionMode && selectedIds.has(item.id)}
-            onPress={handleRowPress}
-            onLongPress={() => handleRowLongPress(item, index)}
-            onRowLayout={(height) => {
-              rowHeightsRef.current.set(item.id, height);
-            }}
-          />
-        )}
-        contentContainerStyle={[styles.listContent, selectionMode ? styles.listContentSelected : null]}
-        refreshControl={
-          <RefreshControl
-            refreshing={false}
-            onRefresh={onRevalidate}
-            tintColor={theme.accent}
-            colors={[theme.accent]}
-          />
-        }
-        ListEmptyComponent={
-          files.length === 0 ? (
-            <FadeRise style={styles.emptyBox}>
-              <Text style={styles.emptyTitle}>کتابخانه‌ات خالی است</Text>
-              <Text style={styles.emptyText}>
-                فایل‌های درسی‌ات را اضافه کن تا همیشه پیداشان کنی؛ مثلاً جزوه‌ها و نمونه‌سوال‌ها.
-              </Text>
-              <View style={styles.emptyButtons}>
-                <AnimatedPressable onPress={onAddFiles} style={styles.emptyPrimary} innerStyle={styles.emptyPrimaryInner}>
-                  <Text style={styles.emptyPrimaryText}>انتخاب فایل‌ها</Text>
-                </AnimatedPressable>
-                <AnimatedPressable onPress={onAddFolder} style={styles.emptySecondary} innerStyle={styles.emptySecondaryInner}>
-                  <Text style={styles.emptySecondaryText}>انتخاب پوشه</Text>
-                </AnimatedPressable>
-              </View>
-              <Text style={styles.emptyHint}>
-                از برنامه‌های دیگر هم می‌توانی با «اشتراک‌گذاری» فایل بفرستی به درس‌پک.
-              </Text>
-            </FadeRise>
-          ) : (
-            <FadeRise style={styles.emptyBox}>
-              <Text style={styles.emptyTitle}>فایلی پیدا نشد</Text>
-              {hasActiveFilter ? (
-                <AnimatedPressable onPress={clearFilters} style={styles.clearFiltersButton} innerStyle={styles.clearFiltersButtonInner}>
-                  <Text style={styles.clearFiltersText}>پاک کردن فیلترها</Text>
-                </AnimatedPressable>
-              ) : null}
-            </FadeRise>
-          )
-        }
-        ListFooterComponent={
-          visibleFiles.length > 0 ? (
-            <Text style={styles.footer}>
-              {hasActiveFilter
-                ? `نمایش ${fa(visibleFiles.length)} از ${fa(files.length)} فایل`
-                : `${fa(visibleFiles.length)} فایل`}
-            </Text>
-          ) : undefined
-        }
+        onTouchMove={handleListTouchMove}
+        onTouchEnd={handleListTouchEnd}
+        renderItem={renderFileRow}
+        contentContainerStyle={listContentStyle}
+        refreshControl={refreshControl}
+        ListEmptyComponent={listEmpty}
+        ListFooterComponent={listFooter}
       />
       </View>
 
@@ -686,12 +873,9 @@ export function LibraryScreen({
         subjectCounts={subjectCounts}
         unclassifiedCount={unclassified}
         totalCount={files.length}
-        onSelectKind={setKindFilter}
-        onSelectSubject={setSubjectFilter}
-        onClearAll={() => {
-          setKindFilter(null);
-          setSubjectFilter(null);
-        }}
+        onSelectKind={changeKindFilter}
+        onSelectSubject={changeSubjectFilter}
+        onClearAll={clearKindAndSubject}
         onClose={() => setFilterOpen(false)}
       />
 
@@ -701,36 +885,7 @@ export function LibraryScreen({
         visible={selectionMode}
         count={selectedIds.size}
         onClose={exitSelection}
-        actions={[
-          {
-            key: 'selectAll',
-            label: 'همه',
-            accessibilityLabel: 'انتخاب همه',
-            Icon: CheckCheck,
-            disabled: selectedIds.size === visibleFiles.length,
-            onPress: selectAllVisible,
-          },
-          {
-            key: 'edit',
-            label: 'ویرایش',
-            accessibilityLabel: 'ویرایش گروهی',
-            Icon: Pencil,
-            disabled: selectedIds.size === 0,
-            onPress: () => onBulkEdit([...selectedIds]),
-          },
-          {
-            key: 'trash',
-            label: 'حذف',
-            accessibilityLabel: 'انتقال به سطل زباله',
-            Icon: Trash2,
-            danger: true,
-            disabled: selectedIds.size === 0,
-            onPress: () => {
-              onBulkTrash([...selectedIds]);
-              exitSelection();
-            },
-          },
-        ]}
+        actions={dockActions}
       />
     </View>
   );
