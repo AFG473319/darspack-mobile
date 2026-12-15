@@ -119,42 +119,96 @@ interface InflateAttempt {
 }
 
 /**
- * Inflate `data` with a hard output budget. The streaming Inflate
- * class invokes its callback synchronously from `push`; chunks are
- * accumulated and decompression aborts once the total exceeds
- * `maxBytes`. Input is also fed in slices so feeding stops between
- * slices after an abort. Returns null on any failure.
+ * A streaming inflate with a hard output budget. Feed compressed
+ * slices with `push`; each call returns the output chunks produced
+ * by that slice (the final chunk is truncated at the budget and
+ * `exceeded` is set, after which feeding can stop). `failed` marks
+ * invalid input. The caller may stop feeding as soon as enough
+ * output has been collected, without reading the rest of the stream.
+ */
+export interface BoundedInflater {
+  push(data: Uint8Array, final?: boolean): Uint8Array[];
+  readonly exceeded: boolean;
+  readonly failed: boolean;
+  readonly outputBytes: number;
+}
+
+export function createBoundedInflater(maxBytes: number): BoundedInflater {
+  if (!Number.isFinite(maxBytes) || maxBytes < 0) {
+    return {
+      push: () => [],
+      exceeded: true,
+      failed: false,
+      outputBytes: 0,
+    };
+  }
+  let exceeded = false;
+  let failed = false;
+  let total = 0;
+  const queue: Uint8Array[] = [];
+  const inflater = new Inflate((chunk) => {
+    if (exceeded || failed) return;
+    if (total + chunk.length > maxBytes) {
+      const room = maxBytes - total;
+      if (room > 0 && chunk.length > 0) {
+        queue.push(chunk.slice(0, room));
+        total += room;
+      }
+      exceeded = true;
+      throw INFLATE_BUDGET_EXCEEDED;
+    }
+    total += chunk.length;
+    if (chunk.length > 0) queue.push(chunk);
+  });
+  return {
+    push(data: Uint8Array, final = false): Uint8Array[] {
+      if (exceeded || failed) return [];
+      try {
+        inflater.push(data, final);
+      } catch (e) {
+        if (e === INFLATE_BUDGET_EXCEEDED || exceeded) exceeded = true;
+        else failed = true;
+      }
+      return queue.splice(0, queue.length);
+    },
+    get exceeded(): boolean {
+      return exceeded;
+    },
+    get failed(): boolean {
+      return failed;
+    },
+    get outputBytes(): number {
+      return total;
+    },
+  };
+}
+
+/**
+ * Inflate `data` with a hard output budget. Input is fed in slices
+ * so feeding stops between slices once the budget is exceeded.
+ * Returns null on any failure.
  */
 function inflateAttempt(data: Uint8Array, maxBytes: number): InflateAttempt {
   if (!Number.isFinite(maxBytes) || maxBytes < 0) return { data: null, exceeded: true };
+  const inflater = createBoundedInflater(maxBytes);
   const chunks: Uint8Array[] = [];
   let total = 0;
-  let exceeded = false;
-  const inflater = new Inflate((chunk) => {
-    if (exceeded) return;
-    total += chunk.length;
-    if (total > maxBytes) {
-      exceeded = true;
-      chunks.length = 0;
-      throw INFLATE_BUDGET_EXCEEDED;
-    }
-    if (chunk.length > 0) chunks.push(chunk);
-  });
   const SLICE_BYTES = 64 * 1024;
-  try {
-    if (data.length === 0) {
-      inflater.push(data, true);
-    } else {
-      for (let offset = 0; offset < data.length; offset += SLICE_BYTES) {
-        if (exceeded) break;
-        const end = Math.min(data.length, offset + SLICE_BYTES);
-        inflater.push(data.subarray(offset, end), end === data.length);
+  if (data.length === 0) {
+    chunks.push(...inflater.push(data, true));
+  } else {
+    for (let offset = 0; offset < data.length; offset += SLICE_BYTES) {
+      if (inflater.exceeded || inflater.failed) break;
+      const end = Math.min(data.length, offset + SLICE_BYTES);
+      const produced = inflater.push(data.subarray(offset, end), end === data.length);
+      for (const chunk of produced) {
+        chunks.push(chunk);
+        total += chunk.length;
       }
     }
-  } catch {
-    return { data: null, exceeded };
   }
-  if (exceeded) return { data: null, exceeded: true };
+  if (inflater.exceeded) return { data: null, exceeded: true };
+  if (inflater.failed) return { data: null, exceeded: false };
   const out = new Uint8Array(total);
   let pos = 0;
   for (const chunk of chunks) {
@@ -300,7 +354,10 @@ const OFFICE_PARTS: Record<string, readonly string[]> = {
   '.odp': ['meta.xml', 'content.xml'],
 };
 
-const OFFICE_PART_BYTES = 512 * 1024;
+/** Leading bytes of an Office part read for text sampling. */
+export const OFFICE_PART_SAMPLE_BYTES = 512 * 1024;
+
+const OFFICE_PART_BYTES = OFFICE_PART_SAMPLE_BYTES;
 
 // --- selective ZIP reading ---------------------------------------------------
 // Office files are ZIP archives. Inflating the whole archive (media
@@ -321,6 +378,8 @@ export interface ZipEntryInfo {
   compressedSize: number;
   uncompressedSize: number;
   localOffset: number;
+  /** CRC-32 recorded in the central directory (unsigned). */
+  crc32: number;
 }
 
 export interface ZipEocd {
@@ -384,6 +443,7 @@ export function parseZipCentralDirectory(cd: Uint8Array): ZipEntryInfo[] {
   while (pos + 46 <= cd.length) {
     if (u32le(view, pos) !== ZIP_CENTRAL_SIG) break;
     const method = u16le(view, pos + 10);
+    const crc32 = u32le(view, pos + 16);
     let uncompressedSize = u32le(view, pos + 24);
     let compressedSize = u32le(view, pos + 20);
     let localOffset = u32le(view, pos + 42);
@@ -417,7 +477,7 @@ export function parseZipCentralDirectory(cd: Uint8Array): ZipEntryInfo[] {
       }
     }
     const name = decodeUtf8Lenient(cd.subarray(nameStart, nameStart + nameLen));
-    entries.push({ name, method, compressedSize, uncompressedSize, localOffset });
+    entries.push({ name, method, compressedSize, uncompressedSize, localOffset, crc32 });
     pos = extraStart + extraLen + commentLen;
   }
   return entries;
@@ -431,13 +491,22 @@ export function zipEntryDataOffset(localHeader: Uint8Array): number | null {
   return 30 + u16le(view, 26) + u16le(view, 28);
 }
 
-/** Inflate one ZIP entry; null for unsupported methods or oversized ones. */
-export function inflateZipEntry(data: Uint8Array, method: number, uncompressedSize: number): Uint8Array | null {
-  if (data.length > MAX_ZIP_COMPRESSED_BYTES || uncompressedSize > MAX_ZIP_ENTRY_BYTES) return null;
-  if (method === 0) return data.length > MAX_ZIP_ENTRY_BYTES ? null : data;
+/**
+ * Inflate one ZIP entry; null for unsupported methods or entries over
+ * `maxBytes` of uncompressed output (default MAX_ZIP_ENTRY_BYTES).
+ */
+export function inflateZipEntry(
+  data: Uint8Array,
+  method: number,
+  uncompressedSize: number,
+  maxBytes: number = MAX_ZIP_ENTRY_BYTES,
+): Uint8Array | null {
+  if (!Number.isFinite(maxBytes) || maxBytes < 0) return null;
+  if (data.length > MAX_ZIP_COMPRESSED_BYTES || uncompressedSize > maxBytes) return null;
+  if (method === 0) return data.length > maxBytes ? null : data;
   if (method !== 8) return null;
-  const inflated = inflateCapped(data, MAX_ZIP_ENTRY_BYTES);
-  if (!inflated || inflated.length > MAX_ZIP_ENTRY_BYTES) return null;
+  const inflated = inflateCapped(data, maxBytes);
+  if (!inflated || inflated.length > maxBytes) return null;
   return inflated;
 }
 
