@@ -16,6 +16,7 @@ import {
   shareIntakeName,
   stemOf,
   storedNameFor,
+  uniqueBackupFileName,
   uniqueExportName,
 } from './filenames';
 
@@ -231,5 +232,52 @@ describe('originalNameOfRecord / recoveredOriginalName / exportFileName', () => 
     expect(
       exportFileName({ name: 'نام نمایشی', originalName: 'جزوه', storedName: '7-جزوه.pdf' }),
     ).toBe('جزوه.pdf');
+  });
+});
+
+describe('uniqueBackupFileName', () => {
+  const at = new Date(Date.UTC(2026, 11, 15, 14, 30, 22));
+
+  it('stamps the name with the export date and time', () => {
+    expect(uniqueBackupFileName(at)).toBe('darspack-backup-2026-12-15-143022.zip');
+  });
+
+  it('differs between two exports made in the same second when a token is given', () => {
+    expect(uniqueBackupFileName(at, { uniqueToken: 'a1b2c3' })).toBe(
+      'darspack-backup-2026-12-15-143022-a1b2c3.zip',
+    );
+    expect(uniqueBackupFileName(at, { uniqueToken: 'x9' })).not.toBe(
+      uniqueBackupFileName(at, { uniqueToken: 'a1b2c3' }),
+    );
+  });
+
+  it('drops unusable token characters and caps the token length', () => {
+    expect(uniqueBackupFileName(at, { uniqueToken: ' ../a b!' })).toBe(
+      'darspack-backup-2026-12-15-143022-ab.zip',
+    );
+    expect(uniqueBackupFileName(at, { uniqueToken: '12345678901234567890' })).toBe(
+      'darspack-backup-2026-12-15-143022-1234567890123456.zip',
+    );
+    expect(uniqueBackupFileName(at, { uniqueToken: '///' })).toBe(
+      'darspack-backup-2026-12-15-143022.zip',
+    );
+  });
+
+  it('suffixes the name when the destination already carries it', () => {
+    const taken = new Set([
+      'darspack-backup-2026-12-15-143022.zip',
+      'darspack-backup-2026-12-15-143022 (2).zip',
+    ]);
+    expect(uniqueBackupFileName(at, { taken })).toBe('darspack-backup-2026-12-15-143022 (3).zip');
+    expect(uniqueBackupFileName(at, { taken: [], uniqueToken: 'zz' })).toBe(
+      'darspack-backup-2026-12-15-143022-zz.zip',
+    );
+  });
+
+  it('falls back to the plain stem for an invalid date', () => {
+    expect(uniqueBackupFileName(new Date(Number.NaN))).toBe('darspack-backup.zip');
+    expect(uniqueBackupFileName(new Date(Number.NaN), { taken: ['darspack-backup.zip'] })).toBe(
+      'darspack-backup (2).zip',
+    );
   });
 });

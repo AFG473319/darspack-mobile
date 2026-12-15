@@ -8,10 +8,12 @@ import {
   MAX_MANIFEST_TEXT,
   MAX_MANIFEST_TRASHED,
   MAX_SYNC_DOWNLOAD_BYTES,
+  MAX_SYNC_UPLOAD_BYTES,
   SYNC_MANIFEST_TIMEOUT_MS,
   SYNC_TRANSFER_TIMEOUT_MS,
   SyncError,
   downloadRemoteFile,
+  downloadRemoteFileToSink,
   fetchManifest,
   isLocalSyncAddress,
   isPrivateOrLocalHost,
@@ -22,6 +24,7 @@ import {
   postSyncMeta,
   syncErrorFa,
   uploadLocalFile,
+  uploadLocalFileFromSource,
   validPin,
   type SyncErrorCode,
   type SyncFetch,
@@ -693,5 +696,189 @@ describe('postSyncMeta', () => {
       }, { fetchFn }),
       'not-found',
     );
+  });
+});
+
+describe('downloadRemoteFileToSink', () => {
+  it('feeds an arrayBuffer body to the sink in order and returns the count', async () => {
+    const fetchFn: SyncFetch = async () => bytesRes(new Uint8Array([1, 2, 3, 4]));
+    const seen: number[] = [];
+    const total = await downloadRemoteFileToSink(BASE, '123456', 7, async (chunk) => {
+      seen.push(...chunk);
+    }, { fetchFn });
+    expect(total).toBe(4);
+    expect(seen).toEqual([1, 2, 3, 4]);
+  });
+
+  it('streams a getReader body chunk by chunk', async () => {
+    const parts = [new Uint8Array([1]), new Uint8Array([2, 3]), new Uint8Array([4, 5, 6])];
+    let index = 0;
+    const fetchFn: SyncFetch = async () => ({
+      status: 200,
+      ok: true,
+      body: {
+        getReader: () => ({
+          read: async () =>
+            index < parts.length
+              ? { done: false, value: parts[index++] }
+              : { done: true, value: undefined },
+        }),
+      },
+    });
+    const seen: Uint8Array[] = [];
+    const total = await downloadRemoteFileToSink(BASE, '123456', 7, async (chunk) => {
+      seen.push(chunk);
+    }, { fetchFn });
+    expect(total).toBe(6);
+    expect(seen.map((c) => [...c])).toEqual([[1], [2, 3], [4, 5, 6]]);
+  });
+
+  it('streams an async-iterator body', async () => {
+    const parts = [new Uint8Array([9]), new Uint8Array([8, 7])];
+    let index = 0;
+    const fetchFn: SyncFetch = async () => ({
+      status: 200,
+      ok: true,
+      body: {
+        [Symbol.asyncIterator]: () => ({
+          next: async () =>
+            index < parts.length ? { done: false, value: parts[index++] } : { done: true },
+        }),
+      },
+    });
+    const seen: number[] = [];
+    const total = await downloadRemoteFileToSink(BASE, '123456', 7, async (chunk) => {
+      seen.push(...chunk);
+    }, { fetchFn });
+    expect(total).toBe(3);
+    expect(seen).toEqual([9, 8, 7]);
+  });
+
+  it('rejects the chunk that crosses maxBytes before the sink sees it', async () => {
+    const fetchFn: SyncFetch = async () => bytesRes(new Uint8Array([1, 2, 3, 4]));
+    const sink = vi.fn(async () => {});
+    await expectCode(
+      downloadRemoteFileToSink(BASE, '123456', 7, sink, { fetchFn, maxBytes: 3 }),
+      'too-large',
+    );
+    expect(sink).not.toHaveBeenCalled();
+  });
+
+  it('keeps earlier chunks sunk when a later chunk crosses maxBytes', async () => {
+    const parts = [new Uint8Array([1, 2]), new Uint8Array([3, 4])];
+    let index = 0;
+    const fetchFn: SyncFetch = async () => ({
+      status: 200,
+      ok: true,
+      body: {
+        getReader: () => ({
+          read: async () =>
+            index < parts.length ? { done: false, value: parts[index++] } : { done: true },
+        }),
+      },
+    });
+    const seen: number[] = [];
+    await expectCode(
+      downloadRemoteFileToSink(BASE, '123456', 7, async (chunk) => {
+        seen.push(...chunk);
+      }, { fetchFn, maxBytes: 3 }),
+      'too-large',
+    );
+    expect(seen).toEqual([1, 2]);
+  });
+
+  it('stops with cancelled when the caller signal fires between chunks', async () => {
+    const signal = { aborted: false };
+    const fetchFn: SyncFetch = async () => ({
+      status: 200,
+      ok: true,
+      body: {
+        getReader: () => ({
+          read: async () => ({ done: false, value: new Uint8Array([1]) }),
+        }),
+      },
+    });
+    await expectCode(
+      downloadRemoteFileToSink(BASE, '123456', 7, async () => {
+        signal.aborted = true;
+      }, { fetchFn, signal }),
+      'cancelled',
+    );
+  });
+});
+
+describe('uploadLocalFileFromSource', () => {
+  const args = {
+    name: 'a.pdf',
+    sha256: SHA_A,
+    meta: { subject: null, chapter: null, lesson: null, kind: null, schoolYear: null, note: '', tags: [] },
+  };
+  const okBody = { status: 'imported', message: '', sha256: SHA_A, meta_applied: [], meta_conflicts: [], rows: 1 };
+
+  it('collects chunks into one body without a second copy', async () => {
+    const fetchFn = vi.fn<SyncFetch>(async () => jsonRes(200, okBody));
+    const parts = [new Uint8Array([1, 2]), new Uint8Array([3])];
+    let index = 0;
+    const result = await uploadLocalFileFromSource(BASE, '123456', args, {
+      size: 3,
+      pull: async () => parts[index++] ?? null,
+    }, { fetchFn });
+    expect(result.status).toBe('imported');
+    const init = fetchFn.mock.calls[0]?.[1];
+    expect(Array.from(new Uint8Array(init?.body as ArrayBuffer))).toEqual([1, 2, 3]);
+  });
+
+  it('rejects an over-cap declared size before pulling or fetching', async () => {
+    const fetchFn = vi.fn<SyncFetch>(async () => jsonRes(200, okBody));
+    const pull = vi.fn(async () => new Uint8Array([1]));
+    await expectCode(
+      uploadLocalFileFromSource(BASE, '123456', args, { size: MAX_SYNC_UPLOAD_BYTES + 1, pull }, { fetchFn }),
+      'too-large',
+    );
+    expect(pull).not.toHaveBeenCalled();
+    expect(fetchFn).not.toHaveBeenCalled();
+    expect(MAX_SYNC_UPLOAD_BYTES).toBe(200 * 1024 * 1024);
+  });
+
+  it('rejects when the streamed total crosses the upload cap', async () => {
+    const fetchFn = vi.fn<SyncFetch>(async () => jsonRes(200, okBody));
+    const big = new Uint8Array(64 * 1024 * 1024);
+    const pull = async (): Promise<Uint8Array | null> => big;
+    await expectCode(
+      uploadLocalFileFromSource(BASE, '123456', args, { size: 5, pull }, { fetchFn }),
+      'too-large',
+    );
+    expect(fetchFn).not.toHaveBeenCalled();
+  });
+
+  it('passes an async-iterable body when streaming bodies are enabled', async () => {
+    const seen: number[] = [];
+    const fetchFn = vi.fn<SyncFetch>(async (_url, init) => {
+      const body = init?.body as {
+        [Symbol.asyncIterator]: () => AsyncIterator<{ done: boolean; value?: Uint8Array }>;
+      };
+      const iterator = body[Symbol.asyncIterator]();
+      for (;;) {
+        const step = await iterator.next();
+        if (step.done) break;
+        seen.push(...(step.value ?? []));
+      }
+      return jsonRes(200, okBody);
+    });
+    const parts = [new Uint8Array([4, 5]), new Uint8Array([6])];
+    let index = 0;
+    const result = await uploadLocalFileFromSource(BASE, '123456', args, {
+      size: 3,
+      pull: async () => parts[index++] ?? null,
+    }, { fetchFn, allowStreamingBody: true });
+    expect(result.status).toBe('imported');
+    expect(seen).toEqual([4, 5, 6]);
+  });
+
+  it('legacy uploadLocalFile reuses an exact-fit buffer instead of slicing a copy', async () => {
+    const fetchFn = vi.fn<SyncFetch>(async () => jsonRes(200, okBody));
+    const bytes = new Uint8Array([9, 8, 7]);
+    await uploadLocalFile(BASE, '123456', args, bytes, { fetchFn });
+    expect(fetchFn.mock.calls[0]?.[1]?.body).toBe(bytes.buffer);
   });
 });

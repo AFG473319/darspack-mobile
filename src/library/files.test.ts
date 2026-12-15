@@ -5,6 +5,8 @@ vi.mock('expo-file-system', () => {
     exists: boolean;
     size: number;
     hash?: string;
+    bytes?: Uint8Array;
+    writeFails?: boolean;
     deleteFails?: boolean;
     moveFails?: boolean;
     corruptCopy?: boolean;
@@ -68,6 +70,7 @@ vi.mock('expo-file-system', () => {
       const copied: FakeEntry = {
         exists: true,
         size: entry.size,
+        bytes: entry.bytes,
         hash: entry.corruptCopy ? `${entry.hash ?? ''}-corrupt` : entry.hash,
       };
       registry.set(dest.uri, copied);
@@ -91,6 +94,56 @@ vi.mock('expo-file-system', () => {
       if (!entry?.exists || !entry.hash) throw new Error('digest unavailable');
       return entry.hash;
     }
+
+    open(_mode: number): {
+      offset: number;
+      readBytes(length: number): Promise<Uint8Array>;
+      writeBytes(data: Uint8Array): Promise<void>;
+      close(): void;
+    } {
+      const self = this;
+      let offset = 0;
+      const entryFor = (): FakeEntry => {
+        let entry = registry.get(self.uri);
+        if (!entry) {
+          entry = { exists: false, size: 0, bytes: new Uint8Array(0) };
+          registry.set(self.uri, entry);
+        }
+        if (!entry.bytes) entry.bytes = new Uint8Array(entry.size);
+        return entry;
+      };
+      return {
+        get offset(): number {
+          return offset;
+        },
+        set offset(value: number) {
+          offset = value;
+        },
+        async readBytes(length: number): Promise<Uint8Array> {
+          const bytes = entryFor().bytes ?? new Uint8Array(0);
+          const out = bytes.subarray(offset, Math.min(bytes.length, offset + length));
+          offset += out.length;
+          return out;
+        },
+        async writeBytes(data: Uint8Array): Promise<void> {
+          const entry = entryFor();
+          if (entry.writeFails) throw new Error('write failed');
+          const current = entry.bytes ?? new Uint8Array(0);
+          const end = offset + data.length;
+          const next = new Uint8Array(Math.max(current.length, end));
+          next.set(current);
+          next.set(data, offset);
+          entry.bytes = next;
+          entry.size = next.length;
+          entry.exists = true;
+          registry.set(self.uri, entry);
+          self.exists = true;
+          self.size = next.length;
+          offset = end;
+        },
+        close(): void {},
+      };
+    }
   }
 
   class Directory {
@@ -106,7 +159,17 @@ vi.mock('expo-file-system', () => {
     create(): void {}
 
     list(): Array<File | Directory> {
-      return this.children;
+      const seen = new Set(this.children.map((child) => child.uri));
+      const derived: Array<File | Directory> = [];
+      for (const [uri, entry] of registry) {
+        if (!entry.exists) continue;
+        const prefix = `${this.uri}/`;
+        if (!uri.startsWith(prefix)) continue;
+        if (uri.slice(prefix.length).includes('/')) continue;
+        if (seen.has(uri)) continue;
+        derived.push(new File(uri));
+      }
+      return [...this.children, ...derived];
     }
 
     createDirectory(name: string): Directory {
@@ -146,16 +209,27 @@ import {
   collectFiles,
   collectFilesWithReport,
   eraseRecordFile,
+  exportBackupToDirectory,
+  extractTextDeep,
   getLibraryRootUri,
   isMigratingLibrary,
   migrateLibrary,
+  openStoredFileChunks,
+  pdfExtractReadBytes,
   pickFolderFiles,
   pickFolderFilesDetailed,
   raceWithCancellation,
   readStoredBytes,
   reconcileLibraryFiles,
+  restoreBackupEntryToStored,
   setLibraryRoot,
+  sweepOrphanedStoredFiles,
+  textExtractReadBytes,
+  writeBytesToDirectory,
+  writeStoredFile,
+  writeStoredFileFromSource,
 } from './files';
+import { buildBackupZip, memoryBackupRangeReader, openBackup } from './backup';
 
 /** A promise the test settles by hand. */
 function deferred<T>() {
@@ -217,6 +291,8 @@ interface FakeStoredEntry {
   exists: boolean;
   size: number;
   hash?: string;
+  bytes?: Uint8Array;
+  writeFails?: boolean;
   deleteFails?: boolean;
   moveFails?: boolean;
   corruptCopy?: boolean;
@@ -225,7 +301,21 @@ interface FakeStoredEntry {
 const fileRegistry = (File as unknown as { registry: Map<string, FakeStoredEntry> }).registry;
 
 function setStored(uri: string, entry: Partial<FakeStoredEntry> = {}): void {
-  fileRegistry.set(uri, { exists: entry.exists ?? true, size: entry.size ?? 0, ...entry });
+  fileRegistry.set(uri, {
+    exists: entry.exists ?? true,
+    size: entry.size ?? entry.bytes?.length ?? 0,
+    ...entry,
+  });
+}
+
+function storedBytes(uri: string): Uint8Array {
+  return fileRegistry.get(uri)?.bytes ?? new Uint8Array(0);
+}
+
+function partialUris(): string[] {
+  return [...fileRegistry.entries()]
+    .filter(([uri, entry]) => entry.exists && uri.includes('.darspack-partial-'))
+    .map(([uri]) => uri);
 }
 
 function hasStored(uri: string): boolean {
@@ -449,5 +539,266 @@ describe('pickFolderFilesDetailed', () => {
   it('returns null when the picker is cancelled', async () => {
     await expect(pickFolderFilesDetailed()).resolves.toBeNull();
     await expect(pickFolderFiles()).resolves.toBeNull();
+  });
+});
+
+// --- chunked writers / cleanup -------------------------------------------------
+
+describe('writeStoredFile', () => {
+  const enc = (s: string): Uint8Array => new TextEncoder().encode(s);
+
+  it('writes bytes as the stored file, replacing any existing copy', async () => {
+    setStored(`${DEFAULT_LIBRARY}/1-a.txt`, { bytes: enc('old-bytes') });
+    const dest = await writeStoredFile('1-a.txt', false, enc('new-bytes'));
+    expect(dest.name).toBe('1-a.txt');
+    expect(storedBytes(`${DEFAULT_LIBRARY}/1-a.txt`)).toEqual(enc('new-bytes'));
+    expect(partialUris()).toEqual([]);
+  });
+
+  it('writes into the trash folder when asked', async () => {
+    await writeStoredFile('2-b.txt', true, enc('trash-bytes'));
+    expect(storedBytes(`${DEFAULT_TRASH}/2-b.txt`)).toEqual(enc('trash-bytes'));
+    expect(hasStored(`${DEFAULT_LIBRARY}/2-b.txt`)).toBe(false);
+  });
+
+  it('removes the partial file and keeps the old copy when cancelled mid-write', async () => {
+    setStored(`${DEFAULT_LIBRARY}/1-a.txt`, { bytes: enc('keep-me') });
+    const token = { cancelled: true };
+    await expect(writeStoredFile('1-a.txt', false, enc('partial'), token)).rejects.toThrow(
+      IMPORT_CANCELLED,
+    );
+    expect(storedBytes(`${DEFAULT_LIBRARY}/1-a.txt`)).toEqual(enc('keep-me'));
+    expect(partialUris()).toEqual([]);
+  });
+});
+
+describe('writeStoredFileFromSource', () => {
+  const enc = (s: string): Uint8Array => new TextEncoder().encode(s);
+
+  it('publishes the destination only after the source is exhausted', async () => {
+    const parts = [enc('ab'), enc('cdef')];
+    let index = 0;
+    const dest = await writeStoredFileFromSource('3-c.txt', false, async () => parts[index++] ?? null, {
+      expectedBytes: 6,
+    });
+    expect(dest.name).toBe('3-c.txt');
+    expect(storedBytes(`${DEFAULT_LIBRARY}/3-c.txt`)).toEqual(enc('abcdef'));
+    expect(partialUris()).toEqual([]);
+  });
+
+  it('rejects and cleans up when the source fails midway', async () => {
+    let calls = 0;
+    const pull = async (): Promise<Uint8Array | null> => {
+      calls += 1;
+      if (calls === 1) return enc('chunk');
+      throw new Error('source died');
+    };
+    await expect(writeStoredFileFromSource('4-d.txt', false, pull)).rejects.toThrow('source died');
+    expect(hasStored(`${DEFAULT_LIBRARY}/4-d.txt`)).toBe(false);
+    expect(partialUris()).toEqual([]);
+  });
+
+  it('rejects and cleans up when the byte count misses the expected size', async () => {
+    const pull = async (): Promise<Uint8Array | null> => enc('ab');
+    await expect(
+      writeStoredFileFromSource('5-e.txt', false, pull, { expectedBytes: 5 }),
+    ).rejects.toThrow();
+    expect(hasStored(`${DEFAULT_LIBRARY}/5-e.txt`)).toBe(false);
+    expect(partialUris()).toEqual([]);
+  });
+});
+
+describe('writeBytesToDirectory', () => {
+  const enc = (s: string): Uint8Array => new TextEncoder().encode(s);
+  const DIR = 'file:///picked';
+
+  it('writes the named file in the folder', async () => {
+    const dest = await writeBytesToDirectory(DIR, 'note.txt', enc('hello'), 'text/plain');
+    expect(dest.name).toBe('note.txt');
+    expect(storedBytes(`${DIR}/note.txt`)).toEqual(enc('hello'));
+    expect(partialUris()).toEqual([]);
+  });
+
+  it('leaves no partial file behind on cancel', async () => {
+    await expect(
+      writeBytesToDirectory(DIR, 'note.txt', enc('hello'), 'text/plain', { cancelled: true }),
+    ).rejects.toThrow(IMPORT_CANCELLED);
+    expect(hasStored(`${DIR}/note.txt`)).toBe(false);
+    expect(partialUris()).toEqual([]);
+  });
+});
+
+describe('openStoredFileChunks', () => {
+  it('returns null for a missing copy and streams a present one twice', async () => {
+    await expect(openStoredFileChunks(makeRecord())).resolves.toBeNull();
+    setStored(`${DEFAULT_LIBRARY}/1-a.txt`, { bytes: new TextEncoder().encode('stream-me') });
+    const source = await openStoredFileChunks(makeRecord());
+    expect(source?.size).toBe(9);
+    const collect = async (): Promise<Uint8Array> => {
+      const chunks: Uint8Array[] = [];
+      for await (const chunk of source?.open() ?? []) chunks.push(chunk);
+      let total = 0;
+      for (const c of chunks) total += c.length;
+      const out = new Uint8Array(total);
+      let at = 0;
+      for (const c of chunks) {
+        out.set(c, at);
+        at += c.length;
+      }
+      return out;
+    };
+    expect(await collect()).toEqual(new TextEncoder().encode('stream-me'));
+    expect(await collect()).toEqual(new TextEncoder().encode('stream-me'));
+  });
+
+  it('throws for a stored file over the cap', async () => {
+    setStored(`${DEFAULT_LIBRARY}/1-a.txt`, { size: MAX_STORED_BYTES + 1 });
+    await expect(openStoredFileChunks(makeRecord())).rejects.toThrow();
+  });
+});
+
+describe('sweepOrphanedStoredFiles', () => {
+  it('removes unreferenced files and keeps every referenced copy', async () => {
+    setStored(`${DEFAULT_LIBRARY}/1-a.txt`, { size: 3 });
+    setStored(`${DEFAULT_LIBRARY}/99-orphan.txt`, { size: 3 });
+    setStored(`${DEFAULT_TRASH}/2-b.txt`, { size: 3 });
+    setStored(`${DEFAULT_TRASH}/88-stale.txt`, { size: 3 });
+    const active = makeRecord();
+    const trashed = makeRecord({ id: 2, storedName: '2-b.txt', deletedAt: '2026-01-01T00:00:00.000Z' });
+    const report = await sweepOrphanedStoredFiles([active, trashed]);
+    expect(report.removed.sort()).toEqual(['88-stale.txt', '99-orphan.txt']);
+    expect(report.failed).toEqual([]);
+    expect(report.kept).toBe(2);
+    expect(hasStored(`${DEFAULT_LIBRARY}/1-a.txt`)).toBe(true);
+    expect(hasStored(`${DEFAULT_TRASH}/2-b.txt`)).toBe(true);
+    expect(hasStored(`${DEFAULT_LIBRARY}/99-orphan.txt`)).toBe(false);
+    expect(hasStored(`${DEFAULT_TRASH}/88-stale.txt`)).toBe(false);
+  });
+
+  it('keeps the placeholder name of a record without a stored name', async () => {
+    setStored(`${DEFAULT_LIBRARY}/5-file`, { size: 1 });
+    const bare = makeRecord({ id: 5 });
+    delete (bare as { storedName?: string }).storedName;
+    const report = await sweepOrphanedStoredFiles([bare]);
+    expect(report.removed).toEqual([]);
+    expect(report.kept).toBe(1);
+    expect(hasStored(`${DEFAULT_LIBRARY}/5-file`)).toBe(true);
+  });
+
+  it('reports delete failures without throwing', async () => {
+    setStored(`${DEFAULT_LIBRARY}/77-stuck.txt`, { size: 3, deleteFails: true });
+    setStored(`${DEFAULT_LIBRARY}/78-gone.txt`, { size: 3 });
+    const report = await sweepOrphanedStoredFiles([]);
+    expect(report.failed).toEqual(['77-stuck.txt']);
+    expect(report.removed).toEqual(['78-gone.txt']);
+    expect(hasStored(`${DEFAULT_LIBRARY}/77-stuck.txt`)).toBe(true);
+  });
+});
+
+// --- backup export / restore through files -------------------------------------
+
+describe('exportBackupToDirectory / restoreBackupEntryToStored', () => {
+  const enc = (s: string): Uint8Array => new TextEncoder().encode(s);
+  const DIR = 'file:///backups';
+  const WHEN = new Date(Date.UTC(2026, 11, 15, 14, 30, 22));
+
+  it('streams a backup under a unique timestamped name that reopens', async () => {
+    setStored(`${DEFAULT_LIBRARY}/1-a.txt`, { bytes: enc('stored-content') });
+    const catalog = { nextId: 2, files: [makeRecord({ size: 14 })] };
+    const result = await exportBackupToDirectory(DIR, catalog, undefined, { now: WHEN });
+    expect(result.included).toBe(1);
+    expect(result.missing).toBe(0);
+    expect(result.file.name).toBe('darspack-backup-2026-12-15-143022.zip');
+
+    const bytes = storedBytes(`${DIR}/darspack-backup-2026-12-15-143022.zip`);
+    const opened = await openBackup(memoryBackupRangeReader(bytes));
+    expect(opened.catalog.files).toHaveLength(1);
+    const chunks: Uint8Array[] = [];
+    await opened.extractStoredFile('1-a.txt', {
+      write: (chunk) => {
+        chunks.push(chunk);
+      },
+    });
+    expect(chunks).toEqual([enc('stored-content')]);
+  });
+
+  it('second export in the same second gets a suffixed name', async () => {
+    setStored(`${DEFAULT_LIBRARY}/1-a.txt`, { bytes: enc('x') });
+    const catalog = { nextId: 2, files: [makeRecord({ size: 1 })] };
+    const first = await exportBackupToDirectory(DIR, catalog, undefined, { now: WHEN });
+    const second = await exportBackupToDirectory(DIR, catalog, undefined, { now: WHEN });
+    expect(first.file.name).toBe('darspack-backup-2026-12-15-143022.zip');
+    expect(second.file.name).toBe('darspack-backup-2026-12-15-143022 (2).zip');
+    expect(hasStored(`${DIR}/${first.file.name}`)).toBe(true);
+    expect(hasStored(`${DIR}/${second.file.name}`)).toBe(true);
+  });
+
+  it('restores an entry into its stored file and cleans up on a missing entry', async () => {
+    const catalog = { nextId: 2, files: [makeRecord({ size: 5 })] };
+    const built = await buildBackupZip(catalog, async () => enc('rest!'));
+    const opened = await openBackup(memoryBackupRangeReader(built.bytes));
+    const dest = await restoreBackupEntryToStored(opened, '1-a.txt', '42-restored.txt', false);
+    expect(dest.name).toBe('42-restored.txt');
+    expect(storedBytes(`${DEFAULT_LIBRARY}/42-restored.txt`)).toEqual(enc('rest!'));
+    expect(partialUris()).toEqual([]);
+
+    await expect(
+      restoreBackupEntryToStored(opened, 'nope.txt', '43-nope.txt', false),
+    ).rejects.toThrow();
+    expect(hasStored(`${DEFAULT_LIBRARY}/43-nope.txt`)).toBe(false);
+    expect(partialUris()).toEqual([]);
+  });
+});
+
+// --- bounded deep extraction -----------------------------------------------------
+
+describe('extractTextDeep read bounds', () => {
+  it('bounds plain-text reads by the character budget', () => {
+    expect(textExtractReadBytes(16000, 10_000_000)).toBe(16000 * 4 + 8192);
+    expect(textExtractReadBytes(16000, 1000)).toBe(1000);
+    expect(textExtractReadBytes(16000, 0)).toBe(16000 * 4 + 8192);
+    expect(textExtractReadBytes(32000, 10_000_000)).toBe(32000 * 4 + 8192);
+  });
+
+  it('bounds PDF reads between the floor and the ceiling', () => {
+    const mib = 1024 * 1024;
+    expect(pdfExtractReadBytes(16000, 100 * mib)).toBe(4 * mib);
+    expect(pdfExtractReadBytes(32000, 100 * mib)).toBe(8 * mib);
+    expect(pdfExtractReadBytes(1000, 100 * mib)).toBe(2 * mib);
+    expect(pdfExtractReadBytes(16000, 500)).toBe(500);
+  });
+
+  it('extracts a small text file whole and reports truncation for a large one', async () => {
+    setStored('file:///docs/small.txt', { bytes: new TextEncoder().encode('سلام دنیا') });
+    const small = await extractTextDeep(new File('file:///docs/small.txt'), 'small.txt');
+    expect(small.text).toBe('سلام دنیا');
+    expect(small.truncated).toBe(false);
+
+    const big = new Uint8Array(200_000).fill(97);
+    setStored('file:///docs/big.txt', { bytes: big });
+    const large = await extractTextDeep(new File('file:///docs/big.txt'), 'big.txt');
+    expect(large.text).toHaveLength(16000);
+    expect(large.truncated).toBe(true);
+  });
+
+  it('extracts PDF title and stream text from a small file', async () => {
+    const pdf = [
+      '%PDF-1.4',
+      '1 0 obj<</Length 30>>stream',
+      'BT (HelloWorld) Tj ET',
+      'endstream endobj',
+      'trailer<</Title (MyTitle)>>',
+    ].join('\n');
+    setStored('file:///docs/a.pdf', { bytes: new TextEncoder().encode(pdf) });
+    const out = await extractTextDeep(new File('file:///docs/a.pdf'), 'a.pdf');
+    expect(out.text).toContain('MyTitle');
+    expect(out.text).toContain('HelloWorld');
+  });
+
+  it('propagates cancellation instead of returning empty text', async () => {
+    setStored('file:///docs/small.txt', { bytes: new TextEncoder().encode('x') });
+    await expect(
+      extractTextDeep(new File('file:///docs/small.txt'), 'small.txt', 16000, { cancelled: true }),
+    ).rejects.toThrow(IMPORT_CANCELLED);
   });
 });

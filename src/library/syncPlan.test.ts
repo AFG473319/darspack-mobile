@@ -355,6 +355,39 @@ describe('planSync metadata', () => {
   });
 });
 
+describe('planSync at scale', () => {
+  it('plans a large catalog/manifest with exact counts', () => {
+    const shaAt = (n: number): string => n.toString(16).padStart(64, '0');
+    const total = 1500;
+    const local: LibraryFile[] = [];
+    const remoteFiles: RemoteFile[] = [];
+    // Hashes 1..750 exist on both sides with one fillable field each
+    // direction (local chapter-only vs remote subject-only).
+    for (let i = 1; i <= 750; i += 1) {
+      local.push(localFile({ id: i, hash: shaAt(i), name: `shared-${i}.pdf`, chapter: 2 }));
+      remoteFiles.push(remoteFile({ sha256: shaAt(i), name: `shared-${i}.pdf`, subject: 'ریاضی' }));
+    }
+    // Hashes 751..1125 local-only (uploads), 1126..1500 remote-only (downloads).
+    for (let i = 751; i <= 1125; i += 1) {
+      local.push(localFile({ id: i, hash: shaAt(i), name: `local-${i}.pdf` }));
+    }
+    for (let i = 1126; i <= total; i += 1) {
+      remoteFiles.push(remoteFile({ sha256: shaAt(i), id: i, name: `remote-${i}.pdf`, size: 10 }));
+    }
+
+    const plan = planSync(local, manifest(remoteFiles));
+    expect(plan.downloads).toHaveLength(375);
+    expect(plan.uploads).toHaveLength(375);
+    expect(plan.metadata).toHaveLength(750);
+    expect(plan.metaToLocalCount).toBe(750);
+    expect(plan.metaToRemoteCount).toBe(750);
+    expect(plan.downloadBytes).toBe(375 * 10);
+    expect(plan.uploadBytes).toBe(375 * 100);
+    expect(plan.skipped).toEqual([]);
+    expect(plan.conflicts).toEqual([]);
+  });
+});
+
 describe('applyMetaFillLocal', () => {
   it('fills blanks, unions tags, and never overwrites a set value', () => {
     const file = localFile({
@@ -376,5 +409,58 @@ describe('applyMetaFillLocal', () => {
   it('returns the same record when the fill changes nothing', () => {
     const file = localFile({ id: 1, subject: 'ریاضی' });
     expect(applyMetaFillLocal(file, { subject: 'علوم', addTags: [] })).toBe(file);
+  });
+});
+
+describe('planSync ordering and duplicate groups', () => {
+  it('keeps manifest order between names whose match keys tie', () => {
+    const plan = planSync(
+      [],
+      manifest([
+        remoteFile({ sha256: SHA_A, id: 1, name: 'B.pdf' }),
+        remoteFile({ sha256: SHA_B, id: 2, name: 'a.pdf' }),
+        remoteFile({ sha256: SHA_C, id: 3, name: 'A.pdf' }),
+      ]),
+    );
+    expect(plan.downloads.map((d) => d.name)).toEqual(['a.pdf', 'A.pdf', 'B.pdf']);
+  });
+
+  it('unions metadata across many rows sharing one hash, first value by id', () => {
+    const plan = planSync(
+      [
+        localFile({ id: 3, hash: SHA_A, name: 'سوم.pdf', chapter: 3, tags: ['c'] }),
+        localFile({ id: 1, hash: SHA_A, name: 'اول.pdf', subject: 'ریاضی', tags: ['a'] }),
+        localFile({ id: 2, hash: SHA_A, name: 'دوم.pdf', lesson: 2, note: 'یادداشت', tags: ['a', 'b'] }),
+      ],
+      manifest([remoteFile({ sha256: SHA_A, name: 'دوم.pdf' })]),
+    );
+    expect(plan.metadata).toHaveLength(1);
+    const entry = plan.metadata[0];
+    // Row 2 is the most completely classified, so it lends the name;
+    // scalars the representative lacks come from the lowest-id row
+    // that has them, and tags union in id order.
+    expect(entry?.name).toBe('دوم.pdf');
+    expect(entry?.remotePayload).toMatchObject({
+      sha256: SHA_A,
+      subject: 'ریاضی',
+      chapter: 3,
+      lesson: 2,
+      note: 'یادداشت',
+    });
+    expect(entry?.remotePayload.tags).toEqual(['a', 'b', 'c']);
+  });
+
+  it('still reports a hash missing-file when every copy is unavailable', () => {
+    const plan = planSync(
+      [
+        localFile({ id: 1, hash: SHA_A, name: 'الف.pdf', available: false }),
+        localFile({ id: 2, hash: SHA_A, name: 'ب.pdf', available: false, subject: 'ریاضی' }),
+      ],
+      manifest([]),
+    );
+    expect(plan.uploads).toEqual([]);
+    expect(plan.skipped).toEqual([
+      { sha256: SHA_A, name: 'ب.pdf', side: 'local', reason: 'missing-file' },
+    ]);
   });
 });

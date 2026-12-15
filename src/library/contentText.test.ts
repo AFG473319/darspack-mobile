@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest';
 import { zipSync, strToU8, deflateSync } from 'fflate';
 
 import {
+  OFFICE_PART_SAMPLE_BYTES,
+  createBoundedInflater,
   findZipEocd,
   inflateCapped,
   inflateZipEntry,
@@ -115,6 +117,91 @@ describe('zip directory parsing', () => {
     if (inflated) expect(new TextDecoder().decode(inflated)).toBe('hello hello hello');
     expect(inflateZipEntry(new Uint8Array(0), 0, 17 * 1024 * 1024)).toBeNull();
     expect(inflateZipEntry(new Uint8Array(0), 99, 0)).toBeNull();
+  });
+
+  it('inflateZipEntry honours a smaller output budget', () => {
+    const zip = zipSync({ 'a.txt': strToU8('hello hello hello') });
+    const eocd = findZipEocd(zip, 0);
+    const info = parseZipCentralDirectory(
+      zip.subarray(eocd?.cdOffset ?? 0, (eocd?.cdOffset ?? 0) + (eocd?.cdSize ?? 0)),
+    )[0];
+    expect(info).toBeDefined();
+    if (!info) return;
+    const start = info.localOffset + 30 + 'a.txt'.length;
+    const compressed = zip.subarray(start, start + info.compressedSize);
+    expect(inflateZipEntry(compressed, info.method, info.uncompressedSize, 4)).toBeNull();
+    expect(inflateZipEntry(compressed, info.method, info.uncompressedSize, 17)).not.toBeNull();
+    expect(inflateZipEntry(strToU8('hello'), 0, 5, 4)).toBeNull();
+    expect(inflateZipEntry(strToU8('hell'), 0, 4, 4)).toEqual(strToU8('hell'));
+  });
+
+  it('parses the central-directory CRC-32', () => {
+    const zip = zipSync({ 'a.txt': strToU8('hello') }, { level: 0 });
+    const eocd = findZipEocd(zip, 0);
+    const info = parseZipCentralDirectory(
+      zip.subarray(eocd?.cdOffset ?? 0, (eocd?.cdOffset ?? 0) + (eocd?.cdSize ?? 0)),
+    )[0];
+    // CRC-32 of "hello" is 0x3610A686.
+    expect(info?.crc32).toBe(0x3610a686);
+  });
+});
+
+describe('createBoundedInflater', () => {
+  it('yields output across slices and reports the total', () => {
+    const data = strToU8('hello hello hello '.repeat(50));
+    const compressed = deflateSync(data);
+    const inflater = createBoundedInflater(data.length);
+    const out: Uint8Array[] = [];
+    for (let i = 0; i < compressed.length; i += 7) {
+      out.push(...inflater.push(compressed.subarray(i, i + 7), i + 7 >= compressed.length));
+    }
+    expect(inflater.exceeded).toBe(false);
+    expect(inflater.failed).toBe(false);
+    expect(inflater.outputBytes).toBe(data.length);
+    const joined = new Uint8Array(data.length);
+    let pos = 0;
+    for (const chunk of out) {
+      joined.set(chunk, pos);
+      pos += chunk.length;
+    }
+    expect(joined).toEqual(data);
+  });
+
+  it('truncates at the budget, flags exceeded, and stops producing', () => {
+    const data = strToU8('x'.repeat(10_000));
+    const compressed = deflateSync(data);
+    const inflater = createBoundedInflater(100);
+    const out = inflater.push(compressed, true);
+    expect(inflater.exceeded).toBe(true);
+    expect(inflater.outputBytes).toBe(100);
+    expect(out.reduce((sum, c) => sum + c.length, 0)).toBe(100);
+    expect(inflater.push(compressed, true)).toEqual([]);
+  });
+
+  it('allows output exactly at the budget', () => {
+    const data = strToU8('boundary'.repeat(20));
+    const inflater = createBoundedInflater(data.length);
+    const out = inflater.push(deflateSync(data), true);
+    expect(inflater.exceeded).toBe(false);
+    expect(inflater.outputBytes).toBe(data.length);
+    expect(out.reduce((sum, c) => sum + c.length, 0)).toBe(data.length);
+  });
+
+  it('flags invalid input as failed', () => {
+    const inflater = createBoundedInflater(1024);
+    inflater.push(new Uint8Array([0xff, 0xff, 0xff]), true);
+    expect(inflater.failed).toBe(true);
+    expect(inflater.exceeded).toBe(false);
+  });
+
+  it('rejects an invalid budget up front', () => {
+    const inflater = createBoundedInflater(-1);
+    expect(inflater.exceeded).toBe(true);
+    expect(inflater.push(new Uint8Array([1]), true)).toEqual([]);
+  });
+
+  it('exports the office sample size', () => {
+    expect(OFFICE_PART_SAMPLE_BYTES).toBe(512 * 1024);
   });
 });
 
