@@ -279,6 +279,7 @@ export function AiChatScreen(props: AiChatScreenProps): JSX.Element {
   const reducedRef = useRef(reducedMotion);
   reducedRef.current = reducedMotion;
   const scrollOffsetRef = useRef(props.initialScrollOffset ?? 0);
+  const restoreTargetRef = useRef(props.initialScrollOffset ?? 0);
   const nearBottomRef = useRef(true);
   const layoutHeightRef = useRef(0);
   const pendingRestoreRef = useRef((props.initialScrollOffset ?? 0) > 0);
@@ -306,8 +307,12 @@ export function AiChatScreen(props: AiChatScreenProps): JSX.Element {
   const handleScroll = useCallback(
     (event: NativeSyntheticEvent<NativeScrollEvent>): void => {
       const { contentOffset, contentSize, layoutMeasurement } = event.nativeEvent;
-      scrollOffsetRef.current = contentOffset.y;
       layoutHeightRef.current = layoutMeasurement.height;
+      // While a restore is pending, scroll events report the initial
+      // top position and the restore jump itself; neither may
+      // overwrite the saved offset or the near-bottom reading.
+      if (pendingRestoreRef.current) return;
+      scrollOffsetRef.current = contentOffset.y;
       const distance = contentSize.height - (contentOffset.y + layoutMeasurement.height);
       nearBottomRef.current =
         distance < 160 || contentSize.height <= layoutMeasurement.height;
@@ -325,9 +330,10 @@ export function AiChatScreen(props: AiChatScreenProps): JSX.Element {
       if (pendingRestoreRef.current) {
         pendingRestoreRef.current = false;
         initialPositionRef.current = false;
-        scrollRef.current?.scrollToOffset({ offset: scrollOffsetRef.current, animated: false });
+        const target = restoreTargetRef.current;
+        scrollRef.current?.scrollToOffset({ offset: target, animated: false });
         nearBottomRef.current =
-          height - (scrollOffsetRef.current + layoutHeightRef.current) < 160 ||
+          height - (target + layoutHeightRef.current) < 160 ||
           height <= layoutHeightRef.current;
         return;
       }
@@ -342,17 +348,23 @@ export function AiChatScreen(props: AiChatScreenProps): JSX.Element {
     [scheduleScrollToEnd],
   );
 
-  // A newly appended message pins the view to the tail; streaming
-  // tokens and tool steps only follow when already near the bottom.
+  // Your own appended message pins the view to the tail; assistant
+  // and tool appends (and streaming tokens and tool steps) only
+  // follow when the reader is already near the bottom.
   const previousMessageCountRef = useRef(chat.messages.length);
   useEffect(() => {
     const previous = previousMessageCountRef.current;
     previousMessageCountRef.current = chat.messages.length;
     if (chat.messages.length > previous) {
-      nearBottomRef.current = true;
-      scheduleScrollToEnd(true);
+      const last = chat.messages[chat.messages.length - 1];
+      if (last?.role === 'user') {
+        nearBottomRef.current = true;
+        scheduleScrollToEnd(true);
+      } else {
+        scheduleScrollToEnd(false);
+      }
     }
-  }, [chat.messages.length, scheduleScrollToEnd]);
+  }, [chat.messages, scheduleScrollToEnd]);
 
   useEffect(() => {
     scheduleScrollToEnd(false);
@@ -536,23 +548,7 @@ export function AiChatScreen(props: AiChatScreenProps): JSX.Element {
           </FadeRise>
         ) : null}
 
-        {turns.map((turn) =>
-          turn.kind === 'user' ? (
-            <FadeRise key={turn.key} rise={8}>
-              <UserTurnView content={turn.msg.content ?? ''} styles={styles} />
-            </FadeRise>
-          ) : (
-            <FadeRise key={turn.key} rise={8}>
-              <AssistantTurnView
-                texts={turn.texts}
-                steps={turn.steps}
-                liveSteps={NO_LIVE_STEPS}
-                theme={theme}
-                styles={styles}
-              />
-            </FadeRise>
-          ),
-        )}
+        <CompletedTurns turns={turns} theme={theme} styles={styles} />
 
         {showTrailing ? (
           <AssistantTurnView
@@ -734,6 +730,44 @@ export function AiChatScreen(props: AiChatScreenProps): JSX.Element {
     </KeyboardAvoidingView>
   );
 }
+
+/**
+ * Completed turns, isolated from the streaming tail: while a run
+ * streams, this screen re-renders per token, but `turns` keeps its
+ * identity between appends, so the memoized list bails out and the
+ * history neither re-renders nor re-parses its Markdown.
+ */
+const CompletedTurns = memo(function CompletedTurns({
+  turns,
+  theme,
+  styles,
+}: {
+  turns: readonly Turn[];
+  theme: ThemeTokens;
+  styles: ReturnType<typeof createStyles>;
+}): JSX.Element {
+  return (
+    <>
+      {turns.map((turn) =>
+        turn.kind === 'user' ? (
+          <FadeRise key={turn.key} rise={8}>
+            <UserTurnView content={turn.msg.content ?? ''} styles={styles} />
+          </FadeRise>
+        ) : (
+          <FadeRise key={turn.key} rise={8}>
+            <AssistantTurnView
+              texts={turn.texts}
+              steps={turn.steps}
+              liveSteps={NO_LIVE_STEPS}
+              theme={theme}
+              styles={styles}
+            />
+          </FadeRise>
+        ),
+      )}
+    </>
+  );
+});
 
 const UserTurnView = memo(function UserTurnView({
   content,
