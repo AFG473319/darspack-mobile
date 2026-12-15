@@ -64,7 +64,8 @@ export function trimMessagesToTurnBoundary(
 ): AiChatMessage[] {
   const limit = Number.isFinite(cap) ? Math.max(0, Math.trunc(cap)) : messages.length;
   let start = Math.max(0, messages.length - limit);
-  while (start < messages.length && messages[start]?.role === 'tool') start += 1;
+  // Only a real cut can orphan tool results; an uncut history is kept whole.
+  while (start > 0 && start < messages.length && messages[start]?.role === 'tool') start += 1;
   return messages.slice(start);
 }
 
