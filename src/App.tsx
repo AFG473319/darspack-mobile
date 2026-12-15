@@ -130,7 +130,15 @@ import {
   saveAiTitleProvider,
 } from './ai/aiSettings';
 import { runAgentTurn, type AgentEvent } from './ai/agent';
-import { loadAiChatsDetailed, saveAiChat, saveAiChats, autoTitle, settleDanglingToolCalls } from './ai/chatStore';
+import {
+  loadAiChatsDetailed,
+  saveAiChat,
+  deleteAiChat,
+  autoTitle,
+  settleDanglingToolCalls,
+  trimMessagesToTurnBoundary,
+  MAX_MESSAGES_PER_CHAT,
+} from './ai/chatStore';
 import { loadApiKey, saveApiKey } from './ai/keyStore';
 import { invalidateModelCatalog } from './ai/modelCatalog';
 import { assertNotAborted, createLibraryToolExecutor, describeToolAction, type AiToolContext } from './ai/libraryTools';
@@ -1822,11 +1830,11 @@ function AppShell(): JSX.Element {
   };
 
   // ----- AI assistant (دستیار هوشمند) -----
-  const persistAiChats = (next: AiChat[]): void => {
-    aiChatsRef.current = next;
-    setAiChats(next);
+  /** Persist one chat; a chat that is no longer in memory is never re-saved. */
+  const saveChatToStore = (chat: AiChat): void => {
     if (chatPersistenceBlockedRef.current) return;
-    void saveAiChats(next).then((ok) => {
+    if (!aiChatsRef.current.some((c) => c.id === chat.id)) return;
+    void saveAiChat(chat).then((ok) => {
       if (!ok) setStorageError(CHAT_SAVE_ERROR);
     });
   };
@@ -1841,12 +1849,16 @@ function AppShell(): JSX.Element {
       tier: null,
       messages: [],
     };
-    persistAiChats([chat, ...aiChatsRef.current]);
+    aiChatsRef.current = [chat, ...aiChatsRef.current];
+    setAiChats(aiChatsRef.current);
+    saveChatToStore(chat);
     setCurrentAiChatId(chat.id);
     setScreen({ name: 'aiChat', id: chat.id });
   };
 
   const appendAiMessages = (chatId: string, incoming: readonly AiChatMessage[]): void => {
+    const existing = aiChatsRef.current.find((c) => c.id === chatId);
+    if (!existing) return;
     // Raw file bytes (filePart) are transient to the live run; the
     // persisted history keeps only the fileRefId reference.
     const clean = incoming.map((msg) => {
@@ -1854,19 +1866,45 @@ function AppShell(): JSX.Element {
       const { filePart: _dropped, ...rest } = msg;
       return rest;
     });
-    const next = aiChatsRef.current.map((chat) => {
-      if (chat.id !== chatId) return chat;
-      const messages = [...chat.messages, ...clean];
-      const firstUser = messages.find((m) => m.role === 'user');
-      const title =
-        chat.title === 'گفتگوی تازه' && firstUser?.content ? autoTitle(firstUser.content) : chat.title;
-      return { ...chat, title, messages, updatedAt: Date.now() };
-    });
-    persistAiChats(next);
+    const combined = [...existing.messages, ...clean];
+    const firstUser = combined.find((m) => m.role === 'user');
+    const title =
+      existing.title === 'گفتگوی تازه' && firstUser?.content ? autoTitle(firstUser.content) : existing.title;
+    const updatedChat: AiChat = {
+      ...existing,
+      title,
+      messages: trimMessagesToTurnBoundary(combined, MAX_MESSAGES_PER_CHAT),
+      updatedAt: Date.now(),
+    };
+    const next = aiChatsRef.current.map((c) => (c.id === chatId ? updatedChat : c));
+    aiChatsRef.current = next;
+    setAiChats(next);
+    saveChatToStore(updatedChat);
   };
 
   const patchAiChat = (chatId: string, patch: Partial<AiChat>): void => {
-    persistAiChats(aiChatsRef.current.map((c) => (c.id === chatId ? { ...c, ...patch, updatedAt: Date.now() } : c)));
+    const existing = aiChatsRef.current.find((c) => c.id === chatId);
+    if (!existing) return;
+    const updatedChat: AiChat = { ...existing, ...patch, updatedAt: Date.now() };
+    const next = aiChatsRef.current.map((c) => (c.id === chatId ? updatedChat : c));
+    aiChatsRef.current = next;
+    setAiChats(next);
+    saveChatToStore(updatedChat);
+  };
+
+  const handleDeleteAiChat = (id: string): void => {
+    stopAiRun(id);
+    aiRunsRef.current.delete(id);
+    setAiRunningByChat((prev) => ({ ...prev, [id]: false }));
+    setAiStreamingByChat((prev) => ({ ...prev, [id]: '' }));
+    setAiLiveByChat((prev) => ({ ...prev, [id]: [] }));
+    if (aiNotice?.chatId === id) setAiNotice(null);
+    aiChatsRef.current = aiChatsRef.current.filter((c) => c.id !== id);
+    setAiChats(aiChatsRef.current);
+    if (chatPersistenceBlockedRef.current) return;
+    void deleteAiChat(id).then((ok) => {
+      if (!ok) setStorageError(CHAT_SAVE_ERROR);
+    });
   };
 
   /** Navigation-free AI import: copy + hash, records start unclassified. */
@@ -2014,20 +2052,30 @@ function AppShell(): JSX.Element {
       // dedicated (usually small/fast) model when configured.
       if (aiSettings.titleModel) {
         const before = aiChatsRef.current.find((c) => c.id === chatId);
-        if (before && before.messages.filter((m) => m.role === 'user').length === 1) {
+        const titleAtStart = before?.title;
+        const userCountAtStart = before?.messages.filter((m) => m.role === 'user').length ?? 0;
+        if (before && userCountAtStart === 1) {
+          const titleChatId = chatId;
+          const titleProvider = aiSettings.titleProvider;
+          const titleModel = aiSettings.titleModel;
           void (async () => {
             try {
-              const key = await loadApiKey(aiSettings.titleProvider);
+              const key = await loadApiKey(titleProvider);
               if (!key) return;
               const title = await generateChatTitle({
-                provider: aiSettings.titleProvider,
-                model: aiSettings.titleModel as string,
+                provider: titleProvider,
+                model: titleModel,
                 apiKey: key,
                 text: content,
               });
-              if (title) patchAiChat(chatId, { title });
+              if (!title) return;
+              const current = aiChatsRef.current.find((c) => c.id === titleChatId);
+              if (!current) return;
+              if (current.title !== titleAtStart) return;
+              if (current.messages.filter((m) => m.role === 'user').length !== userCountAtStart) return;
+              patchAiChat(titleChatId, { title });
             } catch {
-              // Fallback title (first message) already applied by appendAiMessages.
+              // Keep the fallback title already applied by appendAiMessages.
             }
           })();
         }
@@ -2624,7 +2672,7 @@ function AppShell(): JSX.Element {
             onNew={createAiChat}
             onRename={(id, title) => patchAiChat(id, { title })}
             onDelete={(id) => {
-              persistAiChats(aiChatsRef.current.filter((c) => c.id !== id));
+              handleDeleteAiChat(id);
               if (currentAiChatId === id) setCurrentAiChatId(null);
             }}
           />
