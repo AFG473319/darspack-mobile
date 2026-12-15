@@ -14,14 +14,16 @@ import { Directory, File, FileMode, Paths } from 'expo-file-system';
 import * as Sharing from 'expo-sharing';
 import type { LibraryFile } from '../core/types';
 import {
+  createBoundedInflater,
   decodeUtf8Lenient,
   findZipEocd,
-  inflateZipEntry,
+  OFFICE_PART_SAMPLE_BYTES,
   officeTextFromEntries,
   officeWantedParts,
   parseZipCentralDirectory,
   pdfSampleText,
   zipEntryDataOffset,
+  type ZipEntryInfo,
 } from './contentText';
 import {
   exportFileName,
@@ -235,7 +237,12 @@ async function copyFileRobust(source: File, dest: File, token?: CancelToken): Pr
   }
 }
 
-/** Copy a picked/shared source file into the library under `storedName`. */
+/**
+ * Copy a picked/shared source file into the library under
+ * `storedName`. The copy lands in a partial sibling first and is
+ * published by move, so an interrupted import never leaves a partial
+ * file under the stored name (the orphan sweep removes the partial).
+ */
 export async function copyIntoLibrary(
   sourceUri: string,
   storedName: string,
@@ -243,12 +250,22 @@ export async function copyIntoLibrary(
 ): Promise<File> {
   ensureDirs();
   const source = new File(sourceUri);
+  const tmp = new File(libraryDir(), partialNameFor(storedName));
   const dest = new File(libraryDir(), storedName);
   try {
-    await copyFileRobust(source, dest, token);
+    eraseQuiet(tmp);
+    await copyFileRobust(source, tmp, token);
+    if (!tmp.exists) {
+      throw new Error('کپی فایل در کتابخانه ذخیره نشد.');
+    }
+    if (source.size > 0 && tmp.size !== source.size) {
+      throw new Error('کپی فایل در کتابخانه ذخیره نشد.');
+    }
+    if (dest.exists) dest.delete();
+    await tmp.move(dest);
   } catch (e) {
     // A failed copy must not leave a partial stored file behind.
-    eraseQuiet(dest);
+    eraseQuiet(tmp);
     throw e;
   }
   return dest;
@@ -1179,8 +1196,6 @@ export async function pickFolderFiles(): Promise<PickedSource[] | null> {
 
 // --- content sampling for detection -------------------------------------------
 
-const TEXT_PREFIX_BYTES = 256 * 1024;
-const PDF_PREFIX_BYTES = 4 * 1024 * 1024;
 const TEXT_SUFFIXES: readonly string[] = ['.txt', '.md', '.csv', '.json', '.log'];
 const OFFICE_SUFFIXES: readonly string[] = ['.docx', '.pptx', '.odt', '.odp'];
 // Tail window for the ZIP end-of-central-directory search (record +
@@ -1191,6 +1206,31 @@ const MAX_ZIP_ENTRY_COMPRESSED = 32 * 1024 * 1024;
 
 /** Read up to `maxBytes` from the start of a file, in chunks. */
 export async function readFileBytes(file: File, maxBytes: number, token?: CancelToken): Promise<Uint8Array> {
+  // Known-size files are read into one exact-size buffer — no second
+  // concatenated copy of the same bytes.
+  const knownSize = file.size;
+  if (Number.isFinite(knownSize) && knownSize > 0) {
+    const capacity = Math.min(knownSize, Math.max(0, maxBytes));
+    const handle = file.open(FileMode.ReadOnly);
+    const out = new Uint8Array(capacity);
+    let total = 0;
+    try {
+      while (total < capacity) {
+        if (token?.cancelled) throw new Error(IMPORT_CANCELLED);
+        const chunk = await handle.readBytes(capacity - total);
+        if (chunk.length === 0) break;
+        out.set(chunk, total);
+        total += chunk.length;
+      }
+    } finally {
+      try {
+        handle.close();
+      } catch {
+        // Best-effort close.
+      }
+    }
+    return total === capacity ? out : out.slice(0, total);
+  }
   const handle = file.open(FileMode.ReadOnly);
   const chunks: Uint8Array[] = [];
   let total = 0;
@@ -1222,6 +1262,70 @@ export async function readFileBytes(file: File, maxBytes: number, token?: Cancel
 }
 
 /**
+ * Read one wanted Office part, bounded to `maxPartBytes` of output:
+ * stored parts are read only that far, deflated parts are fed to a
+ * capped inflater slice by slice and feeding stops once the budget
+ * is filled — the rest of the part is never read or decompressed.
+ */
+async function readOfficePart(
+  handle: { offset: number; readBytes(length: number): Promise<Uint8Array> },
+  info: ZipEntryInfo,
+  maxPartBytes: number,
+  token?: CancelToken,
+): Promise<Uint8Array | null> {
+  if (token?.cancelled) throw new Error(IMPORT_CANCELLED);
+  handle.offset = info.localOffset;
+  const headerLen = zipEntryDataOffset(await handle.readBytes(30));
+  if (headerLen === null) return null;
+  handle.offset = info.localOffset + headerLen;
+  if (info.method === 0) {
+    const wanted = Math.min(info.compressedSize, maxPartBytes);
+    const chunks: Uint8Array[] = [];
+    let total = 0;
+    while (total < wanted) {
+      if (token?.cancelled) throw new Error(IMPORT_CANCELLED);
+      const chunk = await handle.readBytes(wanted - total);
+      if (chunk.length === 0) break;
+      chunks.push(chunk);
+      total += chunk.length;
+    }
+    const first = chunks[0];
+    if (chunks.length === 1 && first) return first;
+    const out = new Uint8Array(total);
+    let at = 0;
+    for (const chunk of chunks) {
+      out.set(chunk, at);
+      at += chunk.length;
+    }
+    return out;
+  }
+  if (info.method !== 8) return null;
+  const inflater = createBoundedInflater(maxPartBytes);
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  let remaining = info.compressedSize;
+  while (remaining > 0 && total < maxPartBytes && !inflater.exceeded) {
+    if (token?.cancelled) throw new Error(IMPORT_CANCELLED);
+    const compressed = await handle.readBytes(Math.min(64 * 1024, remaining));
+    if (compressed.length === 0) break;
+    remaining -= compressed.length;
+    for (const out of inflater.push(compressed, remaining === 0)) {
+      chunks.push(out);
+      total += out.length;
+    }
+    if (inflater.failed) return null;
+  }
+  if (inflater.failed) return null;
+  const out = new Uint8Array(total);
+  let at = 0;
+  for (const chunk of chunks) {
+    out.set(chunk, at);
+    at += chunk.length;
+  }
+  return out;
+}
+
+/**
  * Read only the wanted Office parts out of a ZIP archive: the central
  * directory (from the archive tail) locates them, and each part is
  * seek-read and inflated on its own — the rest of the archive (media,
@@ -1243,14 +1347,8 @@ async function readOfficeParts(file: File, ext: string, token?: CancelToken): Pr
     const central = await handle.readBytes(eocd.cdSize);
     for (const info of parseZipCentralDirectory(central)) {
       if (!wanted.has(info.name) || info.compressedSize > MAX_ZIP_ENTRY_COMPRESSED) continue;
-      if (token?.cancelled) throw new Error(IMPORT_CANCELLED);
-      handle.offset = info.localOffset;
-      const headerLen = zipEntryDataOffset(await handle.readBytes(30));
-      if (headerLen === null) continue;
-      handle.offset = info.localOffset + headerLen;
-      const compressed = await handle.readBytes(info.compressedSize);
-      const inflated = inflateZipEntry(compressed, info.method, info.uncompressedSize);
-      if (inflated) entries.set(info.name, inflated);
+      const part = await readOfficePart(handle, info, OFFICE_PART_SAMPLE_BYTES, token);
+      if (part) entries.set(info.name, part);
     }
   } finally {
     try {
@@ -1272,11 +1370,11 @@ export async function sampleTextFor(file: File, name: string, token?: CancelToke
   const ext = extensionOf(name);
   try {
     if (TEXT_SUFFIXES.includes(ext)) {
-      const bytes = await readFileBytes(file, TEXT_PREFIX_BYTES, token);
+      const bytes = await readFileBytes(file, textExtractReadBytes(4000, file.size), token);
       return decodeUtf8Lenient(bytes).slice(0, 4000);
     }
     if (ext === '.pdf') {
-      const bytes = await readFileBytes(file, PDF_PREFIX_BYTES, token);
+      const bytes = await readFileBytes(file, pdfExtractReadBytes(4000, file.size), token);
       return pdfSampleText(bytes);
     }
     if (OFFICE_SUFFIXES.includes(ext)) {
