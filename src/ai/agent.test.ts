@@ -4,7 +4,13 @@ const mockSend = vi.hoisted(() => vi.fn());
 
 vi.mock('./providers', () => ({ sendAiTurn: mockSend }));
 
-import { runAgentTurn } from './agent';
+import {
+  MAX_TOOL_RESULT_CHARS,
+  capResultText,
+  runAgentTurn,
+  stringifyToolResultCapped,
+  type AgentEvent,
+} from './agent';
 import type { AiChatMessage, ToolCall } from './types';
 
 const userMsg: AiChatMessage = { id: 'u1', role: 'user', content: 'hi', ts: 0 };
@@ -266,5 +272,279 @@ describe('runAgentTurn', () => {
     });
     expect(result.stopReason).toBe('cancelled');
     expect(mockSend).toHaveBeenCalledTimes(1);
+  });
+
+  it('abort during a tool run settles every pending call exactly once', async () => {
+    mockSend.mockResolvedValueOnce(
+      turn('', [
+        { id: 'c1', name: 'search_files', args: {} },
+        { id: 'c2', name: 'get_file', args: { id: 1 } },
+      ]),
+    );
+    const controller = new AbortController();
+    let markStarted: () => void = () => undefined;
+    const started = new Promise<void>((resolve) => {
+      markStarted = resolve;
+    });
+    const executeTool = vi.fn(
+      (_call: ToolCall, signal?: AbortSignal) =>
+        new Promise<unknown>((_resolve, reject) => {
+          markStarted();
+          signal?.addEventListener('abort', () => {
+            const error = new Error('aborted');
+            error.name = 'AbortError';
+            reject(error);
+          });
+        }),
+    );
+    const run = runAgentTurn([userMsg], {
+      provider: 'openrouter',
+      model: 'm',
+      apiKey: 'k',
+      tier: 'full',
+      signal: controller.signal,
+      executeTool,
+      authorize: vi.fn(async () => true),
+    });
+    await started;
+    controller.abort();
+    const result = await run;
+
+    expect(executeTool).toHaveBeenCalledTimes(1);
+    expect(mockSend).toHaveBeenCalledTimes(1);
+    expect(result.stopReason).toBe('cancelled');
+    const toolMsgs = result.appended.filter((m) => m.role === 'tool');
+    expect(toolMsgs.map((m) => m.toolCallId)).toEqual(['c1', 'c2']);
+    for (const toolMsg of toolMsgs) {
+      expect(toolMsg.content).toContain('cancelled by user');
+    }
+  });
+
+  it('a result arriving after abort is recorded as cancelled, not success', async () => {
+    mockSend.mockResolvedValueOnce(turn('', [{ id: 'c1', name: 'search_files', args: {} }]));
+    const controller = new AbortController();
+    const executeTool = vi.fn(async () => {
+      controller.abort();
+      return { count: 5 };
+    });
+    const result = await runAgentTurn([userMsg], {
+      provider: 'openrouter',
+      model: 'm',
+      apiKey: 'k',
+      tier: 'full',
+      signal: controller.signal,
+      executeTool,
+      authorize: vi.fn(async () => true),
+    });
+    const toolMsg = result.appended.find((m) => m.role === 'tool');
+    expect(toolMsg?.content).toBe('{"error":"cancelled by user"}');
+    expect(result.stopReason).toBe('cancelled');
+    expect(mockSend).toHaveBeenCalledTimes(1);
+  });
+
+  it('a signal aborted before the run stops without a model turn', async () => {
+    const controller = new AbortController();
+    controller.abort();
+    const result = await runAgentTurn([userMsg], {
+      provider: 'openrouter',
+      model: 'm',
+      apiKey: 'k',
+      tier: 'full',
+      signal: controller.signal,
+      executeTool: vi.fn(async () => ({})),
+      authorize: vi.fn(async () => true),
+    });
+    expect(result.stopReason).toBe('cancelled');
+    expect(result.appended).toEqual([]);
+    expect(mockSend).not.toHaveBeenCalled();
+  });
+
+  it('caps an oversized text result in stored content', async () => {
+    mockSend
+      .mockResolvedValueOnce(turn('', [{ id: 'c1', name: 'read_file_text', args: { id: 1 } }]))
+      .mockResolvedValueOnce(turn('خواندم'));
+    const result = await runAgentTurn([userMsg], {
+      provider: 'openrouter',
+      model: 'm',
+      apiKey: 'k',
+      tier: 'full',
+      executeTool: vi.fn(async () => ({ text: 'x'.repeat(200_000) })),
+      authorize: vi.fn(async () => true),
+    });
+    const toolMsg = result.appended.find((m) => m.role === 'tool');
+    expect(toolMsg?.content).toContain('کوتاه شد');
+    expect(toolMsg?.content?.length).toBeLessThanOrEqual(MAX_TOOL_RESULT_CHARS);
+    const parsed = JSON.parse(toolMsg?.content ?? '{}') as { truncated?: boolean; preview?: string };
+    expect(parsed.truncated).toBe(true);
+    expect(parsed.preview).toContain('{"text":"xxxx');
+  });
+
+  it('caps a wide oversized result without copying it whole', async () => {
+    mockSend
+      .mockResolvedValueOnce(turn('', [{ id: 'c1', name: 'list_tasks', args: {} }]))
+      .mockResolvedValueOnce(turn('تمام'));
+    const items = Array.from({ length: 5_000 }, (_, i) => ({ id: i, text: 'y'.repeat(100) }));
+    const result = await runAgentTurn([userMsg], {
+      provider: 'openrouter',
+      model: 'm',
+      apiKey: 'k',
+      tier: 'full',
+      executeTool: vi.fn(async () => ({ items })),
+      authorize: vi.fn(async () => true),
+    });
+    const toolMsg = result.appended.find((m) => m.role === 'tool');
+    expect(toolMsg?.content?.length).toBeLessThanOrEqual(MAX_TOOL_RESULT_CHARS);
+    expect(toolMsg?.content).toContain('کوتاه شد');
+    expect(() => JSON.parse(toolMsg?.content ?? '')).not.toThrow();
+  });
+
+  it('keeps file bytes out of stored content and the event summary of an oversized result', async () => {
+    mockSend
+      .mockResolvedValueOnce(turn('', [{ id: 'c1', name: 'read_file_content', args: { id: 7 } }]))
+      .mockResolvedValueOnce(turn('خواندم'));
+    const events: AgentEvent[] = [];
+    const dataBase64 = 'Q'.repeat(100_000);
+    const result = await runAgentTurn([userMsg], {
+      provider: 'google',
+      model: 'm',
+      apiKey: 'k',
+      tier: 'full',
+      executeTool: vi.fn(async () => ({
+        filePart: { fileId: 7, name: 'x.pdf', mimeType: 'application/pdf', dataBase64 },
+        id: 7,
+        note: 'z'.repeat(100_000),
+      })),
+      authorize: vi.fn(async () => true),
+      onEvent: (event) => events.push(event),
+    });
+    const toolMsg = result.appended.find((m) => m.role === 'tool');
+    expect(toolMsg?.content?.length).toBeLessThanOrEqual(MAX_TOOL_RESULT_CHARS);
+    expect(toolMsg?.content).not.toContain('Q'.repeat(1_000));
+    // The bytes stay available transiently for the live request.
+    expect(toolMsg?.filePart?.dataBase64).toBe(dataBase64);
+    expect(toolMsg?.fileRefId).toBe(7);
+    const done = events.find((e) => e.type === 'tool-done');
+    if (done?.type === 'tool-done') {
+      expect(done.summary.length).toBeLessThanOrEqual(161);
+      expect(done.summary).not.toContain('QQQQ');
+    } else {
+      throw new Error('expected a tool-done event');
+    }
+  });
+
+  it('falls back to an error result for an unserializable circular result', async () => {
+    mockSend
+      .mockResolvedValueOnce(turn('', [{ id: 'c1', name: 'search_files', args: {} }]))
+      .mockResolvedValueOnce(turn('تمام'));
+    const circular: Record<string, unknown> = { a: 1 };
+    circular.self = circular;
+    const result = await runAgentTurn([userMsg], {
+      provider: 'openrouter',
+      model: 'm',
+      apiKey: 'k',
+      tier: 'full',
+      executeTool: vi.fn(async () => circular),
+      authorize: vi.fn(async () => true),
+    });
+    const toolMsg = result.appended.find((m) => m.role === 'tool');
+    expect(toolMsg?.content).toContain('قابل خواندن نبود');
+    expect(result.stopReason).toBe('done');
+  });
+
+  it('treats a non-Error abort reason as cancellation', async () => {
+    mockSend.mockResolvedValueOnce(turn('', [{ id: 'c1', name: 'search_files', args: {} }]));
+    const controller = new AbortController();
+    const result = await runAgentTurn([userMsg], {
+      provider: 'openrouter',
+      model: 'm',
+      apiKey: 'k',
+      tier: 'full',
+      signal: controller.signal,
+      executeTool: vi.fn(async () => {
+        controller.abort();
+        throw { name: 'AbortError' };
+      }),
+      authorize: vi.fn(async () => true),
+    });
+    const toolMsg = result.appended.find((m) => m.role === 'tool');
+    expect(toolMsg?.content).toBe('{"error":"cancelled by user"}');
+    expect(result.stopReason).toBe('cancelled');
+  });
+
+  it('ignores a malformed filePart instead of storing it as raw bytes', async () => {
+    mockSend
+      .mockResolvedValueOnce(turn('', [{ id: 'c1', name: 'search_files', args: {} }]))
+      .mockResolvedValueOnce(turn('تمام'));
+    const result = await runAgentTurn([userMsg], {
+      provider: 'openrouter',
+      model: 'm',
+      apiKey: 'k',
+      tier: 'full',
+      executeTool: vi.fn(async () => ({ filePart: 'junk', value: 1 })),
+      authorize: vi.fn(async () => true),
+    });
+    const toolMsg = result.appended.find((m) => m.role === 'tool');
+    expect(toolMsg?.filePart).toBeUndefined();
+    expect(toolMsg?.fileRefId).toBeUndefined();
+    expect(toolMsg?.content).toBe('{"value":1}');
+  });
+
+  it('caps an oversized executor error message as valid JSON', async () => {
+    mockSend
+      .mockResolvedValueOnce(turn('', [{ id: 'c1', name: 'get_file', args: { id: 1 } }]))
+      .mockResolvedValueOnce(turn('تمام'));
+    const result = await runAgentTurn([userMsg], {
+      provider: 'openrouter',
+      model: 'm',
+      apiKey: 'k',
+      tier: 'full',
+      executeTool: vi.fn(async () => {
+        throw new Error('y'.repeat(100_000));
+      }),
+      authorize: vi.fn(async () => true),
+    });
+    const toolMsg = result.appended.find((m) => m.role === 'tool');
+    expect(toolMsg?.content?.length).toBeLessThanOrEqual(MAX_TOOL_RESULT_CHARS);
+    const parsed = JSON.parse(toolMsg?.content ?? '{}') as { truncated?: boolean };
+    expect(parsed.truncated).toBe(true);
+  });
+});
+
+describe('tool result capping helpers', () => {
+  it('capResultText leaves short text unchanged and marks the cut', () => {
+    expect(capResultText('کوتاه')).toBe('کوتاه');
+    const capped = capResultText('a'.repeat(MAX_TOOL_RESULT_CHARS + 10));
+    expect(capped.startsWith('a'.repeat(1_000))).toBe(true);
+    expect(capped.length).toBeLessThanOrEqual(MAX_TOOL_RESULT_CHARS);
+    expect(capped).toContain('کوتاه شد');
+  });
+
+  it('stringifyToolResultCapped matches JSON for ordinary results', () => {
+    const value = { count: 2, nested: { ok: true, list: [1, 'دو', null] } };
+    expect(stringifyToolResultCapped(value, 10_000)).toBe(JSON.stringify(value));
+    expect(stringifyToolResultCapped(undefined, 10_000)).toBe('null');
+    expect(stringifyToolResultCapped({ when: new Date('2026-01-01T00:00:00.000Z') }, 10_000)).toBe(
+      '{"when":"2026-01-01T00:00:00.000Z"}',
+    );
+  });
+
+  it('stringifyToolResultCapped stays within budget for huge strings, arrays and objects', () => {
+    const hugeString = stringifyToolResultCapped({ text: 'x'.repeat(500_000) }, 1_000);
+    expect(hugeString.length).toBeLessThanOrEqual(1_000);
+    const hugeArray = stringifyToolResultCapped(
+      Array.from({ length: 100_000 }, (_, i) => i),
+      1_000,
+    );
+    expect(hugeArray.length).toBeLessThanOrEqual(1_000);
+    const wide: Record<string, unknown> = {};
+    for (let i = 0; i < 10_000; i += 1) wide[`k${i}`] = 'v'.repeat(50);
+    expect(stringifyToolResultCapped(wide, 1_000).length).toBeLessThanOrEqual(1_000);
+  });
+
+  it('stringifyToolResultCapped rejects circular structures and bigint like JSON.stringify', () => {
+    const circular: Record<string, unknown> = {};
+    circular.self = circular;
+    expect(() => stringifyToolResultCapped(circular, 1_000)).toThrow(TypeError);
+    expect(() => stringifyToolResultCapped({ n: 10n }, 1_000)).toThrow(TypeError);
   });
 });

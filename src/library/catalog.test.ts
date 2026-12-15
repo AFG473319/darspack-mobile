@@ -1,6 +1,30 @@
 import { describe, expect, it } from 'vitest';
 
-import { parseCatalog, parseCatalogDetailed, serializeCatalog } from './catalog';
+import {
+  nextIdFloor,
+  normalizeCatalog,
+  parseCatalog,
+  parseCatalogDetailed,
+  reserveCatalogIds,
+  serializeCatalog,
+  withNextIdAtLeast,
+  type Catalog,
+} from './catalog';
+import type { LibraryFile } from '../core/types';
+
+function catalogFile(id: number, name = `f${id}.pdf`): LibraryFile {
+  return {
+    id,
+    name,
+    originalName: name,
+    subject: null,
+    chapter: null,
+    lesson: null,
+    kind: null,
+    size: 1,
+    available: true,
+  };
+}
 
 describe('parseCatalog', () => {
   it('round-trips a catalog through serialize/parse', () => {
@@ -140,6 +164,33 @@ describe('parseCatalog', () => {
     expect(parsed.files.map((f) => f.storedName)).toEqual(['dup.pdf', '2-b.pdf', '3-a-b.pdf']);
   });
 
+  it('serializes a normalized catalog: no duplicate ids, counter past live ids', () => {
+    const text = serializeCatalog({
+      files: [
+        { id: 9, name: 'a.pdf', originalName: 'a.pdf', storedName: 'dup.pdf', subject: null, chapter: null, lesson: null, kind: null, size: 1, available: true },
+        { id: 9, name: 'dup.pdf', originalName: 'dup.pdf', storedName: 'dup.pdf', subject: null, chapter: null, lesson: null, kind: null, size: 1, available: true },
+        { id: 3, name: 'b.pdf', originalName: 'b.pdf', storedName: 'dup.pdf', subject: null, chapter: null, lesson: null, kind: null, size: 1, available: true },
+      ],
+      nextId: 2,
+    });
+    const parsed = parseCatalog(text);
+    expect(parsed.files.map((f) => f.id)).toEqual([9, 3]);
+    expect(parsed.nextId).toBe(10);
+    const stored = parsed.files.map((f) => f.storedName);
+    expect(new Set(stored).size).toBe(stored.length);
+  });
+
+  it('normalizes an in-memory catalog the same way as a loaded one', () => {
+    const normalized = normalizeCatalog({
+      files: [
+        { id: 4, name: 'a.pdf', originalName: 'a.pdf', subject: null, chapter: null, lesson: null, kind: null, size: 1, available: true },
+      ],
+      nextId: 1,
+    });
+    expect(normalized.nextId).toBe(5);
+    expect(normalized.files).toHaveLength(1);
+  });
+
   it('suffixes a regenerated stored name that is also taken', () => {
     const parsed = parseCatalog(JSON.stringify({
       files: [
@@ -152,5 +203,52 @@ describe('parseCatalog', () => {
     expect(parsed.files[2]?.storedName).toBe('2-b.pdf-2');
     const stored = parsed.files.map((f) => f.storedName);
     expect(new Set(stored).size).toBe(stored.length);
+  });
+});
+
+describe('id allocation helpers', () => {
+  it('nextIdFloor is one past the largest id (1 for an empty list)', () => {
+    expect(nextIdFloor([])).toBe(1);
+    expect(nextIdFloor([catalogFile(3), catalogFile(9), catalogFile(4)])).toBe(10);
+  });
+
+  it('withNextIdAtLeast raises the counter and never lowers it', () => {
+    const catalog: Catalog = { files: [catalogFile(9)], nextId: 10 };
+    expect(withNextIdAtLeast(catalog, 3)).toBe(catalog);
+    expect(withNextIdAtLeast(catalog, 25).nextId).toBe(25);
+    const stale: Catalog = { files: [catalogFile(2)], nextId: 3 };
+    expect(withNextIdAtLeast(stale, 10).nextId).toBe(10);
+    const pastLive: Catalog = { files: [catalogFile(7)], nextId: 2 };
+    expect(withNextIdAtLeast(pastLive, 1).nextId).toBe(8);
+  });
+
+  it('reserveCatalogIds hands out sequential ids and advances the counter', () => {
+    const catalog: Catalog = { files: [catalogFile(4)], nextId: 2 };
+    const reserved = reserveCatalogIds(catalog, 3);
+    expect(reserved.ids).toEqual([5, 6, 7]);
+    expect(reserved.catalog.nextId).toBe(8);
+    const again = reserveCatalogIds(reserved.catalog, 2);
+    expect(again.ids).toEqual([8, 9]);
+    expect(again.catalog.nextId).toBe(10);
+  });
+
+  it('reserveCatalogIds of zero allocates nothing', () => {
+    const catalog: Catalog = { files: [], nextId: 5 };
+    const reserved = reserveCatalogIds(catalog, 0);
+    expect(reserved.ids).toEqual([]);
+    expect(reserved.catalog).toBe(catalog);
+  });
+
+  it('reserveCatalogIds rejects counts that are not non-negative integers', () => {
+    const catalog: Catalog = { files: [], nextId: 1 };
+    expect(() => reserveCatalogIds(catalog, -1)).toThrow(RangeError);
+    expect(() => reserveCatalogIds(catalog, 1.5)).toThrow(RangeError);
+    expect(() => reserveCatalogIds(catalog, Number.NaN)).toThrow(RangeError);
+    expect(() => reserveCatalogIds(catalog, Number.POSITIVE_INFINITY)).toThrow(RangeError);
+  });
+
+  it('normalizeCatalog honors a floor above the stored counter', () => {
+    const normalized = normalizeCatalog({ files: [catalogFile(1)], nextId: 2 }, 40);
+    expect(normalized.nextId).toBe(40);
   });
 });
