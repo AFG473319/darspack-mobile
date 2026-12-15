@@ -61,9 +61,22 @@ function areFileRowPropsEqual(prev: FileRowProps, next: FileRowProps): boolean {
   );
 }
 
+// One stylesheet per palette, shared by every row instance instead
+// of a StyleSheet.create per mounted row.
+const stylesByTheme = new WeakMap<ThemeTokens, ReturnType<typeof createStyles>>();
+
+function stylesForTheme(theme: ThemeTokens): ReturnType<typeof createStyles> {
+  let styles = stylesByTheme.get(theme);
+  if (!styles) {
+    styles = createStyles(theme);
+    stylesByTheme.set(theme, styles);
+  }
+  return styles;
+}
+
 function FileRowView({ file, issueKind, index = 0, selected = false, onPress, onLongPress, onRowLayout, onMeasureRow }: FileRowProps): JSX.Element {
   const { theme } = useTheme();
-  const styles = useMemo(() => createStyles(theme), [theme]);
+  const styles = stylesForTheme(theme);
   const enter = useEnter(Math.min(index, 8) * 35);
   const checkPop = usePop(selected);
   const selectedFade = useActiveFade(selected, { enterMs: 160, exitMs: 190 });

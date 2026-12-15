@@ -90,6 +90,8 @@ export interface LibraryScreenProps {
   onSubjectFilterChange?: (subject: SubjectFilter) => void;
   onSelectionChange?: (ids: readonly number[]) => void;
   onScrollOffsetChange?: (offset: number) => void;
+  onFilterOpenChange?: (open: boolean) => void;
+  onAddPanelOpenChange?: (open: boolean) => void;
 }
 
 /** Screen-local UI state the app shell can hold across unmounts. */
@@ -97,6 +99,8 @@ export interface LibraryScreenUiState {
   query: string;
   kindFilter: FileKind | null;
   subjectFilter: SubjectFilter;
+  filterOpen: boolean;
+  addPanelOpen: boolean;
   selectedIds: readonly number[];
   scrollOffset: number;
 }
@@ -185,6 +189,8 @@ export function LibraryScreen({
   onSubjectFilterChange,
   onSelectionChange,
   onScrollOffsetChange,
+  onFilterOpenChange,
+  onAddPanelOpenChange,
 }: LibraryScreenProps): JSX.Element {
   const { theme } = useTheme();
   const styles = useMemo(() => createStyles(theme), [theme]);
@@ -198,12 +204,14 @@ export function LibraryScreen({
 
   // Latest notify callbacks for stable wrapper setters: the app shell
   // may inline these, and the wrappers must not churn when it does.
-  const notifyRef = useRef({ onQueryChange, onKindFilterChange, onSubjectFilterChange, onSelectionChange, onScrollOffsetChange });
+  const notifyRef = useRef({ onQueryChange, onKindFilterChange, onSubjectFilterChange, onSelectionChange, onScrollOffsetChange, onFilterOpenChange, onAddPanelOpenChange });
   notifyRef.current.onQueryChange = onQueryChange;
   notifyRef.current.onKindFilterChange = onKindFilterChange;
   notifyRef.current.onSubjectFilterChange = onSubjectFilterChange;
   notifyRef.current.onSelectionChange = onSelectionChange;
   notifyRef.current.onScrollOffsetChange = onScrollOffsetChange;
+  notifyRef.current.onFilterOpenChange = onFilterOpenChange;
+  notifyRef.current.onAddPanelOpenChange = onAddPanelOpenChange;
 
   const changeQuery = useCallback((next: string): void => {
     setQuery(next);
@@ -221,6 +229,14 @@ export function LibraryScreen({
     changeKindFilter(null);
     changeSubjectFilter(null);
   }, [changeKindFilter, changeSubjectFilter]);
+  const changeFilterOpen = useCallback((open: boolean): void => {
+    setFilterOpen(open);
+    notifyRef.current.onFilterOpenChange?.(open);
+  }, []);
+  const changeAddPanelOpen = useCallback((open: boolean): void => {
+    setAddPanelOpen(open);
+    notifyRef.current.onAddPanelOpenChange?.(open);
+  }, []);
 
   // Add panel mount/anim: closing plays a short fade+rises out before
   // unmounting instead of vanishing in one frame.
@@ -256,6 +272,7 @@ export function LibraryScreen({
   const listWrapRef = useRef<ComponentRef<typeof View>>(null);
   const rowHeightsRef = useRef(new Map<number, number>());
   const scrollOffsetRef = useRef(initialScrollOffset ?? 0);
+  const restoreTargetRef = useRef(initialScrollOffset ?? 0);
   const pendingRestoreRef = useRef((initialScrollOffset ?? 0) > 0);
   const scrollNotifyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const visibleFilesRef = useRef<LibraryFile[]>([]);
@@ -276,6 +293,9 @@ export function LibraryScreen({
 
   const handleListScroll = useCallback((event: NativeSyntheticEvent<NativeScrollEvent>): void => {
     scrollOffsetRef.current = event.nativeEvent.contentOffset.y;
+    // Transient offsets from the restore ratchet below must not be
+    // reported as the reader's position.
+    if (pendingRestoreRef.current) return;
     if (scrollNotifyTimerRef.current) return;
     scrollNotifyTimerRef.current = setTimeout(() => {
       scrollNotifyTimerRef.current = null;
@@ -291,9 +311,12 @@ export function LibraryScreen({
     // the target as the content grows, and give up after a few rounds
     // (the offset may simply no longer exist).
     restoreAttemptsRef.current += 1;
-    if (height > scrollOffsetRef.current || restoreAttemptsRef.current > 8) {
+    // Compare against the restore target, not the live offset: the
+    // ratchet's own programmatic scrolls report transient offsets.
+    if (height > restoreTargetRef.current || restoreAttemptsRef.current > 8) {
       pendingRestoreRef.current = false;
-      listRef.current?.scrollToOffset({ offset: scrollOffsetRef.current, animated: false });
+      scrollOffsetRef.current = restoreTargetRef.current;
+      listRef.current?.scrollToOffset({ offset: restoreTargetRef.current, animated: false });
       return;
     }
     listRef.current?.scrollToOffset({ offset: height, animated: false });
@@ -328,11 +351,11 @@ export function LibraryScreen({
   useEffect(() => {
     if (!filterOpen || !active) return;
     const subscription = BackHandler.addEventListener('hardwareBackPress', () => {
-      setFilterOpen(false);
+      changeFilterOpen(false);
       return true;
     });
     return () => subscription.remove();
-  }, [filterOpen, active]);
+  }, [filterOpen, active, changeFilterOpen]);
 
   // Multi-selection: long-press a row to enter, taps toggle. Hardware
   // back exits selection mode (never the app from here).
@@ -703,7 +726,7 @@ export function LibraryScreen({
         </AnimatedPressable>
         <AnimatedPressable
           accessibilityLabel="افزودن فایل"
-          onPress={() => setAddPanelOpen((open) => !open)}
+          onPress={() => changeAddPanelOpen(!addPanelOpen)}
           style={styles.addButton}
           innerStyle={styles.addButtonInner}
         >
@@ -748,7 +771,7 @@ export function LibraryScreen({
               title="انتخاب فایل‌ها"
               hint="یک یا چند فایل از گوشی"
               onPress={() => {
-                setAddPanelOpen(false);
+                changeAddPanelOpen(false);
                 onAddFiles();
               }}
             />
@@ -761,7 +784,7 @@ export function LibraryScreen({
               title="انتخاب پوشه"
               hint="همهٔ فایل‌های داخل یک پوشه"
               onPress={() => {
-                setAddPanelOpen(false);
+                changeAddPanelOpen(false);
                 onAddFolder();
               }}
             />
@@ -824,7 +847,7 @@ export function LibraryScreen({
       <FadeRise delay={120} style={styles.filterMount}>
       <Pressable
         accessibilityRole="button"
-        onPress={() => setFilterOpen(true)}
+        onPress={() => changeFilterOpen(true)}
         style={({ pressed }) => [styles.filterBar, pressed ? styles.filterBarPressed : null]}
       >
         <SlidersHorizontal size={17} color={theme.accent} strokeWidth={2} />
@@ -884,7 +907,7 @@ export function LibraryScreen({
         onSelectKind={changeKindFilter}
         onSelectSubject={changeSubjectFilter}
         onClearAll={clearKindAndSubject}
-        onClose={() => setFilterOpen(false)}
+        onClose={() => changeFilterOpen(false)}
       />
 
       {/* Mounted last so the dock draws above the list's opaque rows;
