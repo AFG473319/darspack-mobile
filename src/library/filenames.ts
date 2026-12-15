@@ -237,6 +237,48 @@ export function ensureExtension(name: string, ext: string): string {
   return `${name}${ext.startsWith('.') ? ext : `.${ext}`}`;
 }
 
+export interface UniqueBackupFileNameOptions {
+  /** Names already present in the destination folder. */
+  taken?: Iterable<string>;
+  /**
+   * Caller-supplied distinguishing token (letters, digits, `-`, `_`).
+   * Included when usable so two exports in the same second differ even
+   * before the destination is listed.
+   */
+  uniqueToken?: string;
+}
+
+function backupTimestamp(date: Date): string {
+  const pad = (value: number, width = 2): string => String(value).padStart(width, '0');
+  const day = `${pad(date.getUTCFullYear(), 4)}-${pad(date.getUTCMonth() + 1)}-${pad(date.getUTCDate())}`;
+  const time = `${pad(date.getUTCHours())}${pad(date.getUTCMinutes())}${pad(date.getUTCSeconds())}`;
+  return `${day}-${time}`;
+}
+
+function usableBackupToken(token: string | undefined): string {
+  if (typeof token !== 'string') return '';
+  return token.replace(/[^A-Za-z0-9_-]/g, '').slice(0, 16);
+}
+
+/**
+ * Backup ZIP name for one export: `darspack-backup-YYYY-MM-DD-HHmmss.zip`
+ * (UTC), with the caller's token when given. When `taken` names are
+ * supplied, a taken candidate gains ` (2)`, ` (3)`, … before `.zip`, so
+ * repeated exports never reuse a name the caller knows is present.
+ */
+export function uniqueBackupFileName(
+  now: Date = new Date(),
+  options: UniqueBackupFileNameOptions = {},
+): string {
+  const valid = now instanceof Date && !Number.isNaN(now.getTime());
+  const token = usableBackupToken(options.uniqueToken);
+  const stem = `darspack-backup${valid ? `-${backupTimestamp(now)}` : ''}${token ? `-${token}` : ''}`;
+  const candidate = `${stem}.zip`;
+  if (!options.taken) return candidate;
+  const taken = new Set(options.taken);
+  return uniqueExportName(candidate, (name) => taken.has(name));
+}
+
 /**
  * File name presented outside the library (system share sheet, saved
  * copy): the record's original name, sanitized for the destination and
