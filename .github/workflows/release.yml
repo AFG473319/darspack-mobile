@@ -4,9 +4,10 @@ name: Release
 # CI, then publish a GitHub Release for the tag with the three APKs
 # attached. The native android/ project is generated here in CI and
 # never committed, exactly like the CI workflow. APKs are signed with
-# the debug key — the same signer as every previous build, so a
-# release installs as an update over an existing install; real store
-# signing is a later step (see README).
+# the release keystore from the ANDROID_KEYSTORE_BASE64,
+# ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS and
+# ANDROID_KEY_PASSWORD secrets; the android-apk job fails if any of
+# them is missing.
 
 on:
   push:
@@ -21,14 +22,24 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: '22'
 
+      - name: Check app and package versions agree
+        run: |
+          python3 -c 'import json; app=json.load(open("app.json"))["expo"]; pkg=json.load(open("package.json")); vc=app["android"]["versionCode"]; assert app["version"]==pkg["version"], "app.json version does not match package.json version"; assert isinstance(vc,int) and not isinstance(vc,bool) and vc>0, "android.versionCode must be a positive integer"'
+
+      # npm ci when a lockfile is present, otherwise npm install.
       - name: Install dependencies
-        run: npm install --no-audit --no-fund
+        run: |
+          if [ -f package-lock.json ]; then
+            npm ci --no-audit --no-fund
+          else
+            npm install --no-audit --no-fund
+          fi
 
       - name: Typecheck
         run: npm run typecheck
@@ -41,13 +52,39 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:
-      - uses: actions/checkout@v4
+      - name: Check release signing secrets
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          missing=""
+          for name in ANDROID_KEYSTORE_BASE64 ANDROID_KEYSTORE_PASSWORD ANDROID_KEY_ALIAS ANDROID_KEY_PASSWORD; do
+            value="${!name}"
+            if [ -z "$value" ]; then
+              missing="$missing $name"
+            fi
+          done
+          if [ -n "$missing" ]; then
+            echo "Missing required release signing secrets:$missing" >&2
+            exit 1
+          fi
 
-      - uses: actions/setup-node@v4
+      - name: Decode release keystore
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.keystore"
+          chmod 600 "$RUNNER_TEMP/release.keystore"
+
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: '22'
 
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
         with:
           distribution: 'temurin'
           java-version: '17'
@@ -60,15 +97,21 @@ jobs:
           "$SDKMANAGER" "platform-tools" "platforms;android-36" "build-tools;36.0.0"
           "$SDKMANAGER" --channel=3 "platforms;android-37" "build-tools;37.0.0" || true
 
+      # npm ci when a lockfile is present, otherwise npm install.
       - name: Install dependencies
-        run: npm install --no-audit --no-fund
+        run: |
+          if [ -f package-lock.json ]; then
+            npm ci --no-audit --no-fund
+          else
+            npm install --no-audit --no-fund
+          fi
 
       - name: Generate the native Android project (CI only)
         env:
           CI: 'true'
         run: npx expo prebuild --platform android --no-install
 
-      - name: Configure ABI splits
+      - name: Configure ABI splits and release signing
         run: |
           python3 - <<'PYEOF'
           import pathlib, re, sys
@@ -90,15 +133,44 @@ jobs:
               r"(?m)^[ \t]*android \{[ \t]*\n",
               lambda m: m.group(0) + splits,
               text, count=1)
-          if n_splits != 1 or "signingConfig signingConfigs.debug" not in text:
+          if n_splits != 1:
               print(f"patch failed: splits={n_splits}", file=sys.stderr)
               sys.exit(1)
+
+          text, n_release_signing = re.subn(
+              r"(?m)(^[ \t]*release \{[ \t]*\n(?:[^\{\}\n]*\n)*?^[ \t]*signingConfig[ \t]+)signingConfigs\.debug",
+              r"\1signingConfigs.release",
+              text, count=1)
+          if n_release_signing != 1:
+              print(f"patch failed: release signingConfig={n_release_signing}", file=sys.stderr)
+              sys.exit(1)
+
+          release_signing = (
+              "        release {\n"
+              "            storeFile file(System.getenv('ANDROID_KEYSTORE_PATH'))\n"
+              "            storePassword System.getenv('ANDROID_KEYSTORE_PASSWORD')\n"
+              "            keyAlias System.getenv('ANDROID_KEY_ALIAS')\n"
+              "            keyPassword System.getenv('ANDROID_KEY_PASSWORD')\n"
+              "        }\n"
+          )
+          text, n_signing = re.subn(
+              r"(?m)^([ \t]*)signingConfigs \{[ \t]*\n",
+              lambda m: m.group(0) + release_signing,
+              text, count=1)
+          if n_signing != 1:
+              print(f"patch failed: signingConfigs={n_signing}", file=sys.stderr)
+              sys.exit(1)
           gradle.write_text(text, encoding="utf-8")
-          print("patched android/app/build.gradle: ABI splits enabled")
+          print("patched android/app/build.gradle: ABI splits and release signing enabled")
           PYEOF
 
       - name: Build release APKs (arm64-v8a, armeabi-v7a, universal)
         working-directory: android
+        env:
+          ANDROID_KEYSTORE_PATH: ${{ runner.temp }}/release.keystore
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: ./gradlew assembleRelease --no-daemon --stacktrace
 
       - name: Name APK files clearly
@@ -135,7 +207,7 @@ jobs:
           done
 
       - name: Publish the GitHub Release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
         with:
           files: dist-apk/*.apk
           fail_on_unmatched_files: true
@@ -143,11 +215,15 @@ jobs:
           body: |
             درس‌پک موبایل — نسخهٔ ${{ github.ref_name }}
 
-            فایل APK مناسب گوشی‌ات را دانلود و نصب کن؛ روی نسخهٔ قبلی هم به‌روزرسانی می‌شود.
-            Download the APK for your phone and install it; it also installs as an update over the previous version.
+            فایل APK مناسب گوشی‌ات را دانلود و نصب کن.
+            Download the APK for your phone and install it.
 
             - `arm64-v8a` — most modern phones (گوشی‌های جدید)
             - `armeabi-v7a` — older 32-bit phones (گوشی‌های قدیمی‌تر)
             - `universal` — any phone (همهٔ گوشی‌ها)
 
-            APKs are signed with the same key as previous builds, so updates install cleanly over an existing install.
+            APKs are signed with the release key, so they install as updates over previous release-signed installs.
+            فایل‌های APK با کلید انتشار امضا شده‌اند و روی نصب‌های قبلی با همان کلید به‌روزرسانی می‌شوند.
+
+            اگر برنامهٔ فعلی با کلید قدیمی (debug) امضا شده است، این فایل‌ها روی آن به‌صورت به‌روزرسانی نصب نمی‌شوند. ابتدا یک نسخهٔ پشتیبان ZIP خروجی بگیرید، سپس برنامهٔ قدیمی را حذف نصب کنید، فایل جدید را نصب کنید و نسخهٔ پشتیبان را برگردانید.
+            Installs signed with the old debug key cannot update in place from these APKs. Export a ZIP backup first, then uninstall the old app, install the new APK, and restore the backup.
