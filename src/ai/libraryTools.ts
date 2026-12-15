@@ -5,6 +5,11 @@
  * navigation: the chat stays on screen while tools run, so mutations
  * go through the context's navigation-free variants.
  *
+ * The executor takes the run's AbortSignal like the agent loop
+ * passes it: work never starts after a cancellation, the signal is
+ * forwarded to long-running context operations, and a cancellation
+ * during them surfaces as an AbortError the agent records at once.
+ *
  * New files enter the library through chat attachments (imported by
  * App before the message is sent), never through a folder grant. The
  * sync PIN never passes through here as a tool argument —
@@ -17,9 +22,12 @@ import { countBySubject, unclassifiedCount } from '../core/search';
 import type { BulkApplyValues, ClassifyValues } from '../library/classify';
 import { draftFromFile, parseChapterLesson, parseTags } from '../library/classify';
 import {
+  clampReadChars,
   extractTextDeep,
+  IMPORT_CANCELLED,
   recordExists,
   storedFileFor,
+  type CancelToken,
   type PickedSource,
 } from '../library/files';
 import { isValidDateKey } from '../core/jalali';
@@ -43,27 +51,27 @@ export interface AiToolContext {
   /** Apply a full classify draft (canonicalizes subject, teaches hints). */
   updateFileMetadata: (id: number, draft: ClassifyValues) => LibraryFile;
   bulkUpdate: (ids: readonly number[], values: BulkApplyValues) => number;
-  trashFile: (id: number) => Promise<void>;
-  restoreFile: (id: number) => Promise<void>;
-  eraseFile: (id: number) => Promise<void>;
-  eraseAllTrash: () => Promise<number>;
+  trashFile: (id: number, signal?: AbortSignal) => Promise<void>;
+  restoreFile: (id: number, signal?: AbortSignal) => Promise<void>;
+  eraseFile: (id: number, signal?: AbortSignal) => Promise<void>;
+  eraseAllTrash: (signal?: AbortSignal) => Promise<number>;
   /** Copy chat-attachment sources into the library (unclassified). */
-  importSources: (sources: readonly PickedSource[]) => Promise<LibraryFile[]>;
-  openFile: (file: LibraryFile) => Promise<void>;
-  shareFile: (file: LibraryFile) => Promise<void>;
-  saveToDownloads: (file: LibraryFile) => Promise<void>;
+  importSources: (sources: readonly PickedSource[], signal?: AbortSignal) => Promise<LibraryFile[]>;
+  openFile: (file: LibraryFile, signal?: AbortSignal) => Promise<void>;
+  shareFile: (file: LibraryFile, signal?: AbortSignal) => Promise<void>;
+  saveToDownloads: (file: LibraryFile, signal?: AbortSignal) => Promise<void>;
   setDetectFromContent: (enabled: boolean) => void;
   setTheme: (patch: { family?: ThemeFamily; dark?: boolean; followSystem?: boolean }) => void;
-  exportBackup: () => Promise<{ fileName: string; included: number; missing: number }>;
-  prepareBackupRestore: () => Promise<Record<string, unknown>>;
-  executeBackupRestore: (backupId: string) => Promise<Record<string, unknown>>;
+  exportBackup: (signal?: AbortSignal) => Promise<{ fileName: string; included: number; missing: number }>;
+  prepareBackupRestore: (signal?: AbortSignal) => Promise<Record<string, unknown>>;
+  executeBackupRestore: (backupId: string, signal?: AbortSignal) => Promise<Record<string, unknown>>;
   describeBackupRestore: (backupId: string) => string[] | null;
-  prepareSync: (address?: string) => Promise<Record<string, unknown>>;
-  executeSync: (planId: string) => Promise<Record<string, unknown>>;
+  prepareSync: (address?: string, signal?: AbortSignal) => Promise<Record<string, unknown>>;
+  executeSync: (planId: string, signal?: AbortSignal) => Promise<Record<string, unknown>>;
   describeSyncPlan: (planId: string) => string[] | null;
-  moveLibrary: (destination: 'picked' | 'internal') => Promise<{ location: string }>;
+  moveLibrary: (destination: 'picked' | 'internal', signal?: AbortSignal) => Promise<{ location: string }>;
   /** Raw bytes (base64) of a stored file for read_file_content / replay. */
-  readStoredFilePart: (file: LibraryFile) => Promise<{ name: string; mimeType: string; dataBase64: string }>;
+  readStoredFilePart: (file: LibraryFile, signal?: AbortSignal) => Promise<{ name: string; mimeType: string; dataBase64: string }>;
   // Planner tasks (برنامه‌ریزی)
   getTaskStore: () => TaskStore;
   todayKey: () => string;
@@ -175,10 +183,66 @@ function taskValuesFromArgs(
   return values;
 }
 
-export function createLibraryToolExecutor(
-  ctx: AiToolContext,
-): (call: ToolCall) => Promise<unknown> {
-  return async (call) => {
+/** AbortError-shaped error the agent loop records as a cancellation. */
+export function createToolAbortError(): Error {
+  const error = new Error('cancelled by user');
+  error.name = 'AbortError';
+  return error;
+}
+
+/** Throw the cancellation error when `signal` has already fired. */
+export function assertNotAborted(signal?: AbortSignal): void {
+  if (signal?.aborted) throw createToolAbortError();
+}
+
+function isToolAbortError(e: unknown): boolean {
+  return e instanceof Error && e.name === 'AbortError';
+}
+
+/**
+ * Await a context operation without waiting past a cancellation.
+ * The signal is also handed to the operation itself (where the
+ * context signature allows) so it can stop between steps; this race
+ * only bounds how long the executor waits. An abandoned operation
+ * may still settle in the background, so context implementations
+ * that accept a signal should check it between phases and avoid
+ * committing further effects once it fires.
+ */
+async function awaitWithAbort<T>(operation: Promise<T>, signal?: AbortSignal): Promise<T> {
+  assertNotAborted(signal);
+  if (!signal || typeof signal.addEventListener !== 'function') return operation;
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = (): void => {
+      reject(createToolAbortError());
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+    operation.then(
+      (value) => {
+        signal.removeEventListener?.('abort', onAbort);
+        resolve(value);
+      },
+      (error: unknown) => {
+        signal.removeEventListener?.('abort', onAbort);
+        reject(error);
+      },
+    );
+  });
+}
+
+export type LibraryToolExecutor = (call: ToolCall, signal?: AbortSignal) => Promise<unknown>;
+
+export function createLibraryToolExecutor(ctx: AiToolContext): LibraryToolExecutor {
+  return async (call, signal) => {
+    assertNotAborted(signal);
+    // Run one async context operation with the cancellation checks
+    // around it: never start after the run was cancelled, never
+    // report success for work that finished after it.
+    const guarded = async <T>(operation: () => Promise<T>): Promise<T> => {
+      assertNotAborted(signal);
+      const result = await awaitWithAbort(operation(), signal);
+      assertNotAborted(signal);
+      return result;
+    };
     const args = call.args ?? {};
     switch (call.name) {
       case 'search_files': {
@@ -228,13 +292,44 @@ export function createLibraryToolExecutor(
       case 'read_file_text': {
         const file = mustFind(ctx, reqInt(args, 'id'));
         if (!recordExists(file)) throw new Error(`stored copy of file ${file.id} is not on the phone`);
-        const extracted = await extractTextDeep(storedFileFor(file), file.name, optInt(args, 'maxChars'));
-        return { id: file.id, name: file.name, text: extracted.text, truncated: extracted.truncated };
+        assertNotAborted(signal);
+        // Link the extraction token to the run signal so the read
+        // itself stops at its next checkpoint; the abort race below
+        // bounds the wait even between checkpoints.
+        const token: CancelToken = { cancelled: false };
+        const onAbort = (): void => {
+          token.cancelled = true;
+        };
+        if (signal && typeof signal.addEventListener === 'function') {
+          signal.addEventListener('abort', onAbort, { once: true });
+        }
+        try {
+          const budget = clampReadChars(optInt(args, 'maxChars'));
+          const extracted = await awaitWithAbort(
+            extractTextDeep(storedFileFor(file), file.name, budget, token),
+            signal,
+          );
+          assertNotAborted(signal);
+          const text = extracted.text.slice(0, budget);
+          return {
+            id: file.id,
+            name: file.name,
+            text,
+            truncated: extracted.truncated || text.length < extracted.text.length,
+          };
+        } catch (e) {
+          if (isToolAbortError(e) || (e instanceof Error && e.message === IMPORT_CANCELLED)) {
+            throw createToolAbortError();
+          }
+          throw e;
+        } finally {
+          signal?.removeEventListener?.('abort', onAbort);
+        }
       }
       case 'read_file_content': {
         const file = mustFind(ctx, reqInt(args, 'id'));
         if (!recordExists(file)) throw new Error(`stored copy of file ${file.id} is not on the phone`);
-        const part = await ctx.readStoredFilePart(file);
+        const part = await guarded(() => ctx.readStoredFilePart(file, signal));
         return {
           filePart: { fileId: file.id, name: part.name, mimeType: part.mimeType, dataBase64: part.dataBase64 },
           id: file.id,
@@ -284,6 +379,7 @@ export function createLibraryToolExecutor(
           draft.schoolYear = args.schoolYear === null ? null : reqString(args, 'schoolYear');
           changed.push('schoolYear');
         }
+        assertNotAborted(signal);
         const updated = ctx.updateFileMetadata(id, draft);
         return { updated: summarizeFile(updated), changed };
       }
@@ -301,48 +397,50 @@ export function createLibraryToolExecutor(
           values.kind = kind;
         }
         if (has(args, 'schoolYear')) values.schoolYear = args.schoolYear === null ? null : reqString(args, 'schoolYear');
+        assertNotAborted(signal);
         const count = ctx.bulkUpdate(ids, values);
         return { updatedIds: ids, count };
       }
       case 'trash_file': {
         const id = reqInt(args, 'id');
         mustFind(ctx, id);
-        await ctx.trashFile(id);
+        await guarded(() => ctx.trashFile(id, signal));
         return { trashed: id };
       }
       case 'restore_file': {
         const id = reqInt(args, 'id');
         mustFind(ctx, id);
-        await ctx.restoreFile(id);
+        await guarded(() => ctx.restoreFile(id, signal));
         return { restored: id };
       }
       case 'erase_file': {
         const id = reqInt(args, 'id');
         const file = mustFind(ctx, id);
-        await ctx.eraseFile(id);
+        await guarded(() => ctx.eraseFile(id, signal));
         return { erased: id, name: file.name };
       }
       case 'erase_trash': {
-        const count = await ctx.eraseAllTrash();
+        const count = await guarded(() => ctx.eraseAllTrash(signal));
         return { erasedCount: count };
       }
       case 'open_file': {
         const file = mustFind(ctx, reqInt(args, 'id'));
-        await ctx.openFile(file);
+        await guarded(() => ctx.openFile(file, signal));
         return { opened: file.id, name: file.name };
       }
       case 'share_file': {
         const file = mustFind(ctx, reqInt(args, 'id'));
-        await ctx.shareFile(file);
+        await guarded(() => ctx.shareFile(file, signal));
         return { shared: file.id, name: file.name };
       }
       case 'save_file_to_downloads': {
         const file = mustFind(ctx, reqInt(args, 'id'));
-        await ctx.saveToDownloads(file);
+        await guarded(() => ctx.saveToDownloads(file, signal));
         return { saved: file.id, name: file.name };
       }
       case 'set_detect_from_content': {
         const enabled = args.enabled === true;
+        assertNotAborted(signal);
         ctx.setDetectFromContent(enabled);
         return { detectFromContent: enabled };
       }
@@ -357,6 +455,7 @@ export function createLibraryToolExecutor(
         }
         if (has(args, 'dark')) patch.dark = args.dark === true;
         if (has(args, 'followSystem')) patch.followSystem = args.followSystem === true;
+        assertNotAborted(signal);
         ctx.setTheme(patch);
         return { theme: patch };
       }
@@ -390,6 +489,7 @@ export function createLibraryToolExecutor(
       case 'create_task': {
         const values = taskValuesFromArgs(args, { title: '', note: '', dueDate: null, plannedAt: null });
         if (!values.title.trim()) throw new Error('argument "title" must be a non-empty string');
+        assertNotAborted(signal);
         const task = ctx.createTaskRecord(values);
         return { task: summarizeTask(task, ctx.todayKey()) };
       }
@@ -398,6 +498,7 @@ export function createLibraryToolExecutor(
         const existing = mustFindTask(ctx, id);
         const values = taskValuesFromArgs(args, taskValuesFromTask(existing));
         if (!values.title.trim()) throw new Error('title must stay non-empty');
+        assertNotAborted(signal);
         const task = ctx.updateTaskRecord(id, values);
         return { task: summarizeTask(task, ctx.todayKey()) };
       }
@@ -407,36 +508,41 @@ export function createLibraryToolExecutor(
         if (!Object.prototype.hasOwnProperty.call(args, 'done') || typeof args.done !== 'boolean') {
           throw new Error('argument "done" must be a boolean');
         }
+        assertNotAborted(signal);
         const task = ctx.setTaskDoneRecord(id, args.done);
         return { task: summarizeTask(task, ctx.todayKey()) };
       }
       case 'delete_task': {
         const id = reqInt(args, 'id');
         const task = mustFindTask(ctx, id);
+        assertNotAborted(signal);
         ctx.deleteTaskRecord(id);
         return { deleted: id, title: task.title };
       }
       case 'export_backup': {
-        return ctx.exportBackup();
+        return guarded(() => ctx.exportBackup(signal));
       }
       case 'prepare_backup_restore': {
-        return ctx.prepareBackupRestore();
+        return guarded(() => ctx.prepareBackupRestore(signal));
       }
       case 'execute_backup_restore': {
-        return ctx.executeBackupRestore(reqString(args, 'backupId'));
+        const backupId = reqString(args, 'backupId');
+        return guarded(() => ctx.executeBackupRestore(backupId, signal));
       }
       case 'prepare_sync': {
-        return ctx.prepareSync(typeof args.address === 'string' && args.address.trim() ? args.address : undefined);
+        const address = typeof args.address === 'string' && args.address.trim() ? args.address : undefined;
+        return guarded(() => ctx.prepareSync(address, signal));
       }
       case 'execute_sync': {
-        return ctx.executeSync(reqString(args, 'planId'));
+        const planId = reqString(args, 'planId');
+        return guarded(() => ctx.executeSync(planId, signal));
       }
       case 'move_library': {
         const destination = reqString(args, 'destination');
         if (destination !== 'picked' && destination !== 'internal') {
           throw new Error('destination must be "picked" or "internal"');
         }
-        return ctx.moveLibrary(destination);
+        return guarded(() => ctx.moveLibrary(destination, signal));
       }
       default:
         throw new Error(`unknown tool: ${call.name}`);

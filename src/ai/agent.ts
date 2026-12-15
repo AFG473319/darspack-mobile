@@ -51,15 +51,186 @@ export interface AgentRunResult {
   stopReason: 'done' | 'max-rounds' | 'cancelled';
 }
 
-function capResultText(text: string): string {
+const TOOL_RESULT_TRUNCATED = '\n…[نتیجهٔ ابزار کوتاه شد]';
+
+/** Cap stored tool-result text, marking the cut when one happened. */
+export function capResultText(text: string): string {
   if (text.length <= MAX_TOOL_RESULT_CHARS) return text;
-  return `${text.slice(0, MAX_TOOL_RESULT_CHARS)}\n…[نتیجهٔ ابزار کوتاه شد]`;
+  const keep = Math.max(0, MAX_TOOL_RESULT_CHARS - TOOL_RESULT_TRUNCATED.length);
+  return `${text.slice(0, keep)}${TOOL_RESULT_TRUNCATED}`;
+}
+
+interface CappedText {
+  text: string;
+  truncated: boolean;
+}
+
+/**
+ * JSON text for a tool result built under a hard character budget.
+ * Serialization stops adding output once the budget is spent (and
+ * long strings are sliced before being escaped), so a huge result
+ * is never copied whole just to be cut down afterwards. Values
+ * JSON cannot represent (circular structures, bigint, throwing
+ * accessors) throw, matching `JSON.stringify` failure.
+ */
+function stringifyCapped(value: unknown, maxChars: number): CappedText {
+  const budget =
+    Number.isFinite(maxChars) && maxChars > 0 ? Math.trunc(maxChars) : MAX_TOOL_RESULT_CHARS;
+  const parts: string[] = [];
+  let size = 0;
+  let truncated = false;
+  const ancestors = new Set<object>();
+
+  const push = (chunk: string): void => {
+    if (truncated || chunk.length === 0) return;
+    const room = budget - size;
+    if (room <= 0) {
+      truncated = true;
+      return;
+    }
+    if (chunk.length <= room) {
+      parts.push(chunk);
+      size += chunk.length;
+      return;
+    }
+    parts.push(chunk.slice(0, room));
+    size = budget;
+    truncated = true;
+  };
+
+  const write = (current: unknown, key: string): void => {
+    if (truncated) return;
+    if (current === null) {
+      push('null');
+      return;
+    }
+    const kind = typeof current;
+    if (kind === 'string') {
+      const room = Math.max(0, budget - size);
+      push(JSON.stringify((current as string).slice(0, room)));
+      return;
+    }
+    if (kind === 'number') {
+      push(Number.isFinite(current as number) ? String(current) : 'null');
+      return;
+    }
+    if (kind === 'boolean') {
+      push(current ? 'true' : 'false');
+      return;
+    }
+    if (kind === 'undefined' || kind === 'function' || kind === 'symbol') {
+      push('null');
+      return;
+    }
+    if (kind === 'bigint') throw new TypeError('bigint cannot be serialized');
+    const obj = current as Record<string, unknown>;
+    if (ancestors.has(obj)) throw new TypeError('circular structure cannot be serialized');
+    const toJSON = obj.toJSON;
+    if (typeof toJSON === 'function') {
+      ancestors.add(obj);
+      let converted: unknown;
+      try {
+        converted = (toJSON as (k: string) => unknown).call(obj, key);
+      } finally {
+        ancestors.delete(obj);
+      }
+      if (converted !== obj) {
+        write(converted, key);
+        return;
+      }
+    }
+    ancestors.add(obj);
+    try {
+      if (Array.isArray(obj)) {
+        push('[');
+        for (let i = 0; i < obj.length; i += 1) {
+          if (truncated) break;
+          if (i > 0) push(',');
+          write(obj[i], String(i));
+        }
+        push(']');
+      } else {
+        push('{');
+        let first = true;
+        for (const k of Object.keys(obj)) {
+          if (truncated) break;
+          const child = obj[k];
+          if (child === undefined || typeof child === 'function' || typeof child === 'symbol') {
+            continue;
+          }
+          if (!first) push(',');
+          first = false;
+          const room = Math.max(0, budget - size);
+          push(JSON.stringify(k.slice(0, room)));
+          push(':');
+          write(child, k);
+        }
+        push('}');
+      }
+    } finally {
+      ancestors.delete(obj);
+    }
+  };
+
+  write(value, '');
+  return { text: parts.join(''), truncated };
+}
+
+/** Bounded JSON text for a tool result (see `stringifyCapped`). */
+export function stringifyToolResultCapped(value: unknown, maxChars: number): string {
+  return stringifyCapped(value, maxChars).text;
+}
+
+/**
+ * Stored content for an oversized result: a valid JSON envelope
+ * carrying the bounded preview. A cut mid-structure would leave
+ * invalid JSON behind, and escaping can expand the preview, so the
+ * preview shrinks until the envelope itself fits the cap.
+ */
+function truncatedToolContent(preview: string): string {
+  let text = preview;
+  for (;;) {
+    const candidate = JSON.stringify({
+      truncated: true,
+      preview: text,
+      note: 'نتیجهٔ ابزار کوتاه شد',
+    });
+    if (candidate.length <= MAX_TOOL_RESULT_CHARS || text.length === 0) return candidate;
+    const scaled = Math.floor(text.length * (MAX_TOOL_RESULT_CHARS / candidate.length));
+    text = text.slice(0, Math.max(0, scaled - 1));
+  }
+}
+
+function asFilePart(value: unknown): AiChatMessage['filePart'] | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
+  const fp = value as Record<string, unknown>;
+  if (typeof fp.fileId !== 'number' || !Number.isFinite(fp.fileId)) return undefined;
+  if (typeof fp.name !== 'string' || typeof fp.mimeType !== 'string' || typeof fp.dataBase64 !== 'string') {
+    return undefined;
+  }
+  return {
+    fileId: Math.trunc(fp.fileId),
+    name: fp.name,
+    mimeType: fp.mimeType,
+    dataBase64: fp.dataBase64,
+  };
+}
+
+function splitFilePart(result: unknown): { stored: unknown; filePart?: AiChatMessage['filePart'] } {
+  if (!result || typeof result !== 'object' || !('filePart' in result)) return { stored: result };
+  const { filePart: rawPart, ...rest } = result as Record<string, unknown>;
+  const filePart = asFilePart(rawPart);
+  return filePart ? { stored: rest, filePart } : { stored: rest };
 }
 
 function resultSummary(result: unknown): string {
   try {
-    const text = JSON.stringify(result) ?? '';
-    return text.length > 160 ? `${text.slice(0, 160)}…` : text;
+    // The summary never includes raw file bytes: a `filePart` can be
+    // megabytes of base64 that would otherwise be copied whole just
+    // to keep the first 160 characters.
+    const { stored } = splitFilePart(result);
+    const capped = stringifyCapped(stored, 160);
+    return capped.truncated ? `${capped.text}…` : capped.text;
   } catch {
     return '';
   }
@@ -69,16 +240,11 @@ function toolMessage(call: ToolCall, result: unknown): AiChatMessage {
   // read_file_content returns {filePart, ...summary}: the raw bytes
   // ride along transiently for the live request; the stored content
   // is only the small summary plus a persisted file reference.
-  let filePart: AiChatMessage['filePart'];
-  let stored: unknown = result;
-  if (result && typeof result === 'object' && 'filePart' in (result as Record<string, unknown>)) {
-    const { filePart: fp, ...rest } = result as Record<string, unknown> & { filePart: AiChatMessage['filePart'] };
-    filePart = fp;
-    stored = rest;
-  }
+  const { stored, filePart } = splitFilePart(result);
   let content: string;
   try {
-    content = JSON.stringify(stored) ?? 'null';
+    const capped = stringifyCapped(stored, MAX_TOOL_RESULT_CHARS);
+    content = capped.truncated ? truncatedToolContent(capped.text) : capped.text;
   } catch {
     content = JSON.stringify({ error: 'نتیجهٔ ابزار قابل خواندن نبود.' });
   }
@@ -87,7 +253,7 @@ function toolMessage(call: ToolCall, result: unknown): AiChatMessage {
     role: 'tool',
     toolCallId: call.id,
     name: call.name,
-    content: capResultText(content),
+    content,
     ...(filePart ? { filePart, fileRefId: filePart.fileId } : {}),
     ts: Date.now(),
   };
@@ -105,7 +271,22 @@ function assistantMessage(turn: ProviderTurnResult): AiChatMessage {
 }
 
 function isAbort(e: unknown): boolean {
-  return e instanceof Error && e.name === 'AbortError';
+  if (e instanceof Error) return e.name === 'AbortError';
+  // Abort reasons raised by fetch surfaces are DOMExceptions, which
+  // are not Error instances in every runtime.
+  return (
+    typeof e === 'object' &&
+    e !== null &&
+    (e as { name?: unknown }).name === 'AbortError'
+  );
+}
+
+function errorText(e: unknown): string {
+  try {
+    return e instanceof Error ? e.message : String(e);
+  } catch {
+    return 'unknown error';
+  }
 }
 
 /**
@@ -167,7 +348,7 @@ export async function runAgentTurn(
         resolveFilePart: deps.resolveFilePart,
       });
     } catch (e) {
-      if (isAbort(e)) {
+      if (isAbort(e) || deps.signal?.aborted) {
         settlePending('cancelled by user');
         return { appended, stopReason: 'cancelled' };
       }
@@ -207,15 +388,23 @@ export async function runAgentTurn(
       deps.onEvent?.({ type: 'tool-start', call });
       try {
         const result = await deps.executeTool(call, deps.signal);
-        push(toolMessage(call, result));
-        deps.onEvent?.({ type: 'tool-done', call, ok: !(result && typeof result === 'object' && 'error' in (result as Record<string, unknown>)), summary: resultSummary(result) });
-      } catch (e) {
-        if (isAbort(e)) {
+        if (deps.signal?.aborted) {
+          // The run was cancelled while the tool ran (its executor
+          // may not honor the signal); record the cancellation
+          // rather than a success the user asked to stop.
           push(toolMessage(call, { error: 'cancelled by user' }));
           deps.onEvent?.({ type: 'tool-denied', call });
           continue;
         }
-        const result = { error: e instanceof Error ? e.message : String(e) };
+        push(toolMessage(call, result));
+        deps.onEvent?.({ type: 'tool-done', call, ok: !(result && typeof result === 'object' && 'error' in (result as Record<string, unknown>)), summary: resultSummary(result) });
+      } catch (e) {
+        if (isAbort(e) || deps.signal?.aborted) {
+          push(toolMessage(call, { error: 'cancelled by user' }));
+          deps.onEvent?.({ type: 'tool-denied', call });
+          continue;
+        }
+        const result = { error: errorText(e) };
         push(toolMessage(call, result));
         deps.onEvent?.({ type: 'tool-done', call, ok: false, summary: resultSummary(result) });
       }
@@ -244,7 +433,7 @@ export async function runAgentTurn(
       });
       push(assistantMessage({ ...turn, toolCalls: [] }));
     } catch (e) {
-      if (!isAbort(e)) throw e;
+      if (!isAbort(e) && !deps.signal?.aborted) throw e;
       settlePending('cancelled by user');
       return { appended, stopReason: 'cancelled' };
     }
