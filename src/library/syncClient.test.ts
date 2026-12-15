@@ -3,9 +3,18 @@ import { describe, expect, it, vi } from 'vitest';
 import { originalNameOfRecord, recordNameFrom, storedNameFor } from './filenames';
 import { planSync } from './syncPlan';
 import {
+  MAX_MANIFEST_FILES,
+  MAX_MANIFEST_TAGS,
+  MAX_MANIFEST_TEXT,
+  MAX_MANIFEST_TRASHED,
+  MAX_SYNC_DOWNLOAD_BYTES,
+  SYNC_MANIFEST_TIMEOUT_MS,
+  SYNC_TRANSFER_TIMEOUT_MS,
   SyncError,
   downloadRemoteFile,
   fetchManifest,
+  isLocalSyncAddress,
+  isPrivateOrLocalHost,
   normalizePin,
   parseManifest,
   parseScannedAddress,
@@ -103,6 +112,73 @@ describe('parseScannedAddress', () => {
   });
 });
 
+describe('local sync addresses', () => {
+  it('classifies private and loopback IPv4 ranges as local', () => {
+    const local = [
+      '10.0.0.1',
+      '10.255.255.255',
+      '172.16.0.1',
+      '172.31.255.255',
+      '192.168.0.1',
+      '192.168.1.20',
+      '127.0.0.1',
+      '127.5.0.9',
+      '169.254.1.1',
+      '100.64.0.1',
+      '100.127.255.255',
+    ];
+    for (const host of local) {
+      expect(isPrivateOrLocalHost(host)).toBe(true);
+    }
+  });
+
+  it('classifies public IPv4 ranges as not local', () => {
+    const pub = [
+      '8.8.8.8',
+      '172.15.0.1',
+      '172.32.0.1',
+      '100.63.255.255',
+      '100.128.0.1',
+      '192.167.0.1',
+      '11.0.0.1',
+      '169.253.0.1',
+      '126.0.0.1',
+    ];
+    for (const host of pub) {
+      expect(isPrivateOrLocalHost(host)).toBe(false);
+    }
+  });
+
+  it('classifies localhost, .local, and single-label hosts as local', () => {
+    expect(isPrivateOrLocalHost('localhost')).toBe(true);
+    expect(isPrivateOrLocalHost('LOCALHOST')).toBe(true);
+    expect(isPrivateOrLocalHost('printer.local')).toBe(true);
+    expect(isPrivateOrLocalHost('my-pc')).toBe(true);
+    expect(isPrivateOrLocalHost('desktop')).toBe(true);
+    expect(isPrivateOrLocalHost('example.com')).toBe(false);
+    expect(isPrivateOrLocalHost('sub.example.com')).toBe(false);
+    expect(isPrivateOrLocalHost('')).toBe(false);
+  });
+
+  it('reads the host out of a full sync address', () => {
+    expect(isLocalSyncAddress('http://192.168.1.20:8765')).toBe(true);
+    expect(isLocalSyncAddress('192.168.1.20:8765')).toBe(true);
+    expect(isLocalSyncAddress('192.168.1.20')).toBe(true);
+    expect(isLocalSyncAddress('http://100.64.1.2:8765')).toBe(true);
+    expect(isLocalSyncAddress('http://172.20.0.5:8765')).toBe(true);
+    expect(isLocalSyncAddress('http://localhost:8765')).toBe(true);
+    expect(isLocalSyncAddress('http://printer.local:8765')).toBe(true);
+    expect(isLocalSyncAddress('http://my-pc:8765')).toBe(true);
+    expect(isLocalSyncAddress('http://8.8.8.8:8765')).toBe(false);
+    expect(isLocalSyncAddress('http://example.com:8765')).toBe(false);
+    expect(isLocalSyncAddress('https://example.com/page')).toBe(false);
+    expect(isLocalSyncAddress('')).toBe(false);
+    // Parsing is unchanged: a public host still parses, it is just not local.
+    expect(parseSyncAddress('example.com:8765')).toBe('http://example.com:8765');
+    expect(parseScannedAddress('https://example.com/page')).not.toBeNull();
+  });
+});
+
 describe('PIN normalization', () => {
   it('converts Persian and Arabic digits to Latin', () => {
     expect(normalizePin('۱۲۳۴۵۶')).toBe('123456');
@@ -153,6 +229,7 @@ describe('fetchManifest', () => {
       `${BASE}/api/sync-manifest?pin=123456`,
       expect.objectContaining({ method: 'GET' }),
     );
+    expect(fetchFn.mock.calls[0]?.[1]?.headers?.['X-Darspack-Pin']).toBe('123456');
     expect(manifest.files).toHaveLength(1);
     expect(manifest.files[0]).toMatchObject({
       sha256: SHA_A,
@@ -192,6 +269,70 @@ describe('fetchManifest', () => {
     };
     await expectCode(fetchManifest(BASE, '123456', { fetchFn }), 'cancelled');
   });
+
+  it('maps a caller abort to cancelled and passes an internal signal', async () => {
+    const controller = new AbortController();
+    const fetchFn: SyncFetch = (_url, init) =>
+      new Promise<SyncFetchResponse>((_resolve, reject) => {
+        const signal = init?.signal as unknown as AbortSignal | undefined;
+        const onAbort = (): void => {
+          const err = new Error('aborted');
+          err.name = 'AbortError';
+          reject(err);
+        };
+        if (signal?.aborted) {
+          onAbort();
+          return;
+        }
+        signal?.addEventListener('abort', onAbort);
+      });
+    const promise = fetchManifest(BASE, '123456', { fetchFn, signal: controller.signal });
+    controller.abort();
+    await expectCode(promise, 'cancelled');
+  });
+
+  it('tolerates a signal-like object without addEventListener', async () => {
+    const fetchFn = vi.fn<SyncFetch>(async () =>
+      jsonRes(200, { format: 'darspack-sync-manifest', version: 1, files: [], trashed: [] }),
+    );
+    const manifest = await fetchManifest(BASE, '123456', {
+      fetchFn,
+      signal: { aborted: false },
+    });
+    expect(manifest.files).toEqual([]);
+    expect(fetchFn.mock.calls[0]?.[1]?.signal).toBeDefined();
+    await expectCode(
+      fetchManifest(BASE, '123456', { fetchFn, signal: { aborted: true } }),
+      'cancelled',
+    );
+  });
+
+  it('maps a timeout to the timeout error', async () => {
+    const fetchFn: SyncFetch = (_url, init) =>
+      new Promise<SyncFetchResponse>((_resolve, reject) => {
+        const signal = init?.signal as unknown as AbortSignal | undefined;
+        const onAbort = (): void => {
+          const err = new Error('aborted');
+          err.name = 'AbortError';
+          reject(err);
+        };
+        if (signal?.aborted) {
+          onAbort();
+          return;
+        }
+        signal?.addEventListener('abort', onAbort);
+      });
+    await expectCode(
+      fetchManifest(BASE, '123456', { fetchFn, timeoutMs: 10 }),
+      'timeout',
+    );
+    expect(syncErrorFa('timeout')).toContain('طول کشید');
+  });
+
+  it('exports the default manifest and transfer timeouts', () => {
+    expect(SYNC_MANIFEST_TIMEOUT_MS).toBe(30_000);
+    expect(SYNC_TRANSFER_TIMEOUT_MS).toBe(120_000);
+  });
 });
 
 describe('parseManifest tolerance', () => {
@@ -228,6 +369,57 @@ describe('parseManifest tolerance', () => {
     expect(() => parseManifest({ nope: true })).toThrowError(SyncError);
     expect(() => parseManifest(null)).toThrowError(SyncError);
   });
+
+  it('caps file and trashed counts at parse time', () => {
+    expect(MAX_MANIFEST_FILES).toBe(5000);
+    expect(MAX_MANIFEST_TRASHED).toBe(5000);
+    const shaAt = (n: number): string => n.toString(16).padStart(64, '0');
+    const files = Array.from({ length: MAX_MANIFEST_FILES + 5 }, (_, i) => ({
+      sha256: shaAt(i + 1),
+      id: i + 1,
+      name: `فایل ${i}.pdf`,
+    }));
+    const trashed = Array.from({ length: MAX_MANIFEST_TRASHED + 5 }, (_, i) => ({
+      sha256: shaAt(100000 + i),
+      name: `حذف ${i}.pdf`,
+      size: 1,
+      deleted_at: '',
+    }));
+    const manifest = parseManifest({ files, trashed });
+    expect(manifest.files).toHaveLength(MAX_MANIFEST_FILES);
+    expect(manifest.trashed).toHaveLength(MAX_MANIFEST_TRASHED);
+    expect(manifest.files[0]?.sha256).toBe(shaAt(1));
+  });
+
+  it('caps tag count and per-tag length, and truncates long text fields', () => {
+    expect(MAX_MANIFEST_TAGS).toBe(50);
+    expect(MAX_MANIFEST_TEXT).toBe(10000);
+    const longText = 'x'.repeat(MAX_MANIFEST_TEXT + 500);
+    const longTag = 'y'.repeat(250);
+    const manifest = parseManifest({
+      files: [
+        {
+          sha256: SHA_A,
+          id: 1,
+          name: longText,
+          subject: longText,
+          school_year: longText,
+          note: longText,
+          tags: [longTag, ...Array.from({ length: 60 }, (_, i) => `برچسب${i}`)],
+        },
+      ],
+      trashed: [{ sha256: SHA_B, name: longText, size: 1, deleted_at: longText }],
+    });
+    const file = manifest.files[0];
+    expect(file?.name).toHaveLength(MAX_MANIFEST_TEXT);
+    expect(file?.subject).toHaveLength(MAX_MANIFEST_TEXT);
+    expect(file?.schoolYear).toHaveLength(MAX_MANIFEST_TEXT);
+    expect(file?.note).toHaveLength(MAX_MANIFEST_TEXT);
+    expect(file?.tags).toHaveLength(MAX_MANIFEST_TAGS);
+    expect(file?.tags[0]).toHaveLength(200);
+    expect(manifest.trashed[0]?.name).toHaveLength(MAX_MANIFEST_TEXT);
+    expect(manifest.trashed[0]?.deletedAt).toHaveLength(MAX_MANIFEST_TEXT);
+  });
 });
 
 describe('downloadRemoteFile', () => {
@@ -236,6 +428,53 @@ describe('downloadRemoteFile', () => {
     const bytes = await downloadRemoteFile(BASE, '123456', 42, { fetchFn });
     expect(Array.from(bytes)).toEqual([1, 2, 3]);
     expect(fetchFn.mock.calls[0]?.[0]).toBe(`${BASE}/api/file/42?pin=123456&download=1`);
+    expect(fetchFn.mock.calls[0]?.[1]?.headers?.['X-Darspack-Pin']).toBe('123456');
+  });
+
+  it('rejects a download larger than maxBytes without truncating', async () => {
+    expect(MAX_SYNC_DOWNLOAD_BYTES).toBe(512 * 1024 * 1024);
+    const fetchFn: SyncFetch = async () => bytesRes(new Uint8Array([1, 2, 3, 4]));
+    await expectCode(
+      downloadRemoteFile(BASE, '123456', 42, { fetchFn, maxBytes: 3 }),
+      'too-large',
+    );
+    const okFetch: SyncFetch = async () => bytesRes(new Uint8Array([1, 2, 3]));
+    const bytes = await downloadRemoteFile(BASE, '123456', 42, {
+      fetchFn: okFetch,
+      maxBytes: 3,
+    });
+    expect(Array.from(bytes)).toEqual([1, 2, 3]);
+  });
+
+  it('rejects a download whose declared content-length exceeds maxBytes', async () => {
+    const fetchFn: SyncFetch = async () => ({
+      status: 200,
+      ok: true,
+      headers: {
+        get: (name: string) => (name.toLowerCase() === 'content-length' ? '999' : null),
+      },
+      arrayBuffer: async () => new ArrayBuffer(2),
+    });
+    await expectCode(
+      downloadRemoteFile(BASE, '123456', 42, { fetchFn, maxBytes: 10 }),
+      'too-large',
+    );
+  });
+
+  it('maps a transfer timeout to the timeout error', async () => {
+    const fetchFn: SyncFetch = (_url, init) =>
+      new Promise<SyncFetchResponse>((_resolve, reject) => {
+        const signal = init?.signal as unknown as AbortSignal | undefined;
+        signal?.addEventListener('abort', () => {
+          const err = new Error('aborted');
+          err.name = 'AbortError';
+          reject(err);
+        });
+      });
+    await expectCode(
+      downloadRemoteFile(BASE, '123456', 42, { fetchFn, timeoutMs: 10 }),
+      'timeout',
+    );
   });
 
   it('maps a missing file to not-found', async () => {
@@ -292,6 +531,7 @@ describe('uploadLocalFile', () => {
     expect(url.searchParams.getAll('tag')).toEqual(['تابع', 'امتحان']);
     const init = fetchFn.mock.calls[0]?.[1];
     expect(init?.method).toBe('POST');
+    expect(init?.headers?.['X-Darspack-Pin']).toBe('123456');
     expect(Array.from(new Uint8Array(init?.body as ArrayBuffer))).toEqual([9, 8, 7]);
   });
 
@@ -426,6 +666,7 @@ describe('postSyncMeta', () => {
     );
     expect(result.applied).toEqual(['chapter']);
     expect(fetchFn.mock.calls[0]?.[0]).toBe(`${BASE}/api/sync-meta?pin=123456`);
+    expect(fetchFn.mock.calls[0]?.[1]?.headers?.['X-Darspack-Pin']).toBe('123456');
     const body = JSON.parse(String(fetchFn.mock.calls[0]?.[1]?.body)) as Record<string, unknown>;
     expect(body).toMatchObject({
       sha256: SHA_A,

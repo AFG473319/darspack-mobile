@@ -293,6 +293,57 @@ describe('planSync metadata', () => {
     expect(second.metaToRemoteCount).toBe(0);
   });
 
+  it('unions metadata across local rows sharing one hash before merging', () => {
+    const plan = planSync(
+      [
+        localFile({
+          id: 1,
+          hash: SHA_A,
+          name: 'کپی یک.pdf',
+          subject: 'ریاضی',
+        }),
+        localFile({
+          id: 2,
+          hash: SHA_A,
+          name: 'کپی دو.pdf',
+          chapter: 3,
+          tags: ['تابع'],
+        }),
+      ],
+      manifest([remoteFile({ sha256: SHA_A, name: 'کپی دو.pdf' })]),
+    );
+    expect(plan.metadata).toHaveLength(1);
+    const entry = plan.metadata[0];
+    // The representative (most completely classified row) lends its name.
+    expect(entry?.name).toBe('کپی دو.pdf');
+    expect(entry?.remotePayload).toMatchObject({
+      sha256: SHA_A,
+      subject: 'ریاضی',
+      chapter: 3,
+      tags: ['تابع'],
+    });
+    expect(entry?.toRemote).toEqual({
+      subject: 'ریاضی',
+      chapter: 3,
+      addTags: ['تابع'],
+    });
+    expect(entry?.toLocal).toEqual({ addTags: [] });
+    expect(entry?.conflicts).toEqual([]);
+  });
+
+  it('unions tags from every local row sharing one hash', () => {
+    const plan = planSync(
+      [
+        localFile({ id: 1, hash: SHA_A, name: 'اول.pdf', tags: ['امتحان'] }),
+        localFile({ id: 2, hash: SHA_A, name: 'دوم.pdf', tags: ['تابع', 'امتحان'] }),
+      ],
+      manifest([remoteFile({ sha256: SHA_A, name: 'اول.pdf' })]),
+    );
+    expect(plan.metadata).toHaveLength(1);
+    expect(plan.metadata[0]?.remotePayload.tags).toEqual(['امتحان', 'تابع']);
+    expect(plan.metadata[0]?.toRemote.addTags).toEqual(['امتحان', 'تابع']);
+  });
+
   it('keeps a metadata-only conflict entry when no fill is possible', () => {
     const plan = planSync(
       [localFile({ id: 1, hash: SHA_F, subject: 'ریاضی' })],

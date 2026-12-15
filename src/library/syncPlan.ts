@@ -364,6 +364,38 @@ function representative(group: LibraryFile[], usableOnly: boolean): LibraryFile 
   return best;
 }
 
+/**
+ * Union of the metadata across every local row sharing one hash: a
+ * scalar keeps the representative's value when set, otherwise the
+ * first non-blank value by row id; tags union across all rows.
+ */
+function unionLocalMeta(group: readonly LibraryFile[], rep: LibraryFile): SyncMetaValues {
+  const unioned: SyncMetaValues = { ...metaValuesOfFile(rep), tags: [] };
+  const byId = [...group].sort((a, b) => a.id - b.id);
+  const writable = unioned as unknown as Record<string, unknown>;
+  for (const field of SCALAR_FIELDS) {
+    if (!isBlankField(field, unioned[field])) continue;
+    for (const file of byId) {
+      const value = metaValuesOfFile(file)[field];
+      if (!isBlankField(field, value)) {
+        writable[field] = value;
+        break;
+      }
+    }
+  }
+  const seen = new Set<string>();
+  for (const file of byId) {
+    for (const tag of metaValuesOfFile(file).tags ?? []) {
+      if (typeof tag !== 'string' || !tag.trim()) continue;
+      const key = matchKey(tag);
+      if (!key || seen.has(key)) continue;
+      seen.add(key);
+      unioned.tags.push(tag);
+    }
+  }
+  return unioned;
+}
+
 function compareNames(a: string, b: string): number {
   const ka = matchKey(a);
   const kb = matchKey(b);
@@ -420,7 +452,7 @@ export function planSync(
     const localGroup = localByHash.get(hash);
     if (localGroup && localGroup.length > 0) {
       const localRep = representative(localGroup, false);
-      const localMeta = metaValuesOfFile(localRep);
+      const localMeta = unionLocalMeta(localGroup, localRep);
       const remoteMeta: SyncMetaValues = {
         subject: remoteFile.subject,
         chapter: remoteFile.chapter,

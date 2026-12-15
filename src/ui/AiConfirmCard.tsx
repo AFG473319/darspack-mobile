@@ -64,6 +64,7 @@ export function AiConfirmCard(props: AiConfirmCardProps): JSX.Element {
 }
 
 export interface AiPinCardProps {
+  address?: string | null;
   onSubmit: (pin: string) => void;
   onCancel: () => void;
 }
@@ -76,12 +77,18 @@ export function AiPinCard(props: AiPinCardProps): JSX.Element {
     const pin = pinText.trim();
     if (pin) props.onSubmit(pin);
   };
+  const address = props.address?.trim() ?? '';
   return (
     <View style={styles.card}>
       <View style={styles.titleRow}>
         <KeyRound size={18} color={theme.accent} strokeWidth={2} />
         <Text style={styles.title}>پین همگام‌سازی</Text>
       </View>
+      {address ? (
+        <Text selectable style={styles.addressLine}>
+          رایانه: {address}
+        </Text>
+      ) : null}
       <Text style={styles.line}>
         پین پنجرهٔ اشتراک‌گذاری رایانه را اینجا وارد کنید. پین فقط برای همین همگام‌سازی استفاده می‌شود،
         ذخیره نمی‌شود و به مدل هم نشان داده نمی‌شود.
@@ -158,6 +165,14 @@ function createStyles(theme: ThemeTokens) {
       fontSize: 13,
       lineHeight: 22,
       marginTop: 2,
+    },
+    addressLine: {
+      color: theme.text,
+      fontFamily: theme.font.semiBold,
+      fontSize: 14.5,
+      lineHeight: 24,
+      textAlign: 'left',
+      marginTop: theme.spacing.xs,
     },
     fallback: {
       color: theme.faint,
