@@ -1260,7 +1260,8 @@ function AppShell(): JSX.Element {
       );
     });
 
-  const handleSaveToDownloads = async (file: LibraryFile): Promise<void> => {
+  const handleSaveToDownloads = async (file: LibraryFile, signal?: AbortSignal): Promise<void> => {
+    assertNotAborted(signal);
     if (!file.available) {
       throw new Error('فایل روی گوشی پیدا نشد.');
     }
@@ -1297,6 +1298,7 @@ function AppShell(): JSX.Element {
       setDownloadsUriState(uri);
       if (!(await saveDownloadsUri(uri))) setStorageError(SETTINGS_SAVE_ERROR);
     }
+    assertNotAborted(signal);
     try {
       const dest = await saveRecordToDirectory(file, uri);
       showNotice(
@@ -1908,19 +1910,25 @@ function AppShell(): JSX.Element {
   };
 
   /** Navigation-free AI import: copy + hash, records start unclassified. */
-  const importSourcesForAi = async (sources: readonly PickedSource[]): Promise<LibraryFile[]> => {
+  const importSourcesForAi = async (
+    sources: readonly PickedSource[],
+    signal?: AbortSignal,
+  ): Promise<LibraryFile[]> => {
     if (isMigratingLibrary()) throw new Error('انتقال کتابخانه در حال انجام است؛ کمی صبر کنید.');
     if (importingRef.current) throw new Error('یک افزودن دیگر در حال انجام است؛ کمی صبر کنید.');
+    assertNotAborted(signal);
     importingRef.current = true;
     setBusy('در حال افزودن فایل‌ها با دستیار…');
+    const token = tokenFromSignal(signal);
     const imported: LibraryFile[] = [];
     try {
       for (const source of sources) {
+        assertNotAborted(signal);
         const id = catalogStore.reserveId();
         const recordName = recordNameFrom(source.name);
         const storedName = storedNameFor(id, recordName);
         try {
-          const dest = await copyIntoLibrary(source.uri, storedName);
+          const dest = await copyIntoLibrary(source.uri, storedName, token);
           const hash = await hashOf(dest);
           // Extensionless picker names (e.g. «image:1000027361») gain
           // their real extension from the file's magic bytes, so the
@@ -2100,12 +2108,12 @@ function AppShell(): JSX.Element {
         apiKey,
         tier,
         signal: controller.signal,
-        executeTool: (call) => createLibraryToolExecutor(ctxOf())(call),
+        executeTool: (call, signal) => createLibraryToolExecutor(ctxOf())(call, signal),
         resolveFilePart: async (fileId) => {
           const file = catalogRef.current.files.find((f) => f.id === fileId);
           if (!file) return null;
           try {
-            return await ctxOf().readStoredFilePart(file);
+            return await ctxOf().readStoredFilePart(file, controller.signal);
           } catch {
             return null;
           }
@@ -2214,24 +2222,28 @@ function AppShell(): JSX.Element {
       });
       return count;
     },
-    trashFile: async (id) => {
+    trashFile: async (id, signal) => {
+      assertNotAborted(signal);
       const file = catalogStore.getSnapshot().files.find((f) => f.id === id);
       if (!file) return;
       await moveRecordFile(file, true);
       catalogStore.updateFile(id, (f) => ({ ...f, deletedAt: new Date().toISOString() }));
     },
-    restoreFile: async (id) => {
+    restoreFile: async (id, signal) => {
+      assertNotAborted(signal);
       const file = catalogStore.getSnapshot().files.find((f) => f.id === id);
       if (!file) return;
       await moveRecordFile(file, false);
       catalogStore.updateFile(id, (f) => ({ ...f, deletedAt: null }));
     },
-    eraseFile: async (id) => {
+    eraseFile: async (id, signal) => {
+      assertNotAborted(signal);
       const file = catalogStore.getSnapshot().files.find((f) => f.id === id);
       if (file) await eraseRecordFile(file);
       catalogStore.mutateFiles((files) => files.filter((f) => f.id !== id));
     },
-    eraseAllTrash: async () => {
+    eraseAllTrash: async (signal) => {
+      assertNotAborted(signal);
       const targets = catalogRef.current.files.filter((f) => f.deletedAt);
       const results = await Promise.allSettled(
         targets.map(async (file) => {
@@ -2251,10 +2263,16 @@ function AppShell(): JSX.Element {
       }
       return succeeded.size;
     },
-    importSources: importSourcesForAi,
-    openFile: (file) => openRecordFile(file),
-    shareFile: (file) => shareRecordFile(file),
-    saveToDownloads: (file) => handleSaveToDownloads(file),
+    importSources: (sources, signal) => importSourcesForAi(sources, signal),
+    openFile: async (file, signal) => {
+      assertNotAborted(signal);
+      await openRecordFile(file);
+    },
+    shareFile: async (file, signal) => {
+      assertNotAborted(signal);
+      await shareRecordFile(file);
+    },
+    saveToDownloads: (file, signal) => handleSaveToDownloads(file, signal),
     setDetectFromContent: handleDetectChange,
     setTheme: (patch) => {
       if (patch.family) setFamily(patch.family);
@@ -2308,7 +2326,8 @@ function AppShell(): JSX.Element {
         ...opened.catalog.files.slice(0, 5).map((f) => `«${f.name}»`),
       ];
     },
-    prepareSync: async (address) => {
+    prepareSync: async (address, signal) => {
+      assertNotAborted(signal);
       const normalized = address ? parseSyncAddress(address) : null;
       const target = normalized ?? (syncAddress ? parseSyncAddress(syncAddress) : null);
       if (!target) throw new Error('نشانی رایانه ثبت نشده است؛ از کاربر نشانی desktop را بپرسید یا تنظیمات همگام‌سازی را باز کند.');
@@ -2316,8 +2335,10 @@ function AppShell(): JSX.Element {
         throw new Error('نشانی رایانه باید یک نشانی شبکهٔ محلی باشد.');
       }
       const pin = await requestAiPin(target, chatId);
+      assertNotAborted(signal);
       if (!pin) throw new Error('همگام‌سازی لغو شد؛ پین وارد نشد.');
-      const plan = await handleSyncConnect(target, pin);
+      const plan = await handleSyncConnect(target, pin, tokenFromSignal(signal));
+      assertNotAborted(signal);
       const planId = newAiId('sync');
       pendingSyncRef.current = { planId, plan, address: target, pin };
       if (target !== syncAddress) {
@@ -2337,11 +2358,12 @@ function AppShell(): JSX.Element {
         uploadBytes: plan.uploadBytes,
       };
     },
-    executeSync: async (planId) => {
+    executeSync: async (planId, signal) => {
       const pending = pendingSyncRef.current;
       if (!pending || pending.planId !== planId) {
         throw new Error('برنامهٔ همگام‌سازی آماده نیست یا منقضی شده است؛ prepare_sync را دوباره صدا بزنید.');
       }
+      assertNotAborted(signal);
       try {
         const result = await handleExecuteSync(
           {
@@ -2352,6 +2374,7 @@ function AppShell(): JSX.Element {
             metadata: pending.plan.metadata,
           },
           () => undefined,
+          signal,
         );
         return {
           downloaded: result.downloaded,
@@ -2378,7 +2401,8 @@ function AppShell(): JSX.Element {
         `تکمیل اطلاعات: ${persianDigits(String(plan.metaToLocalCount + plan.metaToRemoteCount))} مورد`,
       ];
     },
-    moveLibrary: async (destination) => {
+    moveLibrary: async (destination, signal) => {
+      assertNotAborted(signal);
       setLibraryBusy('در حال انتقال کتابخانه با دستیار…');
       try {
         if (destination === 'internal') {
@@ -2394,6 +2418,7 @@ function AppShell(): JSX.Element {
           return { location: 'internal' };
         }
         const dir = await Directory.pickDirectoryAsync();
+        assertNotAborted(signal);
         if (!dir) throw new Error('انتخاب پوشه لغو شد.');
         await migrateLibrary(catalogRef.current.files, dir.uri, {
           persistNewRoot: async () => {
@@ -2450,11 +2475,13 @@ function AppShell(): JSX.Element {
         nextId: taskStoreRef.current.nextId,
       });
     },
-    readStoredFilePart: async (file) => {
+    readStoredFilePart: async (file, signal) => {
+      assertNotAborted(signal);
       if (file.size > 18 * 1024 * 1024) {
         throw new Error('فایل برای ارسال مستقیم بزرگ است (بیش از ۱۸ مگابایت).');
       }
       const bytes = await readStoredBytes(file);
+      assertNotAborted(signal);
       if (!bytes) throw new Error('فایل روی گوشی پیدا نشد.');
       // Picker-supplied names often carry no extension (MediaStore
       // gives e.g. «image:1000027361»), so sniffed magic bytes win
