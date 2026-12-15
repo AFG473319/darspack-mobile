@@ -303,6 +303,40 @@ function AppShell(): JSX.Element {
   const [aiRunningByChat, setAiRunningByChat] = useState<Record<string, boolean>>({});
   const [aiStreamingByChat, setAiStreamingByChat] = useState<Record<string, string>>({});
   const [aiLiveByChat, setAiLiveByChat] = useState<Record<string, AiLiveTool[]>>({});
+  // Streaming text is buffered per chat and flushed into state on a
+  // short coalesced timer (and at run events), so tokens do not
+  // re-render per delta.
+  const aiStreamBufferRef = useRef<Map<string, string>>(new Map());
+  const aiStreamTimerRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
+  const flushAiStreaming = (chatId: string): void => {
+    const timer = aiStreamTimerRef.current.get(chatId);
+    if (timer) {
+      clearTimeout(timer);
+      aiStreamTimerRef.current.delete(chatId);
+    }
+    const buffered = aiStreamBufferRef.current.get(chatId);
+    if (!buffered) return;
+    aiStreamBufferRef.current.delete(chatId);
+    // A flush for a deleted chat must not recreate its state.
+    if (!aiChatsRef.current.some((c) => c.id === chatId)) return;
+    setAiStreamingByChat((prev) => ({ ...prev, [chatId]: (prev[chatId] ?? '') + buffered }));
+  };
+  const discardAiStreaming = (chatId: string): void => {
+    const timer = aiStreamTimerRef.current.get(chatId);
+    if (timer) {
+      clearTimeout(timer);
+      aiStreamTimerRef.current.delete(chatId);
+    }
+    aiStreamBufferRef.current.delete(chatId);
+  };
+  const scheduleAiStreamingFlush = (chatId: string): void => {
+    if (aiStreamTimerRef.current.has(chatId)) return;
+    const timer = setTimeout(() => {
+      aiStreamTimerRef.current.delete(chatId);
+      flushAiStreaming(chatId);
+    }, 100);
+    aiStreamTimerRef.current.set(chatId, timer);
+  };
   const [pendingAiConfirm, setPendingAiConfirm] = useState<{
     chatId: string;
     call: ToolCall;
@@ -1935,6 +1969,7 @@ function AppShell(): JSX.Element {
     stopAiRun(id);
     aiRunsRef.current.delete(id);
     aiChatUiStateRef.current.delete(id);
+    discardAiStreaming(id);
     setAiRunningByChat((prev) => ({ ...prev, [id]: false }));
     setAiStreamingByChat((prev) => ({ ...prev, [id]: '' }));
     setAiLiveByChat((prev) => ({ ...prev, [id]: [] }));
@@ -2038,6 +2073,7 @@ function AppShell(): JSX.Element {
   };
 
   const stopAiRun = (chatId: string): void => {
+    flushAiStreaming(chatId);
     aiRunsRef.current.get(chatId)?.controller.abort();
     dropQueuedAiPromptsForChat(chatId);
   };
@@ -2058,6 +2094,7 @@ function AppShell(): JSX.Element {
     if (aiRunsRef.current.has(chatId)) throw new Error('دستیار برای این گفتگو در حال انجام است.');
     const controller = new AbortController();
     aiRunsRef.current.set(chatId, { controller });
+    discardAiStreaming(chatId);
     setAiRunningByChat((prev) => ({ ...prev, [chatId]: true }));
     setAiStreamingByChat((prev) => ({ ...prev, [chatId]: '' }));
     setAiLiveByChat((prev) => ({ ...prev, [chatId]: [] }));
@@ -2130,6 +2167,7 @@ function AppShell(): JSX.Element {
       tier = chatNow.tier ?? aiSettings.defaultTier;
     } catch (e) {
       aiRunsRef.current.delete(chatId);
+      discardAiStreaming(chatId);
       setAiRunningByChat((prev) => ({ ...prev, [chatId]: false }));
       setAiLiveByChat((prev) => ({ ...prev, [chatId]: [] }));
       setAiStreamingByChat((prev) => ({ ...prev, [chatId]: '' }));
@@ -2168,9 +2206,11 @@ function AppShell(): JSX.Element {
             pumpAiConfirmQueue();
           }),
         onTextDelta: (delta) => {
-          setAiStreamingByChat((prev) => ({ ...prev, [chatId]: (prev[chatId] ?? '') + delta }));
+          aiStreamBufferRef.current.set(chatId, (aiStreamBufferRef.current.get(chatId) ?? '') + delta);
+          scheduleAiStreamingFlush(chatId);
         },
         onEvent: (event: AgentEvent) => {
+          flushAiStreaming(chatId);
           if (event.type === 'tool-start') {
             setAiLiveByChat((prev) => ({
               ...prev,
@@ -2196,6 +2236,7 @@ function AppShell(): JSX.Element {
           }
         },
         onAppend: (msg) => {
+          flushAiStreaming(chatId);
           appendAiMessages(chatId, [msg]);
           if (msg.role === 'assistant') {
             setAiStreamingByChat((prev) => ({ ...prev, [chatId]: '' }));
@@ -2204,6 +2245,7 @@ function AppShell(): JSX.Element {
       });
       stopReason = result.stopReason;
     } catch (e) {
+      flushAiStreaming(chatId);
       const message = e instanceof Error ? e.message : String(e);
       appendAiMessages(chatId, [
         {
@@ -2215,6 +2257,8 @@ function AppShell(): JSX.Element {
       ]);
       stopReason = 'error';
     } finally {
+      flushAiStreaming(chatId);
+      discardAiStreaming(chatId);
       aiRunsRef.current.delete(chatId);
       setAiRunningByChat((prev) => ({ ...prev, [chatId]: false }));
       setAiLiveByChat((prev) => ({ ...prev, [chatId]: [] }));
