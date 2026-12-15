@@ -1761,8 +1761,10 @@ function AppShell(): JSX.Element {
     let tier: AiAccessTier;
     try {
       provider = aiSettings.provider;
-      model = provider === 'openrouter' ? aiSettings.openrouterModel : aiSettings.googleModel;
-      if (!model) throw new Error('مدلی انتخاب نشده است. از تنظیمات، مدل را انتخاب کنید.');
+      const resolvedModel =
+        provider === 'openrouter' ? aiSettings.openrouterModel : aiSettings.googleModel;
+      if (!resolvedModel) throw new Error('مدلی انتخاب نشده است. از تنظیمات، مدل را انتخاب کنید.');
+      model = resolvedModel;
       const loadedKey = await loadApiKey(provider);
       if (!loadedKey) throw new Error('کلید API وارد نشده است. از تنظیمات کلید ارائه‌دهنده را وارد کنید.');
       apiKey = loadedKey;
