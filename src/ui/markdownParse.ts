@@ -192,3 +192,50 @@ export function parseMarkdown(text: string): MdBlock[] {
   lastParsed = { text: normalized, result };
   return result.blocks;
 }
+
+/** Structural equality of two blocks (list items compared by value). */
+export function mdBlocksEqual(a: MdBlock, b: MdBlock): boolean {
+  if (a === b) return true;
+  if (a.type !== b.type) return false;
+  switch (a.type) {
+    case 'heading':
+      return b.type === 'heading' && a.level === b.level && a.text === b.text;
+    case 'paragraph':
+      return b.type === 'paragraph' && a.text === b.text;
+    case 'quote':
+      return b.type === 'quote' && a.text === b.text;
+    case 'code':
+      return b.type === 'code' && a.text === b.text;
+    case 'hr':
+      return true;
+    case 'list':
+      return (
+        b.type === 'list' &&
+        a.ordered === b.ordered &&
+        a.items.length === b.items.length &&
+        a.items.every((item, i) => {
+          const other = b.items[i];
+          return other != null && item.text === other.text && item.depth === other.depth;
+        })
+      );
+    default:
+      return false;
+  }
+}
+
+/**
+ * Parse `nextText`, reusing the previous parse's block objects wherever
+ * the block at the same position is unchanged, so memoized block views
+ * keep their identity across streaming updates.
+ */
+export function parseMarkdownIncremental(
+  previousText: string,
+  previousBlocks: readonly MdBlock[],
+  nextText: string,
+): MdBlock[] {
+  if (previousText === nextText) return previousBlocks as MdBlock[];
+  return parseMarkdown(nextText).map((block, i) => {
+    const previous = previousBlocks[i];
+    return previous && mdBlocksEqual(previous, block) ? previous : block;
+  });
+}
