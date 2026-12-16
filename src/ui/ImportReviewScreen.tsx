@@ -20,7 +20,11 @@ import { draftFromDetection, suggestionDraft } from '../library/classify';
 import type { ClassifyValues } from '../library/classify';
 import type { LearnedHint } from '../core/suggest';
 import { BackBar } from './BackBar';
+import { ltrRun } from './bidi';
 import { ClassifyForm } from './ClassifyForm';
+import { ConfirmSheet } from './ConfirmSheet';
+import { classifyDraftsDirty } from './formDirty';
+import { useUnsavedGuard } from './useUnsavedGuard';
 import { useFocusedInputScroll, useKeyboardHeight } from './keyboard';
 import { AnimatedPressable, FadeRise } from './motion';
 import { useTheme } from './ThemeContext';
@@ -34,11 +38,13 @@ export interface ImportReviewScreenProps {
   learned: Record<string, LearnedHint>;
   onSaveAll: (drafts: Map<number, ClassifyValues>) => void;
   onBack: () => void;
+  /** Optional starting discard-confirmation state for preview harnesses; omitted in the app. */
+  initialConfirmDiscard?: boolean;
 }
 
 function detectionHint(det: DetectionResult): string | null {
   const parts: string[] = [];
-  if (det.subject) parts.push(det.subject);
+  if (det.subject) parts.push(ltrRun(det.subject));
   if (det.chapter !== null) parts.push(`فصل ${persianDigits(String(det.chapter))}`);
   if (det.lesson !== null) parts.push(`درس ${persianDigits(String(det.lesson))}`);
   if (det.kind) parts.push(det.kind);
@@ -58,14 +64,14 @@ function detectionHint(det: DetectionResult): string | null {
 
 function suggestionHint(draft: ClassifyValues): string | null {
   const parts: string[] = [];
-  if (draft.subject) parts.push(draft.subject);
+  if (draft.subject) parts.push(ltrRun(draft.subject));
   if (draft.chapter != null) parts.push(`فصل ${persianDigits(String(draft.chapter))}`);
   if (draft.lesson != null) parts.push(`درس ${persianDigits(String(draft.lesson))}`);
   if (draft.kind) parts.push(draft.kind);
   return parts.length > 0 ? parts.join(' · ') : null;
 }
 
-export function ImportReviewScreen({ files, subjects, issues, detections, learned, onSaveAll, onBack }: ImportReviewScreenProps): JSX.Element {
+export function ImportReviewScreen({ files, subjects, issues, detections, learned, onSaveAll, onBack, initialConfirmDiscard }: ImportReviewScreenProps): JSX.Element {
   const { theme } = useTheme();
   const styles = useMemo(() => createStyles(theme), [theme]);
   const initialDrafts = useMemo(() => {
@@ -91,9 +97,11 @@ export function ImportReviewScreen({ files, subjects, issues, detections, learne
     });
   };
 
+  const unsaved = useUnsavedGuard(classifyDraftsDirty(initialDrafts, drafts), onBack, initialConfirmDiscard);
+
   return (
     <View style={styles.root}>
-      <BackBar title="دسته‌بندی فایل‌های تازه" onBack={onBack} />
+      <BackBar title="دسته‌بندی فایل‌های تازه" onBack={unsaved.requestBack} />
 
       <ScrollView
         ref={scrollRef}
@@ -155,6 +163,16 @@ export function ImportReviewScreen({ files, subjects, issues, detections, learne
           </AnimatedPressable>
         </View>
       ) : null}
+
+      <ConfirmSheet
+        visible={unsaved.confirmOpen}
+        title="تغییرات ذخیره نشده‌اند"
+        message="دسته‌بندی‌هایی که وارد کرده‌ای ذخیره نشده است؛ با برگشتن، فایل‌ها بدون درس می‌مانند و بعداً می‌توانی دسته‌بندی‌شان کنی."
+        confirmLabel="دور انداختن تغییرات"
+        cancelLabel="ادامهٔ دسته‌بندی"
+        onConfirm={unsaved.discardNow}
+        onClose={unsaved.cancel}
+      />
     </View>
   );
 }

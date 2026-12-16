@@ -154,23 +154,26 @@ import { TOOL_MAP } from './ai/tools';
 import type { AiAccessTier, AiChat, AiChatMessage, AiProviderId, AiSettings, ToolCall } from './ai/types';
 import { DEFAULT_AI_SETTINGS, newAiId } from './ai/types';
 import type { OpenBackup } from './library/backup';
-import { AiChatListScreen } from './ui/AiChatListScreen';
+import { AiChatListScreen, type AiChatListScreenUiState } from './ui/AiChatListScreen';
 import { AiChatScreen, type AiChatScreenUiState, type AiLiveTool } from './ui/AiChatScreen';
 import { AiConfirmCard, AiPinCard, confirmFallbackText } from './ui/AiConfirmCard';
-import { ltr } from './ui/bidi';
+import { appendStorageError, removeStorageError } from './ui/storageErrors';
+import { acceptShareSources, partitionShareOutcome } from './ui/shareIntake';
+import type { ShareImportOutcome } from './ui/shareIntake';
+import { ltr, ltrRun } from './ui/bidi';
 import { BulkEditScreen } from './ui/BulkEditScreen';
 import { ConfirmSheet } from './ui/ConfirmSheet';
 import { EditScreen } from './ui/EditScreen';
-import { SettingsScreen } from './ui/SettingsScreen';
+import { SettingsScreen, type SettingsScreenUiState } from './ui/SettingsScreen';
 import { SyncScreen } from './ui/SyncScreen';
 import { FileDetail } from './ui/FileDetail';
 import { ImportReviewScreen } from './ui/ImportReviewScreen';
 import { LibraryScreen, type LibraryScreenUiState } from './ui/LibraryScreen';
 import { NoticeSheet } from './ui/NoticeSheet';
 import { OnboardingScreen } from './ui/OnboardingScreen';
-import { PlannerScreen } from './ui/PlannerScreen';
+import { PlannerScreen, type PlannerScreenUiState } from './ui/PlannerScreen';
 import { TaskFormScreen } from './ui/TaskFormScreen';
-import { TrashScreen } from './ui/TrashScreen';
+import { TrashScreen, type TrashScreenUiState } from './ui/TrashScreen';
 import { FadeRise, SECTION_SPRING, useReducedMotion } from './ui/motion';
 import { SectionSwitch } from './ui/SectionSwitch';
 import type { HomeSection } from './ui/SectionSwitch';
@@ -296,6 +299,46 @@ function AppShell(): JSX.Element {
   const handleLibraryScrollOffsetChange = useCallback((scrollOffset: number): void => {
     libraryUiStateRef.current.scrollOffset = scrollOffset;
   }, []);
+  // Same held-across-unmount pattern for the planner, trash, settings
+  // and chat-list screens, plus the sync address draft. The sync PIN
+  // and API key drafts are never held here.
+  const plannerUiStateRef = useRef<PlannerScreenUiState>({ query: '', scrollOffset: 0 });
+  const handlePlannerQueryChange = useCallback((query: string): void => {
+    plannerUiStateRef.current.query = query;
+  }, []);
+  const handlePlannerScrollOffsetChange = useCallback((scrollOffset: number): void => {
+    plannerUiStateRef.current.scrollOffset = scrollOffset;
+  }, []);
+  const trashUiStateRef = useRef<TrashScreenUiState>({ selectedIds: [], confirmId: null, scrollOffset: 0 });
+  const handleTrashSelectionChange = useCallback((selectedIds: readonly number[]): void => {
+    trashUiStateRef.current.selectedIds = selectedIds;
+  }, []);
+  const handleTrashConfirmIdChange = useCallback((confirmId: number | null): void => {
+    trashUiStateRef.current.confirmId = confirmId;
+  }, []);
+  const handleTrashScrollOffsetChange = useCallback((scrollOffset: number): void => {
+    trashUiStateRef.current.scrollOffset = scrollOffset;
+  }, []);
+  const settingsUiStateRef = useRef<SettingsScreenUiState>({ scrollOffset: 0 });
+  const handleSettingsScrollOffsetChange = useCallback((scrollOffset: number): void => {
+    settingsUiStateRef.current.scrollOffset = scrollOffset;
+  }, []);
+  const syncAddressDraftRef = useRef<string | null>(null);
+  const handleSyncAddressDraftChange = useCallback((address: string): void => {
+    syncAddressDraftRef.current = address;
+  }, []);
+  const aiChatListUiStateRef = useRef<AiChatListScreenUiState>({
+    scrollOffset: 0,
+    editingId: null,
+    draftTitle: '',
+  });
+  const handleAiChatListScrollOffsetChange = useCallback((scrollOffset: number): void => {
+    aiChatListUiStateRef.current.scrollOffset = scrollOffset;
+  }, []);
+  const handleAiChatListEditingChange = useCallback((editingId: string | null, draftTitle: string): void => {
+    aiChatListUiStateRef.current.editingId = editingId;
+    aiChatListUiStateRef.current.draftTitle = draftTitle;
+  }, []);
   const [busy, setBusy] = useState<string | null>(null);
   const [importProgress, setImportProgress] = useState<{ done: number; total: number; name: string } | null>(null);
   const [importCancelling, setImportCancelling] = useState(false);
@@ -393,6 +436,11 @@ function AppShell(): JSX.Element {
     }
   };
   const [storageError, setStorageError] = useState<string | null>(null);
+  /** Accumulate a storage report on the banner instead of replacing unread ones. */
+  const reportStorageError = (message: string): void => {
+    setStorageError((prev) => appendStorageError(prev, message));
+  };
+  const dismissStorageError = (): void => setStorageError(null);
   const [catalogRecoveredWarning, setCatalogRecoveredWarning] = useState(false);
   const [catalogCorruptOpen, setCatalogCorruptOpen] = useState(false);
   const catalogCorruptBlockedRef = useRef(false);
@@ -415,7 +463,7 @@ function AppShell(): JSX.Element {
     address: string;
     pin: string;
   } | null>(null);
-  const pendingBackupRef = useRef<Map<string, OpenBackup>>(new Map());
+  const pendingBackupRef = useRef<Map<string, { opened: OpenBackup; chatId: string }>>(new Map());
   const [noticeQueue, setNoticeQueue] = useState<NoticeRequest[]>([]);
   const noticeIdRef = useRef(0);
   const [downloadsConfirmOpen, setDownloadsConfirmOpen] = useState(false);
@@ -430,6 +478,12 @@ function AppShell(): JSX.Element {
   const syncAbortRef = useRef<AbortController | null>(null);
   const [busyCancellable, setBusyCancellable] = useState(false);
   const consumedSharesRef = useRef<Set<string>>(new Set());
+  // Share intake: URIs whose copy is currently running, the drain-loop
+  // guard (plus a re-request flag), and the blocked-retry timer.
+  const shareInFlightRef = useRef<Set<string>>(new Set());
+  const shareDrainingRef = useRef(false);
+  const shareDrainRequestedRef = useRef(false);
+  const shareRetryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const learned = useMemo(() => loadHintsFromVotes(hintVotes), [hintVotes]);
 
@@ -582,13 +636,13 @@ function AppShell(): JSX.Element {
       save: async (next) => {
         if (catalogCorruptBlockedRef.current) return;
         await saveCatalog(next);
-        setStorageError((prev) => (prev === CATALOG_SAVE_ERROR ? null : prev));
+        setStorageError((prev) => removeStorageError(prev, CATALOG_SAVE_ERROR));
       },
       onChange: (next) => {
         catalogRef.current = next;
         setCatalog(next);
       },
-      onSaveError: () => setStorageError(CATALOG_SAVE_ERROR),
+      onSaveError: () => reportStorageError(CATALOG_SAVE_ERROR),
     });
   }
   const catalogStore = catalogStoreRef.current;
@@ -661,7 +715,7 @@ function AppShell(): JSX.Element {
   /** Report a boolean save result through the storage banner on failure. */
   const reportFailedSave = (result: Promise<boolean>, message: string): void => {
     void result.then((ok) => {
-      if (!ok) setStorageError(message);
+      if (!ok) reportStorageError(message);
     });
   };
 
@@ -670,7 +724,7 @@ function AppShell(): JSX.Element {
     setTaskStore(next);
     if (taskPersistenceBlockedRef.current) return;
     void saveTaskStore(next).then((ok) => {
-      if (!ok) setStorageError('ذخیرهٔ برنامه‌ها ناموفق بود؛ تغییرات فقط در حافظهٔ این جلسه مانده است.');
+      if (!ok) reportStorageError('ذخیرهٔ برنامه‌ها ناموفق بود؛ تغییرات فقط در حافظهٔ این جلسه مانده است.');
     });
   };
 
@@ -753,7 +807,7 @@ function AppShell(): JSX.Element {
           if (detailed.slotsDisagree) {
             bootProblems.push('دو کپی فهرست کتابخانه با هم یکسان نیستند؛ پاک‌سازی خودکار فایل‌های اضافی در این جلسه انجام نمی‌شود.');
           }
-          if (bootProblems.length > 0) setStorageError(bootProblems.join('\n'));
+          if (bootProblems.length > 0) reportStorageError(bootProblems.join('\n'));
 
           const chats = aiChatsLoad.chats;
           const settledChats = settleDanglingToolCalls(chats);
@@ -763,7 +817,7 @@ function AppShell(): JSX.Element {
             settledChats.forEach((chat, index) => {
               if (chat === chats[index]) return;
               void saveAiChat(chat).then((ok) => {
-                if (!ok) setStorageError(CHAT_SAVE_ERROR);
+                if (!ok) reportStorageError(CHAT_SAVE_ERROR);
               });
             });
           }
@@ -775,7 +829,7 @@ function AppShell(): JSX.Element {
       .catch((error: unknown) => {
         if (cancelled) return;
         const message = error instanceof Error ? error.message : String(error);
-        setStorageError(
+        reportStorageError(
           `بارگذاری اطلاعات ذخیره‌شده ناموفق بود؛ برای جلوگیری از رونویسی داده‌های قبلی، ذخیره‌سازی در این جلسه محدود است.\n\n${message.slice(0, 200)}`,
         );
         // A failed load must not let later saves overwrite stores
@@ -818,10 +872,14 @@ function AppShell(): JSX.Element {
   // streaming copies check the token per chunk, samples check while
   // reading, and native copy/digest waits are raced against the
   // token so cancel responds immediately even mid-operation.
-  const addSources = async (sources: PickedSource[]): Promise<void> => {
+  const addSources = async (sources: PickedSource[]): Promise<ShareImportOutcome<PickedSource>> => {
     if (isMigratingLibrary()) {
       Alert.alert('انتقال کتابخانه', 'انتقال کتابخانه در حال انجام است؛ کمی صبر کنید.');
-      return;
+      return { added: [], notAdded: [...sources], cancelled: false, blocked: true };
+    }
+    if (sources.length === 0) return { added: [], notAdded: [], cancelled: false, blocked: false };
+    if (importingRef.current) {
+      return { added: [], notAdded: [...sources], cancelled: false, blocked: true };
     }
     if (catalogCorruptBlockedRef.current) {
       // Importing into the placeholder empty catalog would reuse
@@ -830,9 +888,8 @@ function AppShell(): JSX.Element {
         'فهرست کتابخانه',
         'فهرست کتابخانه خوانا نیست و تا حل این مشکل فایلی افزوده نمی‌شود. از گزینه‌های روی صفحه برای تلاش دوباره یا بازیابی فهرست استفاده کنید.',
       );
-      return;
+      return { added: [], notAdded: [...sources], cancelled: false, blocked: true };
     }
-    if (sources.length === 0 || importingRef.current) return;
     importingRef.current = true;
     const token = { cancelled: false };
     importTokenRef.current = token;
@@ -1009,17 +1066,90 @@ function AppShell(): JSX.Element {
         firstErrorMessage ? `${summary}\n\n${firstErrorMessage.slice(0, 200)}` : summary,
       );
     }
+    return {
+      added: sources.filter((_source, index) => slots[index] !== null),
+      notAdded: sources.filter((_source, index) => slots[index] === null),
+      cancelled,
+      blocked: false,
+    };
+  };
+
+  /** Queued shares wait while any import, a migration, or the catalog blocker owns the library. */
+  const shareImportBlocked = (): boolean =>
+    importingRef.current ||
+    isMigratingLibrary() ||
+    isLibraryFileOperationActive() ||
+    catalogCorruptBlockedRef.current;
+
+  /** Retry a blocked queue shortly, then again until it drains. */
+  const scheduleShareRetry = (): void => {
+    if (shareRetryTimerRef.current) return;
+    shareRetryTimerRef.current = setTimeout(() => {
+      shareRetryTimerRef.current = null;
+      void drainPendingShares();
+    }, 1500);
   };
 
   const drainPendingShares = async (): Promise<void> => {
-    while (pendingShareRef.current.length > 0 && !importingRef.current) {
-      const batch = pendingShareRef.current.splice(0, pendingShareRef.current.length);
-      await addSources(batch);
-      try {
-        Sharing.clearSharedPayloads();
-      } catch {
-        // Nothing to clear anymore.
+    if (shareDrainingRef.current) {
+      shareDrainRequestedRef.current = true;
+      return;
+    }
+    shareDrainingRef.current = true;
+    try {
+      for (;;) {
+        if (pendingShareRef.current.length === 0) break;
+        if (shareImportBlocked()) {
+          scheduleShareRetry();
+          break;
+        }
+        const batch = pendingShareRef.current.splice(0, pendingShareRef.current.length);
+        for (const source of batch) shareInFlightRef.current.add(source.uri);
+        let outcome: ShareImportOutcome<PickedSource> = {
+          added: [],
+          notAdded: batch,
+          cancelled: false,
+          blocked: false,
+        };
+        try {
+          outcome = await addSources(batch);
+        } catch (e) {
+          const message = e instanceof Error ? e.message : String(e);
+          reportStorageError(`افزودن فایل‌های به‌اشتراک‌گذاشته‌شده ناموفق بود.\n\n${message.slice(0, 200)}`);
+        }
+        const { succeeded, remaining } = partitionShareOutcome(batch, outcome.added);
+        for (const source of batch) shareInFlightRef.current.delete(source.uri);
+        for (const source of succeeded) consumedSharesRef.current.add(source.uri);
+        if (outcome.blocked) {
+          // The import never started; the batch stays queued for the retry.
+          pendingShareRef.current.unshift(...batch);
+          scheduleShareRetry();
+          break;
+        }
+        if (remaining.length > 0) {
+          // Failed or cancelled copies stay queued for a later retry
+          // and the shared payloads stay uncleared, so the files are
+          // not lost. Stop here instead of retrying in a tight loop.
+          pendingShareRef.current.unshift(...remaining);
+          break;
+        }
+        // Every queued copy has landed. Clearing earlier could
+        // invalidate the URIs of a share that arrived while this
+        // batch was copying, so clear only with an empty queue.
+        if (pendingShareRef.current.length === 0) {
+          try {
+            Sharing.clearSharedPayloads();
+          } catch {
+            // Clearing is best-effort; consumed URIs dedupe any redelivery.
+          }
+        }
       }
+    } finally {
+      shareDrainingRef.current = false;
+    }
+    if (shareDrainRequestedRef.current) {
+      shareDrainRequestedRef.current = false;
+      if (pendingShareRef.current.length > 0) void drainPendingShares();
     }
   };
 
@@ -1063,28 +1193,35 @@ function AppShell(): JSX.Element {
     const sources: PickedSource[] = [];
     payloads.forEach((payload, index) => {
       const source = payloadToSource(payload, index);
-      if (!source) return;
-      if (consumedSharesRef.current.has(source.uri)) return;
-      consumedSharesRef.current.add(source.uri);
-      sources.push(source);
+      if (source) sources.push(source);
     });
-    if (sources.length === 0) return;
-    if (importingRef.current) {
-      pendingShareRef.current.push(...sources);
-      return;
-    }
-    // Clear only after the import copy has read the shared content:
-    // clearing first can invalidate access to the shared URIs.
-    void addSources(sources)
-      .finally(() => {
+    // A URI is consumed only once its copy has succeeded (see the
+    // drain loop), so a duplicate delivery while queued or copying
+    // is skipped here without losing the file.
+    const accepted = acceptShareSources(
+      sources,
+      pendingShareRef.current,
+      shareInFlightRef.current,
+      consumedSharesRef.current,
+    );
+    if (accepted.length === 0) {
+      // Nothing new to copy (text payloads or a repeat delivery).
+      // Clear the system payloads only when no copy is queued or
+      // running and every file source already landed, so clearing
+      // can never invalidate a pending source URI.
+      const nothingPending =
+        pendingShareRef.current.length === 0 && shareInFlightRef.current.size === 0;
+      const allLanded = sources.every((source) => consumedSharesRef.current.has(source.uri));
+      if (nothingPending && (sources.length === 0 || allLanded)) {
         try {
           Sharing.clearSharedPayloads();
         } catch {
-          // Nothing to clear anymore — the consumed set above still
-          // prevents a duplicate import.
+          // Clearing is best-effort; consumed URIs dedupe any redelivery.
         }
-      })
-      .then(() => drainPendingShares());
+      }
+      return;
+    }
+    void drainPendingShares();
   };
 
   useEffect(() => {
@@ -1103,7 +1240,11 @@ function AppShell(): JSX.Element {
           processSharePayloads(payloads as unknown as ShareSourcePayload[]);
         }
       })
-      .catch(() => undefined);
+      .catch(() => {
+        if (!cancelled) {
+          reportStorageError('خواندن فایل به‌اشتراک‌گذاشته‌شده ناموفق بود؛ با باز شدن دوبارهٔ برنامه دوباره خوانده می‌شود.');
+        }
+      });
     return () => {
       cancelled = true;
     };
@@ -1230,9 +1371,10 @@ function AppShell(): JSX.Element {
       catalogStore.updateFile(id, (entry) => ({ ...entry, deletedAt: new Date().toISOString() }));
       try {
         await moveRecordFile(file, true);
-      } catch {
+      } catch (e) {
         catalogStore.updateFile(id, (entry) => ({ ...entry, deletedAt: previousDeletedAt }));
-        Alert.alert('انتقال به سطل زباله', 'انتقال فایل ناموفق بود؛ فایل سر جایش ماند.');
+        const message = e instanceof Error ? e.message : String(e);
+        Alert.alert('انتقال به سطل زباله', `انتقال فایل ناموفق بود؛ فایل سر جایش ماند.\n\n${message.slice(0, 200)}`);
         return;
       }
       setScreen({ name: 'home' });
@@ -1251,9 +1393,10 @@ function AppShell(): JSX.Element {
       catalogStore.updateFile(id, (entry) => ({ ...entry, deletedAt: null }));
       try {
         await moveRecordFile(file, false);
-      } catch {
+      } catch (e) {
         catalogStore.updateFile(id, (entry) => ({ ...entry, deletedAt: previousDeletedAt }));
-        Alert.alert('بازگردانی فایل', 'بازگردانی فایل ناموفق بود؛ فایل در سطل زباله ماند.');
+        const message = e instanceof Error ? e.message : String(e);
+        Alert.alert('بازگردانی فایل', `بازگردانی فایل ناموفق بود؛ فایل در سطل زباله ماند.\n\n${message.slice(0, 200)}`);
         return;
       }
     })();
@@ -1270,10 +1413,11 @@ function AppShell(): JSX.Element {
       catalogStore.mutateFiles((files) => files.filter((entry) => entry.id !== id));
       try {
         await eraseRecordFile(file);
-      } catch {
+      } catch (e) {
+        const message = e instanceof Error ? e.message : String(e);
         Alert.alert(
           'حذف قطعی فایل',
-          'پروندهٔ فایل از فهرست حذف شد، اما حذف خود فایل از حافظهٔ گوشی ناموفق بود؛ در پاک‌سازی بعدی برداشته می‌شود.',
+          `پروندهٔ فایل از فهرست حذف شد، اما حذف خود فایل از حافظهٔ گوشی ناموفق بود؛ در پاک‌سازی بعدی برداشته می‌شود.\n\n${message.slice(0, 200)}`,
         );
       }
     })();
@@ -1499,7 +1643,7 @@ function AppShell(): JSX.Element {
       if (found) {
         uri = found.uri;
         setDownloadsUriState(uri);
-        if (!(await saveDownloadsUri(uri))) setStorageError(SETTINGS_SAVE_ERROR);
+        if (!(await saveDownloadsUri(uri))) reportStorageError(SETTINGS_SAVE_ERROR);
         showNotice(
           'پوشهٔ ذخیره',
           `پوشهٔ دانلودها پیدا شد. فایل\u200cها از این به بعد در پوشهٔ ${ltr('DarsPack')} داخل دانلودها ذخیره می\u200cشوند و آنجا در برنامهٔ فایل\u200cها پیدا می\u200cشوند.`,
@@ -1511,7 +1655,7 @@ function AppShell(): JSX.Element {
         const target = await ensureDarsPackDownloadsDirectory(dir.uri);
         uri = target.uri;
         setDownloadsUriState(uri);
-        if (!(await saveDownloadsUri(uri))) setStorageError(SETTINGS_SAVE_ERROR);
+        if (!(await saveDownloadsUri(uri))) reportStorageError(SETTINGS_SAVE_ERROR);
         showNotice(
           'پوشهٔ ذخیره',
           `فایل\u200cها از این به بعد در پوشهٔ ${ltr('DarsPack')} داخل دانلودها ذخیره می\u200cشوند. می\u200cتوانی آن را از برنامهٔ فایل\u200cها پیدا کنی.`,
@@ -1522,7 +1666,7 @@ function AppShell(): JSX.Element {
       const target = await ensureDarsPackDownloadsDirectory(uri);
       uri = target.uri;
       setDownloadsUriState(uri);
-      if (!(await saveDownloadsUri(uri))) setStorageError(SETTINGS_SAVE_ERROR);
+      if (!(await saveDownloadsUri(uri))) reportStorageError(SETTINGS_SAVE_ERROR);
     }
     assertNotAborted(signal);
     try {
@@ -1538,7 +1682,7 @@ function AppShell(): JSX.Element {
         // The picked folder appears to have lost access; forget it
         // so the next tap asks for the folder again.
         setDownloadsUriState(null);
-        if (!(await saveDownloadsUri(null))) setStorageError(SETTINGS_SAVE_ERROR);
+        if (!(await saveDownloadsUri(null))) reportStorageError(SETTINGS_SAVE_ERROR);
         throw new Error(
           `ذخیره در دانلودها ناموفق بود؛ پوشهٔ انتخاب‌شده در دسترس نیست و دفعهٔ بعد دوباره انتخابش می‌کنی.\n\n${message.slice(0, 200)}`,
         );
@@ -1630,7 +1774,7 @@ function AppShell(): JSX.Element {
       if (!dir) throw new Error('انتخاب پوشهٔ پشتیبان لغو شد.');
       uri = dir.uri;
       setBackupUriState(uri);
-      if (!(await saveBackupUri(uri))) setStorageError(SETTINGS_SAVE_ERROR);
+      if (!(await saveBackupUri(uri))) reportStorageError(SETTINGS_SAVE_ERROR);
     }
     try {
       const result = await exportBackupToDirectory(uri, catalog, taskStoreRef.current, { token });
@@ -1642,7 +1786,7 @@ function AppShell(): JSX.Element {
         // The picked folder appears to have lost access; forget it
         // so the next export asks for the folder again.
         setBackupUriState(null);
-        if (!(await saveBackupUri(null))) setStorageError(SETTINGS_SAVE_ERROR);
+        if (!(await saveBackupUri(null))) reportStorageError(SETTINGS_SAVE_ERROR);
         throw new Error(
           `ذخیرهٔ پشتیبان ناموفق بود؛ پوشهٔ انتخاب‌شده در دسترس نیست و دفعهٔ بعد دوباره انتخابش می‌کنی.\n\n${message.slice(0, 200)}`,
         );
@@ -1663,10 +1807,10 @@ function AppShell(): JSX.Element {
         Alert.alert(
           'پشتیبان ساخته شد',
           missing > 0
-            ? `پشتیبان «${fileName}» در پوشهٔ انتخاب‌شده ذخیره شد؛ ${includedText} در آن است و ${persianDigits(String(missing))} فایل روی گوشی پیدا نشد و در پشتیبان نیست.`
+            ? `پشتیبان «${ltrRun(fileName)}» در پوشهٔ انتخاب‌شده ذخیره شد؛ ${includedText} در آن است و ${persianDigits(String(missing))} فایل روی گوشی پیدا نشد و در پشتیبان نیست.`
             : includedText
-              ? `پشتیبان «${fileName}» در پوشهٔ انتخاب‌شده ذخیره شد؛ ${includedText} در آن است.`
-              : `پشتیبان «${fileName}» در پوشهٔ انتخاب‌شده ذخیره شد.`,
+              ? `پشتیبان «${ltrRun(fileName)}» در پوشهٔ انتخاب‌شده ذخیره شد؛ ${includedText} در آن است.`
+              : `پشتیبان «${ltrRun(fileName)}» در پوشهٔ انتخاب‌شده ذخیره شد.`,
         );
       })
       .catch((e: unknown) => {
@@ -1791,13 +1935,14 @@ function AppShell(): JSX.Element {
     void (async () => {
       const detailed = await loadCatalogDetailed();
       if (detailed.status !== 'ok') {
-        setStorageError(
+        reportStorageError(
           'خواندن فهرست کتابخانه دوباره ناموفق بود؛ فایل‌های کتابخانه دست‌نخورده ماندند. می‌توانید بازیابی از پشتیبان یا شروع تازه را انتخاب کنید.',
         );
         return;
       }
       await applyLoadedCatalog(detailed);
       sweepOrphansIfIdle();
+      void drainPendingShares();
     })();
   };
 
@@ -1880,8 +2025,9 @@ function AppShell(): JSX.Element {
           try {
             await saveCatalog(catalogRef.current);
           } catch {
-            setStorageError(CATALOG_SAVE_ERROR);
+            reportStorageError(CATALOG_SAVE_ERROR);
           }
+          void drainPendingShares();
           const taskSuffix =
             restoredTasks > 0
               ? `\n${persianDigits(String(restoredTasks))} برنامه هم بازیابی شد.`
@@ -2205,7 +2351,7 @@ function AppShell(): JSX.Element {
     if (chatPersistenceBlockedRef.current) return;
     if (!aiChatsRef.current.some((c) => c.id === chat.id)) return;
     void saveAiChat(chat).then((ok) => {
-      if (!ok) setStorageError(CHAT_SAVE_ERROR);
+      if (!ok) reportStorageError(CHAT_SAVE_ERROR);
     });
   };
 
@@ -2276,7 +2422,7 @@ function AppShell(): JSX.Element {
     setAiChats(aiChatsRef.current);
     if (chatPersistenceBlockedRef.current) return;
     void deleteAiChat(id).then((ok) => {
-      if (!ok) setStorageError(CHAT_SAVE_ERROR);
+      if (!ok) reportStorageError(CHAT_SAVE_ERROR);
     });
   };
 
@@ -2661,49 +2807,56 @@ function AppShell(): JSX.Element {
     },
     exportBackup: (signal) => runExportBackup(tokenFromSignal(signal)),
     prepareBackupRestore: async (signal) => {
-      pendingBackupRef.current.clear();
       assertNotAborted(signal);
       const token = tokenFromSignal(signal);
-      try {
-        const picked = await pickBackupFile();
-        assertNotAborted(signal);
-        if (!picked) throw new Error('انتخاب فایل پشتیبان لغو شد.');
-        const pickedFile = new File(picked.uri);
-        if (pickedFile.size > 512 * 1024 * 1024) {
-          throw new Error('فایل پشتیبان بزرگ‌تر از حد مجاز (۵۱۲ مگابایت) است.');
-        }
-        const opened = await openBackup(fileRangeReader(pickedFile), { token });
-        assertNotAborted(signal);
-        const backupId = newAiId('backup');
-        pendingBackupRef.current.set(backupId, opened);
-        return {
-          backupId,
-          files: opened.catalog.files.length,
-          withData: opened.catalog.files.length - opened.missing,
-          missing: opened.missing,
-          trashed: opened.catalog.files.filter((f) => f.deletedAt).length,
-          sampleNames: opened.catalog.files.slice(0, 10).map((f) => f.name),
-        };
-      } catch (e) {
-        pendingBackupRef.current.clear();
-        throw e;
+      const picked = await pickBackupFile();
+      assertNotAborted(signal);
+      if (!picked) throw new Error('انتخاب فایل پشتیبان لغو شد.');
+      const pickedFile = new File(picked.uri);
+      if (pickedFile.size > 512 * 1024 * 1024) {
+        throw new Error('فایل پشتیبان بزرگ‌تر از حد مجاز (۵۱۲ مگابایت) است.');
       }
+      const opened = await openBackup(fileRangeReader(pickedFile), { token });
+      assertNotAborted(signal);
+      const backupId = newAiId('backup');
+      // Replace only this chat's earlier prepared backup; other
+      // chats' prepared backups stay usable. A failed prepare above
+      // created no entry, so there is nothing to clean up for them.
+      pendingBackupRef.current.forEach((entry, id) => {
+        if (entry.chatId === chatId) pendingBackupRef.current.delete(id);
+      });
+      pendingBackupRef.current.set(backupId, { opened, chatId });
+      // Bound the held backups: expire the oldest entries first.
+      while (pendingBackupRef.current.size > 4) {
+        const oldest = pendingBackupRef.current.keys().next().value;
+        if (oldest === undefined) break;
+        pendingBackupRef.current.delete(oldest);
+      }
+      return {
+        backupId,
+        files: opened.catalog.files.length,
+        withData: opened.catalog.files.length - opened.missing,
+        missing: opened.missing,
+        trashed: opened.catalog.files.filter((f) => f.deletedAt).length,
+        sampleNames: opened.catalog.files.slice(0, 10).map((f) => f.name),
+      };
     },
     executeBackupRestore: async (backupId, signal) => {
-      const opened = pendingBackupRef.current.get(backupId);
-      if (!opened) throw new Error('پشتیبان آماده‌شده پیدا نشد؛ prepare_backup_restore را دوباره صدا بزنید.');
+      const entry = pendingBackupRef.current.get(backupId);
+      if (!entry) throw new Error('پشتیبان آماده‌شده پیدا نشد؛ prepare_backup_restore را دوباره صدا بزنید.');
       pendingBackupRef.current.delete(backupId);
       assertNotAborted(signal);
-      const result = await applyBackupRestore(opened, tokenFromSignal(signal));
+      const result = await applyBackupRestore(entry.opened, tokenFromSignal(signal));
       return result;
     },
     describeBackupRestore: (backupId) => {
-      const opened = pendingBackupRef.current.get(backupId);
-      if (!opened) return null;
+      const entry = pendingBackupRef.current.get(backupId);
+      if (!entry) return null;
+      const opened = entry.opened;
       return [
         `${persianDigits(String(opened.catalog.files.length))} رکورد در پشتیبان`,
         `${persianDigits(String(opened.missing))} فایل ناقص یا گمشده`,
-        ...opened.catalog.files.slice(0, 5).map((f) => `«${f.name}»`),
+        ...opened.catalog.files.slice(0, 5).map((f) => `«${ltrRun(f.name)}»`),
       ];
     },
     prepareSync: async (address, signal) => {
@@ -2773,11 +2926,11 @@ function AppShell(): JSX.Element {
       if (!pending || pending.planId !== planId) return null;
       const plan = pending.plan;
       return [
-        `نشانی رایانه: ${pending.address}`,
+        `نشانی رایانه: ${ltr(pending.address)}`,
         `دانلود: ${persianDigits(String(plan.downloads.length))} فایل`,
-        ...plan.downloads.slice(0, 5).map((d) => `«${d.name}»`),
+        ...plan.downloads.slice(0, 5).map((d) => `«${ltrRun(d.name)}»`),
         `ارسال: ${persianDigits(String(plan.uploads.length))} فایل`,
-        ...plan.uploads.slice(0, 5).map((u) => `«${u.name}»`),
+        ...plan.uploads.slice(0, 5).map((u) => `«${ltrRun(u.name)}»`),
         `تکمیل اطلاعات: ${persianDigits(String(plan.metaToLocalCount + plan.metaToRemoteCount))} مورد`,
       ];
     },
@@ -2987,7 +3140,7 @@ function AppShell(): JSX.Element {
     );
     void Promise.all([saveAiProvider(provider), saveAiModel(provider, model)]).then(
       ([providerOk, modelOk]) => {
-        if (!providerOk || !modelOk) setStorageError(SETTINGS_SAVE_ERROR);
+        if (!providerOk || !modelOk) reportStorageError(SETTINGS_SAVE_ERROR);
       },
     );
   }, []);
@@ -3080,7 +3233,10 @@ function AppShell(): JSX.Element {
               </Pressable>
               <Pressable
                 accessibilityRole="button"
-                onPress={handleFreshStartCatalog}
+                onPress={() => {
+                  handleFreshStartCatalog();
+                  void drainPendingShares();
+                }}
                 style={styles.storageCardButton}
               >
                 <Text style={styles.storageCardButtonText}>شروع تازه</Text>
@@ -3109,7 +3265,7 @@ function AppShell(): JSX.Element {
             <Pressable
               accessibilityRole="button"
               accessibilityLabel="بستن"
-              onPress={() => setStorageError(null)}
+              onPress={dismissStorageError}
               style={styles.storageBannerClose}
             >
               <X size={15} color={theme.muted} strokeWidth={2.2} />
@@ -3140,6 +3296,12 @@ function AppShell(): JSX.Element {
             onErase={handleErase}
             onEraseMany={handleEraseMany}
             onEraseAll={handleEraseAllTrash}
+            initialSelectedIds={trashUiStateRef.current.selectedIds}
+            initialConfirmId={trashUiStateRef.current.confirmId}
+            initialScrollOffset={trashUiStateRef.current.scrollOffset}
+            onSelectedIdsChange={handleTrashSelectionChange}
+            onConfirmIdChange={handleTrashConfirmIdChange}
+            onScrollOffsetChange={handleTrashScrollOffsetChange}
           />
         ) : screen.name === 'aiChat' ? (
           (() => {
@@ -3177,6 +3339,11 @@ function AppShell(): JSX.Element {
           <AiChatListScreen
             chats={aiChats}
             activeChatId={currentAiChatId}
+            initialScrollOffset={aiChatListUiStateRef.current.scrollOffset}
+            initialEditingId={aiChatListUiStateRef.current.editingId}
+            initialDraftTitle={aiChatListUiStateRef.current.draftTitle}
+            onScrollOffsetChange={handleAiChatListScrollOffsetChange}
+            onEditingChange={handleAiChatListEditingChange}
             onBack={goBack}
             onOpen={(id) => {
               setCurrentAiChatId(id);
@@ -3228,7 +3395,7 @@ function AppShell(): JSX.Element {
                 );
                 void Promise.all([saveAiProvider(provider), saveAiModel(provider, model)]).then(
                   ([providerOk, modelOk]) => {
-                    if (!providerOk || !modelOk) setStorageError(SETTINGS_SAVE_ERROR);
+                    if (!providerOk || !modelOk) reportStorageError(SETTINGS_SAVE_ERROR);
                   },
                 );
               },
@@ -3255,11 +3422,15 @@ function AppShell(): JSX.Element {
                 }
               },
             }}
+            initialScrollOffset={settingsUiStateRef.current.scrollOffset}
+            onScrollOffsetChange={handleSettingsScrollOffsetChange}
             onBack={goBack}
           />
         ) : screen.name === 'sync' ? (
           <SyncScreen
             initialAddress={syncAddress}
+            initialAddressDraft={syncAddressDraftRef.current}
+            onAddressDraftChange={handleSyncAddressDraftChange}
             onBack={goBack}
             onConnect={handleSyncConnect}
             onExecute={handleExecuteSync}
@@ -3386,6 +3557,10 @@ function AppShell(): JSX.Element {
                   onEditTask={(task) => setScreen({ name: 'taskEdit', id: task.id })}
                   onToggleTask={(task, done) => handleToggleTask(task.id, done)}
                   onDeleteTask={(task) => handleDeleteTask(task.id)}
+                  initialQuery={plannerUiStateRef.current.query}
+                  initialScrollOffset={plannerUiStateRef.current.scrollOffset}
+                  onQueryChange={handlePlannerQueryChange}
+                  onScrollOffsetChange={handlePlannerScrollOffsetChange}
                   trashCount={trashedFiles.length}
                   hideSectionSwitch
                   onSectionSwitchLayout={(y) => setSectionSwitchTop(y)}
@@ -3414,7 +3589,7 @@ function AppShell(): JSX.Element {
         ) : pendingAiConfirm ? (
           <View style={styles.aiOverlay}>
             <AiConfirmCard
-              title={`تأیید: ${TOOL_MAP.get(pendingAiConfirm.call.name)?.labelFa ?? pendingAiConfirm.call.name}`}
+              title={`تأیید: ${TOOL_MAP.get(pendingAiConfirm.call.name)?.labelFa ?? ltrRun(pendingAiConfirm.call.name)}`}
               lines={pendingAiConfirm.lines}
               fallbackText={confirmFallbackText(pendingAiConfirm.call)}
               onAccept={() => answerAiConfirm(true)}

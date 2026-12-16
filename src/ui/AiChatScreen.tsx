@@ -58,6 +58,7 @@ import { pickFiles } from '../library/files';
 import { alignFor, ltr } from './bidi';
 import { FadeRise, usePop, useReducedMotion } from './motion';
 import { MarkdownText } from './MarkdownText';
+import { clampedScrollOffset } from './scrollRestore';
 import { ModelPickerSheet } from './ModelPickerSheet';
 import { TIER_META, TIER_ORDER } from './tierMeta';
 import { useTheme } from './ThemeContext';
@@ -325,12 +326,27 @@ export function AiChatScreen(props: AiChatScreenProps): JSX.Element {
     layoutHeightRef.current = event.nativeEvent.layout.height;
   }, []);
 
+  // A user drag before the restore (or the initial tail jump) lands
+  // takes over the list instead of being pulled back by it.
+  const handleScrollBeginDrag = useCallback((): void => {
+    pendingRestoreRef.current = false;
+    initialPositionRef.current = false;
+  }, []);
+
   const handleContentSizeChange = useCallback(
     (_width: number, height: number): void => {
       if (pendingRestoreRef.current) {
         pendingRestoreRef.current = false;
         initialPositionRef.current = false;
-        const target = restoreTargetRef.current;
+        // Clamp to the rendered transcript: trimmed history can make
+        // the saved offset unreachable, and landing past the end
+        // would fight the reader's first scroll.
+        const target = clampedScrollOffset(
+          restoreTargetRef.current,
+          height,
+          layoutHeightRef.current,
+        );
+        scrollOffsetRef.current = target;
         scrollRef.current?.scrollTo({ y: target, animated: false });
         nearBottomRef.current =
           height - (target + layoutHeightRef.current) < 160 ||
@@ -512,6 +528,7 @@ export function AiChatScreen(props: AiChatScreenProps): JSX.Element {
         keyboardShouldPersistTaps="handled"
         scrollEventThrottle={16}
         onScroll={handleScroll}
+        onScrollBeginDrag={handleScrollBeginDrag}
         onLayout={handleScrollLayout}
         onContentSizeChange={handleContentSizeChange}
       >

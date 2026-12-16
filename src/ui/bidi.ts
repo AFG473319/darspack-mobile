@@ -31,3 +31,13 @@ export function alignFor(text: string): 'right' | 'left' {
 export function ltr(text: string): string {
   return `\u2066${text}\u2069`;
 }
+
+/**
+ * Isolate a run only when it needs it: a Latin file name, a model id or
+ * a numeric address embedded in a Persian sentence. Pure Persian runs
+ * pass through unchanged.
+ */
+export function ltrRun(text: string): string {
+  if (!text) return text;
+  return /[A-Za-z]/.test(text) || /^[0-9]/.test(text) ? ltr(text) : text;
+}

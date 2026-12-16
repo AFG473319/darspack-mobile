@@ -27,7 +27,11 @@ import type { FileKind, LibraryFile } from '../core/types';
 import { draftFromFile, parseChapterLesson } from '../library/classify';
 import type { BulkApplyValues, ClassifyValues } from '../library/classify';
 import { BackBar } from './BackBar';
+import { ltrRun } from './bidi';
 import { ClassifyForm } from './ClassifyForm';
+import { ConfirmSheet } from './ConfirmSheet';
+import { bulkEditDirty } from './formDirty';
+import { useUnsavedGuard } from './useUnsavedGuard';
 import { Chip } from './controls';
 import type { MeasurableTarget } from './keyboard';
 import { useFocusedInputScroll, useKeyboardHeight } from './keyboard';
@@ -43,6 +47,8 @@ export interface BulkEditScreenProps {
   onBack: () => void;
   /** Optional starting mode for preview harnesses; omitted in the app. */
   initialMode?: EditMode;
+  /** Optional starting discard-confirmation state for preview harnesses; omitted in the app. */
+  initialConfirmDiscard?: boolean;
 }
 
 type SubjectMode = 'keep' | 'clear' | 'set';
@@ -164,14 +170,14 @@ function NumberField({
 }
 
 function summaryOf(file: LibraryFile): string {
-  const parts: string[] = [file.subject ?? 'بدون درس'];
+  const parts: string[] = [file.subject ? ltrRun(file.subject) : 'بدون درس'];
   if (file.chapter != null) parts.push(`فصل ${persianDigits(String(file.chapter))}`);
   if (file.lesson != null) parts.push(`درس ${persianDigits(String(file.lesson))}`);
   parts.push(file.kind ?? 'بدون نوع');
   return parts.join(' · ');
 }
 
-export function BulkEditScreen({ files, subjects, onSaveSame, onSavePerFile, onBack, initialMode }: BulkEditScreenProps): JSX.Element {
+export function BulkEditScreen({ files, subjects, onSaveSame, onSavePerFile, onBack, initialMode, initialConfirmDiscard }: BulkEditScreenProps): JSX.Element {
   const { theme } = useTheme();
   const styles = useMemo(() => createStyles(theme), [theme]);
 
@@ -231,9 +237,26 @@ export function BulkEditScreen({ files, subjects, onSaveSame, onSavePerFile, onB
     setTouched((prev) => new Set(prev).add(id));
   };
 
+  const unsaved = useUnsavedGuard(
+    bulkEditDirty({
+      subjectMode,
+      subjectText,
+      kind,
+      chapterMode,
+      chapterText,
+      lessonMode,
+      lessonText,
+      yearClear,
+      yearText,
+      touchedCount: touched.size,
+    }),
+    onBack,
+    initialConfirmDiscard,
+  );
+
   return (
     <View style={styles.root}>
-      <BackBar title="ویرایش گروهی" onBack={onBack} />
+      <BackBar title="ویرایش گروهی" onBack={unsaved.requestBack} />
 
       <ScrollView
         ref={scrollRef}
@@ -408,6 +431,16 @@ export function BulkEditScreen({ files, subjects, onSaveSame, onSavePerFile, onB
           </AnimatedPressable>
         </View>
       ) : null}
+
+      <ConfirmSheet
+        visible={unsaved.confirmOpen}
+        title="تغییرات ذخیره نشده‌اند"
+        message="تغییرات این فایل‌ها ذخیره نشده است؛ با برگشتن از دست می‌روند."
+        confirmLabel="دور انداختن تغییرات"
+        cancelLabel="ادامهٔ ویرایش"
+        onConfirm={unsaved.discardNow}
+        onClose={unsaved.cancel}
+      />
     </View>
   );
 }

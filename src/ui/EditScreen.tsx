@@ -10,6 +10,9 @@ import { draftFromFile } from '../library/classify';
 import type { ClassifyValues } from '../library/classify';
 import { BackBar } from './BackBar';
 import { ClassifyForm } from './ClassifyForm';
+import { ConfirmSheet } from './ConfirmSheet';
+import { classifyValuesDirty } from './formDirty';
+import { useUnsavedGuard } from './useUnsavedGuard';
 import { useFocusedInputScroll, useKeyboardHeight } from './keyboard';
 import { AnimatedPressable } from './motion';
 import { useTheme } from './ThemeContext';
@@ -20,19 +23,23 @@ export interface EditScreenProps {
   subjects: readonly string[];
   onSave: (values: ClassifyValues) => void;
   onBack: () => void;
+  /** Optional starting discard-confirmation state for preview harnesses; omitted in the app. */
+  initialConfirmDiscard?: boolean;
 }
 
-export function EditScreen({ file, subjects, onSave, onBack }: EditScreenProps): JSX.Element {
+export function EditScreen({ file, subjects, onSave, onBack, initialConfirmDiscard }: EditScreenProps): JSX.Element {
   const { theme } = useTheme();
   const styles = useMemo(() => createStyles(theme), [theme]);
-  const [values, setValues] = useState<ClassifyValues>(() => draftFromFile(file));
+  const [initialValues] = useState<ClassifyValues>(() => draftFromFile(file));
+  const [values, setValues] = useState<ClassifyValues>(initialValues);
+  const unsaved = useUnsavedGuard(classifyValuesDirty(values, initialValues), onBack, initialConfirmDiscard);
   const scrollRef = useRef<ComponentRef<typeof ScrollView>>(null);
   const keyboardHeight = useKeyboardHeight();
   const focusScroll = useFocusedInputScroll(scrollRef, keyboardHeight);
 
   return (
     <View style={styles.root}>
-      <BackBar title="ویرایش اطلاعات" onBack={onBack} />
+      <BackBar title="ویرایش اطلاعات" onBack={unsaved.requestBack} />
 
       <ScrollView
         ref={scrollRef}
@@ -59,6 +66,16 @@ export function EditScreen({ file, subjects, onSave, onBack }: EditScreenProps):
           </AnimatedPressable>
         </View>
       ) : null}
+
+      <ConfirmSheet
+        visible={unsaved.confirmOpen}
+        title="تغییرات ذخیره نشده‌اند"
+        message="تغییرات این فایل ذخیره نشده است؛ با برگشتن از دست می‌روند."
+        confirmLabel="دور انداختن تغییرات"
+        cancelLabel="ادامهٔ ویرایش"
+        onConfirm={unsaved.discardNow}
+        onClose={unsaved.cancel}
+      />
     </View>
   );
 }

@@ -38,6 +38,7 @@ import { SECTION_SWITCH_HEIGHT, SectionSwitch } from './SectionSwitch';
 import { SelectionDock } from './SelectionDock';
 import { FilterSheet } from './FilterSheet';
 import type { SubjectFilter } from './FilterSheet';
+import { nextRestoreStep } from './scrollRestore';
 import { useTheme } from './ThemeContext';
 import type { ThemeTokens } from './theme';
 
@@ -303,23 +304,34 @@ export function LibraryScreen({
     }, 400);
   }, []);
 
+  const layoutHeightRef = useRef(0);
   const restoreAttemptsRef = useRef(0);
   const handleListContentSizeChange = useCallback((_width: number, height: number): void => {
     if (!pendingRestoreRef.current) return;
     // The list only renders a window of cells, so a deep offset is
     // clamped until scrolling renders enough content: ratchet toward
     // the target as the content grows, and give up after a few rounds
-    // (the offset may simply no longer exist).
+    // (the offset may simply no longer exist). The finished offset is
+    // clamped to the rendered content, so a shorter list lands at its
+    // reachable bottom instead of past the end.
     restoreAttemptsRef.current += 1;
-    // Compare against the restore target, not the live offset: the
-    // ratchet's own programmatic scrolls report transient offsets.
-    if (height > restoreTargetRef.current || restoreAttemptsRef.current > 8) {
+    const step = nextRestoreStep({
+      target: restoreTargetRef.current,
+      contentHeight: height,
+      viewportHeight: layoutHeightRef.current,
+      attempt: restoreAttemptsRef.current,
+    });
+    if (step.done) {
       pendingRestoreRef.current = false;
-      scrollOffsetRef.current = restoreTargetRef.current;
-      listRef.current?.scrollToOffset({ offset: restoreTargetRef.current, animated: false });
-      return;
+      scrollOffsetRef.current = step.offset;
     }
-    listRef.current?.scrollToOffset({ offset: height, animated: false });
+    listRef.current?.scrollToOffset({ offset: step.offset, animated: false });
+  }, []);
+
+  // A user drag before the restore lands takes over the list; the
+  // ratchet must not keep pulling it back to the saved offset.
+  const handleListScrollBeginDrag = useCallback((): void => {
+    pendingRestoreRef.current = false;
   }, []);
 
   useEffect(
@@ -884,6 +896,10 @@ export function LibraryScreen({
         windowSize={9}
         maxToRenderPerBatch={12}
         onScroll={handleListScroll}
+        onScrollBeginDrag={handleListScrollBeginDrag}
+        onLayout={(event) => {
+          layoutHeightRef.current = event.nativeEvent.layout.height;
+        }}
         onContentSizeChange={handleListContentSizeChange}
         scrollEventThrottle={16}
         onTouchMove={handleListTouchMove}

@@ -86,7 +86,7 @@ export function AiPinCard(props: AiPinCardProps): JSX.Element {
       </View>
       {address ? (
         <Text selectable style={styles.addressLine}>
-          رایانه: {address}
+          رایانه: {ltr(address)}
         </Text>
       ) : null}
       <Text style={styles.line}>

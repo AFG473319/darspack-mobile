@@ -11,7 +11,10 @@ import { formatJalaliDate, formatTimeFa } from '../core/jalali';
 import { parsePlannedAt } from '../planner/tasks';
 import type { TaskValues } from '../planner/tasks';
 import { BackBar } from './BackBar';
+import { ltrRun } from './bidi';
 import { ConfirmSheet } from './ConfirmSheet';
+import { taskValuesDirty } from './formDirty';
+import { useUnsavedGuard } from './useUnsavedGuard';
 import { DateTimeSheet } from './DateTimePicker';
 import { useFocusedInputScroll, useKeyboardHeight } from './keyboard';
 import type { MeasurableTarget } from './keyboard';
@@ -29,9 +32,11 @@ export interface TaskFormScreenProps {
   initialSheet?: 'due' | 'planned';
   /** Optional starting confirmation state for preview harnesses; omitted in the app. */
   initialConfirmDelete?: boolean;
+  /** Optional starting discard-confirmation state for preview harnesses; omitted in the app. */
+  initialConfirmDiscard?: boolean;
 }
 
-export function TaskFormScreen({ initial, onSave, onDelete, onBack, initialSheet, initialConfirmDelete }: TaskFormScreenProps): JSX.Element {
+export function TaskFormScreen({ initial, onSave, onDelete, onBack, initialSheet, initialConfirmDelete, initialConfirmDiscard }: TaskFormScreenProps): JSX.Element {
   const { theme } = useTheme();
   const styles = useMemo(() => createStyles(theme), [theme]);
   const [values, setValues] = useState<TaskValues>(initial);
@@ -48,6 +53,7 @@ export function TaskFormScreen({ initial, onSave, onDelete, onBack, initialSheet
 
   const canSave = values.title.trim().length > 0;
   const planned = parsePlannedAt(values.plannedAt);
+  const unsaved = useUnsavedGuard(taskValuesDirty(values, initial), onBack, initialConfirmDiscard);
 
   const pickerRow = (
     valueText: string,
@@ -79,7 +85,7 @@ export function TaskFormScreen({ initial, onSave, onDelete, onBack, initialSheet
 
   return (
     <View style={styles.root}>
-      <BackBar title={onDelete ? 'ویرایش برنامه' : 'برنامه‌ی تازه'} onBack={onBack} />
+      <BackBar title={onDelete ? 'ویرایش برنامه' : 'برنامه‌ی تازه'} onBack={unsaved.requestBack} />
 
       <ScrollView
         ref={scrollRef}
@@ -206,13 +212,22 @@ export function TaskFormScreen({ initial, onSave, onDelete, onBack, initialSheet
       <ConfirmSheet
         visible={confirmDelete && !!onDelete}
         title="حذف برنامه"
-        message={`«${values.title.trim() || initial.title}» حذف شود؟`}
+        message={`«${ltrRun(values.title.trim() || initial.title)}» حذف شود؟`}
         confirmLabel="حذف"
         onConfirm={() => {
           setConfirmDelete(false);
           onDelete?.();
         }}
         onClose={() => setConfirmDelete(false)}
+      />
+      <ConfirmSheet
+        visible={unsaved.confirmOpen}
+        title="تغییرات ذخیره نشده‌اند"
+        message="تغییرات این برنامه ذخیره نشده است؛ با برگشتن از دست می‌روند."
+        confirmLabel="دور انداختن تغییرات"
+        cancelLabel="ادامهٔ ویرایش"
+        onConfirm={unsaved.discardNow}
+        onClose={unsaved.cancel}
       />
     </View>
   );

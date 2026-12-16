@@ -8,8 +8,8 @@
  * come from the Jalali calendar helpers in their stored
  * Gregorian-key form.
  */
-import { useMemo, useRef, useState } from 'react';
-import type { JSX } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { ComponentRef, JSX } from 'react';
 import {
   Animated,
   Easing,
@@ -20,6 +20,8 @@ import {
   Text,
   TextInput,
   View,
+  type NativeScrollEvent,
+  type NativeSyntheticEvent,
 } from 'react-native';
 import { Check, Plus, RotateCcw, Search, Settings as SettingsIcon, Trash2, X } from 'lucide-react-native';
 import { persianDigits } from '../core/normalize';
@@ -30,7 +32,9 @@ import {
   searchTasks,
 } from '../planner/tasks';
 import type { PlannerTask, TaskSection } from '../planner/tasks';
+import { ltrRun } from './bidi';
 import { AnimatedPressable, FadeRise, useReducedMotion } from './motion';
+import { clampedScrollOffset } from './scrollRestore';
 import { ConfirmSheet } from './ConfirmSheet';
 import { SECTION_SWITCH_HEIGHT, SectionSwitch } from './SectionSwitch';
 import { useTheme } from './ThemeContext';
@@ -52,12 +56,25 @@ export interface PlannerScreenProps {
   /** Optional starting query for preview harnesses; omitted in the app. */
   initialQuery?: string;
   /**
+   * Screen-local state to restore on mount (held by the app shell
+   * while this screen is unmounted). All optional; omitted in previews.
+   */
+  initialScrollOffset?: number;
+  onQueryChange?: (query: string) => void;
+  onScrollOffsetChange?: (offset: number) => void;
+  /**
    * Reserve the section-switch slot without rendering the switch:
    * the app shell draws one shared switch over both home sections.
    */
   hideSectionSwitch?: boolean;
   /** Reports the reserved slot's Y offset within this screen. */
   onSectionSwitchLayout?: (y: number) => void;
+}
+
+/** Screen-local UI state the app shell can hold across unmounts. */
+export interface PlannerScreenUiState {
+  query: string;
+  scrollOffset: number;
 }
 
 function fa(n: number): string {
@@ -257,6 +274,9 @@ export function PlannerScreen({
   onToggleTask,
   onDeleteTask,
   initialQuery,
+  initialScrollOffset,
+  onQueryChange,
+  onScrollOffsetChange,
   hideSectionSwitch = false,
   onSectionSwitchLayout,
 }: PlannerScreenProps): JSX.Element {
@@ -264,6 +284,47 @@ export function PlannerScreen({
   const styles = useMemo(() => createStyles(theme), [theme]);
   const [query, setQuery] = useState(initialQuery ?? '');
   const [pendingDelete, setPendingDelete] = useState<PlannerTask | null>(null);
+
+  const notifyRef = useRef({ onQueryChange, onScrollOffsetChange });
+  notifyRef.current.onQueryChange = onQueryChange;
+  notifyRef.current.onScrollOffsetChange = onScrollOffsetChange;
+  const changeQuery = useCallback((next: string): void => {
+    setQuery(next);
+    notifyRef.current.onQueryChange?.(next);
+  }, []);
+
+  // Scroll restore: jump once layout and content sizes are both
+  // known, clamped to the rendered content; a user drag before the
+  // jump cancels the restore instead of fighting it.
+  const scrollRef = useRef<ComponentRef<typeof ScrollView>>(null);
+  const scrollOffsetRef = useRef(initialScrollOffset ?? 0);
+  const restoreTargetRef = useRef(initialScrollOffset ?? 0);
+  const pendingRestoreRef = useRef((initialScrollOffset ?? 0) > 0);
+  const layoutHeightRef = useRef(0);
+  const contentHeightRef = useRef(0);
+  const tryRestoreScroll = useCallback((): void => {
+    if (!pendingRestoreRef.current) return;
+    if (layoutHeightRef.current <= 0 || contentHeightRef.current <= 0) return;
+    pendingRestoreRef.current = false;
+    scrollRef.current?.scrollTo({
+      y: clampedScrollOffset(restoreTargetRef.current, contentHeightRef.current, layoutHeightRef.current),
+      animated: false,
+    });
+  }, []);
+  const handleScroll = useCallback((event: NativeSyntheticEvent<NativeScrollEvent>): void => {
+    if (pendingRestoreRef.current) return;
+    scrollOffsetRef.current = event.nativeEvent.contentOffset.y;
+    notifyRef.current.onScrollOffsetChange?.(scrollOffsetRef.current);
+  }, []);
+  const handleScrollBeginDrag = useCallback((): void => {
+    pendingRestoreRef.current = false;
+  }, []);
+  useEffect(
+    () => () => {
+      notifyRef.current.onScrollOffsetChange?.(scrollOffsetRef.current);
+    },
+    [],
+  );
 
   const visible = useMemo(() => searchTasks(tasks, query), [tasks, query]);
   const sections = useMemo(() => groupTasks(visible, todayKey), [visible, todayKey]);
@@ -333,7 +394,7 @@ export function PlannerScreen({
           <Search size={19} color={theme.faint} strokeWidth={2} />
           <TextInput
             value={query}
-            onChangeText={setQuery}
+            onChangeText={changeQuery}
             placeholder="جست‌وجو در برنامه‌ها…"
             placeholderTextColor={theme.faint}
             returnKeyType="search"
@@ -343,7 +404,7 @@ export function PlannerScreen({
             <Pressable
               accessibilityRole="button"
               accessibilityLabel="پاک کردن جست‌وجو"
-              onPress={() => setQuery('')}
+              onPress={() => changeQuery('')}
               style={styles.clearButton}
             >
               <X size={19} color={theme.muted} strokeWidth={2.2} />
@@ -352,7 +413,22 @@ export function PlannerScreen({
         </View>
       </FadeRise>
 
-      <ScrollView contentContainerStyle={styles.listContent} showsVerticalScrollIndicator={false}>
+      <ScrollView
+        ref={scrollRef}
+        contentContainerStyle={styles.listContent}
+        showsVerticalScrollIndicator={false}
+        scrollEventThrottle={16}
+        onScroll={handleScroll}
+        onScrollBeginDrag={handleScrollBeginDrag}
+        onLayout={(event) => {
+          layoutHeightRef.current = event.nativeEvent.layout.height;
+          tryRestoreScroll();
+        }}
+        onContentSizeChange={(_width, height) => {
+          contentHeightRef.current = height;
+          tryRestoreScroll();
+        }}
+      >
         {sections.map((section, sectionIndex) => (
           <View key={section.id} style={styles.section}>
             <FadeRise
@@ -397,7 +473,7 @@ export function PlannerScreen({
               <>
                 <Text style={styles.emptyTitle}>برنامه‌ای پیدا نشد</Text>
                 {searching ? (
-                  <AnimatedPressable onPress={() => setQuery('')} style={styles.clearFiltersButton} innerStyle={styles.clearFiltersButtonInner}>
+                  <AnimatedPressable onPress={() => changeQuery('')} style={styles.clearFiltersButton} innerStyle={styles.clearFiltersButtonInner}>
                     <Text style={styles.clearFiltersText}>پاک کردن جست‌وجو</Text>
                   </AnimatedPressable>
                 ) : null}
@@ -416,7 +492,7 @@ export function PlannerScreen({
       <ConfirmSheet
         visible={pendingDelete !== null}
         title="حذف برنامه"
-        message={pendingDelete ? `«${pendingDelete.title}» حذف شود؟` : ''}
+        message={pendingDelete ? `«${ltrRun(pendingDelete.title)}» حذف شود؟` : ''}
         confirmLabel="حذف"
         onConfirm={() => {
           if (pendingDelete) onDeleteTask(pendingDelete);
