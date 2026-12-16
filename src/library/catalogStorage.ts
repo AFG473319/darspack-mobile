@@ -3,30 +3,51 @@
 // as an empty library with status 'missing'; corrupt data, slot
 // read failures and backup recovery are reported explicitly rather
 // than masquerading as an authoritative empty library. A corrupt
-// primary copy is quarantined verbatim (once) before falling back
-// to the backup slot.
+// slot copy is quarantined verbatim before falling back to the
+// other slot, and a slot is only refilled from the winning copy
+// when its corrupt contents were preserved (or it was readable and
+// known to be missing or older).
 //
-// Every save writes the same generation-tagged payload to the
-// primary and backup slots, so a save whose primary write fails but
-// whose backup write succeeds is still the newest copy on the next
-// load. The tag sits beside the legacy { files, nextId } fields:
-// payloads written before tagging existed still parse (they count
-// as generation 0) and older builds can still read tagged payloads.
-// On load the newest valid copy wins, and a slot known to hold
-// missing, corrupt or older-generation data is refilled from the
-// winning copy on a best-effort basis. A slot whose read failed is
-// never overwritten blindly, since the unreadable copy may be the
-// newer one.
+// Every save writes the same generation-tagged, checksum-bearing
+// payload to the primary and backup slots, so a save whose primary
+// write fails but whose backup write succeeds is still the newest
+// copy on the next load. The tags sit beside the legacy
+// { files, nextId } fields: payloads written before tagging existed
+// still parse (generation 0, no checksum), and older builds can
+// still read tagged payloads. On load the newest valid copy wins;
+// at equal generation a checksum-valid copy outranks an untagged
+// one, and the primary wins a remaining tie. A payload whose
+// checksum is present but does not match its contents is treated
+// as corrupt, so valid-JSON damage cannot win by generation and
+// cannot be propagated into the other slot by a later save.
 //
 // Saves reject on failure so callers can surface a failed save
 // instead of believing the catalog was stored; saveCatalogDetailed
-// reports the same outcome without throwing.
+// reports the same outcome without throwing. Load state is kept
+// for the session: a slot that could not be read at load is
+// re-read before the next save and is never overwritten blindly,
+// and a save is refused outright when that re-read shows a newer
+// generation than the loaded copy (the unread slot may hold
+// records the loaded copy does not know). Generations are issued
+// in-process monotonically seeded from the loaded slots, so a
+// later save always out-ranks every payload already on disk even
+// within one wall-clock millisecond or after the clock moves
+// backwards, without re-reading both slots on every save.
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { parseCatalogDetailed, type Catalog } from './catalog';
+import { parseCatalogRaw, type Catalog } from './catalog';
 
 export const CATALOG_KEY = 'darspack.catalog.v1';
 export const CATALOG_BACKUP_KEY = 'darspack.catalog.v1.backup';
 export const CATALOG_CORRUPT_KEY = 'darspack.catalog.v1.corrupt';
+export const CATALOG_BACKUP_CORRUPT_KEY = 'darspack.catalog.v1.backup.corrupt';
+
+/**
+ * Hard ceiling for one stored catalog payload. Payloads in either
+ * slot above this size are treated as corrupt on load and refused
+ * on save, so a damaged or runaway value can neither be parsed as
+ * the library nor amplified into both slots.
+ */
+export const MAX_CATALOG_PAYLOAD_CHARS = 16 * 1024 * 1024;
 
 /** No stored value in either slot: a legitimately empty library. */
 export type CatalogLoadStatus = 'ok' | 'missing' | 'corrupt' | 'read-failed';
@@ -36,12 +57,30 @@ export type CatalogLoadSource = 'primary' | 'backup' | 'none';
 export interface LoadedCatalog {
   catalog: Catalog;
   /**
-   * True when the primary slot held present-but-unparseable data.
+   * True when the primary slot held present-but-unusable data.
    * When no valid copy could be loaded at all, true when a slot
-   * held present-but-unparseable data.
+   * held present-but-unusable data.
    */
   corrupt: boolean;
+  /** True when the primary slot held present-but-unusable data. */
+  primaryCorrupt: boolean;
+  /** True when the backup slot held present-but-unusable data. */
+  backupCorrupt: boolean;
+  /**
+   * True when the chosen copy needed repair at load (a duplicate-id
+   * record kept under a fresh id, or a duplicate stored name
+   * regenerated). The repaired records are included in `catalog`.
+   */
+  repaired: boolean;
+  /**
+   * True when both slots held valid copies at the same generation
+   * and trust level with different contents: neither copy can be
+   * shown newer, so the loaded catalog is not a safe basis for
+   * treating any stored file as unreferenced.
+   */
+  slotsDisagree: boolean;
   recoveredFromBackup: boolean;
+  /** True when a corrupt slot copy was newly quarantined by this load. */
   quarantined: boolean;
   /** 'ok' when a valid copy was loaded, from whichever slot. */
   status: CatalogLoadStatus;
@@ -70,6 +109,10 @@ export interface SaveCatalogResult {
 }
 
 const GENERATION_FIELD = 'storageGen';
+const CHECKSUM_FIELD = 'storageChecksum';
+
+const NEWER_COPY_ERROR =
+  'A newer catalog copy appeared in a slot that could not be read at load; refusing to overwrite it.';
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -81,6 +124,31 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function emptyCatalog(): Catalog {
   return { files: [], nextId: 1 };
+}
+
+function fnv1a32(text: string, seed: number): number {
+  let hash = seed;
+  for (let i = 0; i < text.length; i += 1) {
+    hash ^= text.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return hash >>> 0;
+}
+
+/**
+ * Content checksum of a payload core, two independent FNV-1a
+ * hashes rendered as hex. This detects accidental damage (bit
+ * flips, truncation that still parses, overwritten fields) in a
+ * slot; it is not a signature and does not authenticate the data.
+ */
+function catalogChecksum(core: string): string {
+  const a = fnv1a32(core, 0x811c9dc5).toString(16).padStart(8, '0');
+  const b = fnv1a32(core, 0x9e3779b9).toString(16).padStart(8, '0');
+  return a + b;
+}
+
+function payloadCore(files: unknown, nextId: unknown, generation: number): string {
+  return JSON.stringify({ files, nextId, [GENERATION_FIELD]: generation });
 }
 
 /** Generation tag of a stored payload; untagged legacy payloads count as 0. */
@@ -97,8 +165,33 @@ function extractGeneration(text: string): number {
   return 0;
 }
 
+/**
+ * Checksum state of a decoded payload: 'valid' (present and matches
+ * the contents), 'mismatch' (present but wrong — the payload is
+ * damaged), or 'absent' (written before checksums existed).
+ */
+function checksumState(raw: unknown, generation: number): 'valid' | 'mismatch' | 'absent' {
+  if (!isRecord(raw)) return 'absent';
+  const sum = raw[CHECKSUM_FIELD];
+  if (typeof sum !== 'string') return 'absent';
+  return catalogChecksum(payloadCore(raw.files, raw.nextId, generation)) === sum ? 'valid' : 'mismatch';
+}
+
+function generationOfValue(raw: unknown): number {
+  if (!isRecord(raw)) return 0;
+  const gen = raw[GENERATION_FIELD];
+  return typeof gen === 'number' && Number.isFinite(gen) ? Math.max(0, Math.trunc(gen)) : 0;
+}
+
 function encodeCatalogPayload(catalog: Catalog, generation: number): string {
-  return JSON.stringify({ files: catalog.files, nextId: catalog.nextId, [GENERATION_FIELD]: generation });
+  const core = payloadCore(catalog.files, catalog.nextId, generation);
+  const sum = catalogChecksum(core);
+  return JSON.stringify({
+    files: catalog.files,
+    nextId: catalog.nextId,
+    [GENERATION_FIELD]: generation,
+    [CHECKSUM_FIELD]: sum,
+  });
 }
 
 interface SlotRead {
@@ -119,31 +212,101 @@ async function readSlot(key: string): Promise<SlotRead> {
 
 interface SlotData {
   read: SlotRead;
-  /** A present value that does not parse as a catalog. */
+  /** A present value that does not parse as a catalog (or fails its checksum). */
   corrupt: boolean;
   /** A present value that parses as a catalog. */
   valid: boolean;
   /** Generation tag when valid (0 for legacy payloads), otherwise null. */
   generation: number | null;
+  /** True when the payload carries a checksum that matches its contents. */
+  checksummed: boolean;
   catalog: Catalog;
+  repaired: boolean;
 }
 
 function decodeSlot(read: SlotRead): SlotData {
   const text = read.text;
   if (read.readFailed || !text) {
-    return { read, corrupt: false, valid: false, generation: null, catalog: emptyCatalog() };
+    return { read, corrupt: false, valid: false, generation: null, checksummed: false, catalog: emptyCatalog(), repaired: false };
   }
-  const parsed = parseCatalogDetailed(text);
-  if (parsed.corrupt) {
-    return { read, corrupt: true, valid: false, generation: null, catalog: emptyCatalog() };
+  if (text.length > MAX_CATALOG_PAYLOAD_CHARS) {
+    return { read, corrupt: true, valid: false, generation: null, checksummed: false, catalog: emptyCatalog(), repaired: false };
+  }
+  let raw: unknown;
+  try {
+    raw = JSON.parse(text);
+  } catch {
+    return { read, corrupt: true, valid: false, generation: null, checksummed: false, catalog: emptyCatalog(), repaired: false };
+  }
+  const generation = generationOfValue(raw);
+  const sumState = checksumState(raw, generation);
+  const parsed = parseCatalogRaw(raw);
+  if (parsed.corrupt || sumState === 'mismatch') {
+    return { read, corrupt: true, valid: false, generation: null, checksummed: false, catalog: emptyCatalog(), repaired: false };
   }
   return {
     read,
     corrupt: false,
     valid: true,
-    generation: extractGeneration(text),
+    generation,
+    checksummed: sumState === 'valid',
     catalog: parsed.catalog,
+    repaired: parsed.repaired,
   };
+}
+
+/** True when `candidate` should lose to `chosen` on generation/trust alone. */
+function isOlder(candidate: SlotData, chosen: SlotData): boolean {
+  if (!candidate.valid) return true;
+  const candidateGen = candidate.generation ?? 0;
+  const chosenGen = chosen.generation ?? 0;
+  if (candidateGen !== chosenGen) return candidateGen < chosenGen;
+  return !candidate.checksummed && chosen.checksummed;
+}
+
+/**
+ * Preserve one corrupt slot's text in its quarantine key. Returns
+ * true when the text is preserved after the call (already stored
+ * verbatim, or written now), false when preservation failed — in
+ * which case the caller must not overwrite the corrupt slot.
+ * A distinct later corruption replaces the preserved copy: the
+ * newest unreadable payload is the one worth keeping.
+ */
+async function quarantineSlot(text: string, corruptKey: string): Promise<'written' | 'already' | 'failed'> {
+  try {
+    const existing = await AsyncStorage.getItem(corruptKey);
+    if (existing === text) return 'already';
+    await AsyncStorage.setItem(corruptKey, text);
+    return 'written';
+  } catch {
+    return 'failed';
+  }
+}
+
+// Session load state (see the module header). `protected*` slots
+// could not be read at load; their contents are unknown and may be
+// newer than the loaded copy, so saves re-read them first and
+// never write them blindly. `trustedGeneration` is the newest
+// generation this session has loaded or issued itself.
+let sessionLoaded = false;
+let protectedPrimary = false;
+let protectedBackup = false;
+let trustedGeneration = 0;
+let newerCopyBlocked = false;
+let newerCopyError: string | null = null;
+
+/**
+ * Drop all write protection derived from earlier slot reads. For
+ * the explicit user-confirmed path that discards an unreadable
+ * catalog and starts over: after this call the next save writes
+ * both slots again. Loads and saves in the normal flow never call
+ * this.
+ */
+export function clearCatalogWriteProtection(): void {
+  protectedPrimary = false;
+  protectedBackup = false;
+  newerCopyBlocked = false;
+  newerCopyError = null;
 }
 
 export async function loadCatalogDetailed(): Promise<LoadedCatalog> {
@@ -160,9 +323,11 @@ export async function loadCatalogDetailed(): Promise<LoadedCatalog> {
   let source: CatalogLoadSource = 'none';
   let chosen: SlotData | null = null;
   if (primary.valid && backup.valid) {
-    // Ties go to the primary: a normal save writes one payload to
-    // both slots, so equal generations mean equal data.
-    if ((backup.generation ?? 0) > (primary.generation ?? 0)) {
+    // Newest generation wins; at equal generation a
+    // checksum-valid copy outranks an untagged one; a remaining
+    // tie goes to the primary (a normal save writes one payload
+    // to both slots, so equal tags mean equal data).
+    if (isOlder(primary, backup)) {
       source = 'backup';
       chosen = backup;
     } else {
@@ -177,32 +342,42 @@ export async function loadCatalogDetailed(): Promise<LoadedCatalog> {
     chosen = backup;
   }
 
-  // Preserve the unreadable primary copy for inspection, without ever
-  // overwriting a quarantine saved by an earlier load.
+  const slotsDisagree =
+    primary.valid &&
+    backup.valid &&
+    (primary.generation ?? 0) === (backup.generation ?? 0) &&
+    primary.checksummed === backup.checksummed &&
+    JSON.stringify(primary.catalog) !== JSON.stringify(backup.catalog);
+
+  // Preserve each unreadable slot copy for inspection. A corrupt
+  // slot is only refilled from the winning copy below when its
+  // contents were preserved here.
   let quarantined = false;
+  let primaryPreserved = !primary.corrupt;
+  let backupPreserved = !backup.corrupt;
   const primaryText = primaryRead.text;
   if (primary.corrupt && primaryText) {
-    try {
-      const existing = await AsyncStorage.getItem(CATALOG_CORRUPT_KEY);
-      if (!existing) {
-        await AsyncStorage.setItem(CATALOG_CORRUPT_KEY, primaryText);
-        quarantined = true;
-      }
-    } catch {
-      // Quarantine is best-effort; the backup fallback below still runs.
-    }
+    const outcome = await quarantineSlot(primaryText, CATALOG_CORRUPT_KEY);
+    primaryPreserved = outcome !== 'failed';
+    quarantined = quarantined || outcome === 'written';
+  }
+  const backupText = backupRead.text;
+  if (backup.corrupt && backupText) {
+    const outcome = await quarantineSlot(backupText, CATALOG_BACKUP_CORRUPT_KEY);
+    backupPreserved = outcome !== 'failed';
+    quarantined = quarantined || outcome === 'written';
   }
 
   // Refill the losing slot from the winning copy when that slot was
-  // read successfully and is known to be missing, corrupt or older.
-  // A slot that could not be read is left alone: its unreadable
-  // content may be newer than the copy that was loaded.
+  // read successfully, is known to be missing, corrupt (and safely
+  // quarantined) or older, and is not an equal-trust divergent
+  // copy. A slot that could not be read is left alone: its
+  // unreadable content may be newer than the copy that was loaded.
   const chosenText = chosen?.read.text ?? null;
-  if (chosen && chosenText) {
+  if (chosen && chosenText && !slotsDisagree) {
     const other = source === 'primary' ? backup : primary;
-    const otherGeneration = other.generation ?? -1;
-    const chosenGeneration = chosen.generation ?? 0;
-    if (!other.read.readFailed && (!other.valid || otherGeneration < chosenGeneration)) {
+    const otherPreserved = source === 'primary' ? backupPreserved : primaryPreserved;
+    if (!other.read.readFailed && otherPreserved && isOlder(other, chosen)) {
       try {
         await AsyncStorage.setItem(other.read.key, chosenText);
       } catch {
@@ -222,9 +397,26 @@ export async function loadCatalogDetailed(): Promise<LoadedCatalog> {
         ? 'read-failed'
         : 'missing';
 
+  // Seed the session state used by saves: slot generations, which
+  // slots were unreadable, and the newest trusted generation.
+  sessionLoaded = true;
+  protectedPrimary = primaryReadFailed;
+  protectedBackup = backupReadFailed;
+  trustedGeneration = Math.max(
+    primary.valid ? primary.generation ?? 0 : 0,
+    backup.valid ? backup.generation ?? 0 : 0,
+  );
+  lastIssuedGeneration = Math.max(lastIssuedGeneration, trustedGeneration);
+  newerCopyBlocked = false;
+  newerCopyError = null;
+
   return {
     catalog: chosen ? chosen.catalog : emptyCatalog(),
     corrupt: chosen ? primary.corrupt : anyCorrupt,
+    primaryCorrupt: primary.corrupt,
+    backupCorrupt: backup.corrupt,
+    repaired: chosen ? chosen.repaired : primary.repaired || backup.repaired,
+    slotsDisagree,
     recoveredFromBackup: source === 'backup',
     quarantined,
     status,
@@ -253,46 +445,145 @@ function nextGeneration(existingMax: number): number {
   return generation;
 }
 
-async function existingMaxGeneration(): Promise<number> {
-  const [primaryRead, backupRead] = await Promise.all([
-    readSlot(CATALOG_KEY),
-    readSlot(CATALOG_BACKUP_KEY),
-  ]);
-  let max = 0;
-  for (const read of [primaryRead, backupRead]) {
-    const text = read.text;
-    if (text) max = Math.max(max, extractGeneration(text));
-  }
-  return max;
-}
-
 interface SaveAttempt {
   result: SaveCatalogResult;
   firstError: unknown;
 }
 
+function blockedSaveAttempt(): SaveAttempt {
+  const error = new Error(newerCopyError ?? NEWER_COPY_ERROR);
+  return {
+    result: {
+      ok: false,
+      generation: lastIssuedGeneration,
+      primaryWritten: false,
+      backupWritten: false,
+      error: error.message,
+    },
+    firstError: error,
+  };
+}
+
 async function saveCatalogAttempt(catalog: Catalog): Promise<SaveAttempt> {
-  const generation = nextGeneration(await existingMaxGeneration());
-  const text = encodeCatalogPayload(catalog, generation);
-  let primaryWritten = false;
-  let backupWritten = false;
+  if (newerCopyBlocked) return blockedSaveAttempt();
+
+  let baseMax = trustedGeneration;
+  const skipPrimary = { value: false };
+  const skipBackup = { value: false };
   let firstError: unknown = null;
   let hasError = false;
-  try {
-    await AsyncStorage.setItem(CATALOG_KEY, text);
-    primaryWritten = true;
-  } catch (error) {
-    hasError = true;
-    firstError = error;
-  }
-  try {
-    await AsyncStorage.setItem(CATALOG_BACKUP_KEY, text);
-    backupWritten = true;
-  } catch (error) {
+  const noteError = (error: unknown): void => {
     if (!hasError) {
       hasError = true;
       firstError = error;
     }
+  };
+
+  if (!sessionLoaded) {
+    // No load this session: read both slots to seed the
+    // generation and to learn which slots are readable at all.
+    // An unreadable slot is not written (its contents are unknown).
+    const [primaryRead, backupRead] = await Promise.all([
+      readSlot(CATALOG_KEY),
+      readSlot(CATALOG_BACKUP_KEY),
+    ]);
+    for (const [read, skip] of [
+      [primaryRead, skipPrimary],
+      [backupRead, skipBackup],
+    ] as const) {
+      if (read.readFailed) {
+        skip.value = true;
+        noteError(new Error(read.error ?? 'catalog slot unreadable'));
+      } else if (read.text) {
+        baseMax = Math.max(baseMax, extractGeneration(read.text));
+      }
+    }
+    protectedPrimary = skipPrimary.value;
+    protectedBackup = skipBackup.value;
+    trustedGeneration = Math.max(trustedGeneration, baseMax);
+    sessionLoaded = true;
+  } else {
+    // Slots read cleanly at load are rewritten from session state
+    // without re-reading them (this session is the only writer).
+    // Slots that were unreadable at load are re-read now: still
+    // unreadable stays unwritten; readable and not newer becomes
+    // writable; readable and newer refuses the whole save, since
+    // the in-memory catalog predates that copy.
+    const recheck = async (
+      key: string,
+      isProtected: () => boolean,
+      clearProtected: () => void,
+      skip: { value: boolean },
+    ): Promise<boolean> => {
+      if (!isProtected()) return true;
+      const read = await readSlot(key);
+      if (read.readFailed || (read.text !== null && read.text.length > MAX_CATALOG_PAYLOAD_CHARS)) {
+        skip.value = true;
+        noteError(new Error(read.error ?? 'catalog slot unreadable'));
+        return true;
+      }
+      const slotGeneration = read.text ? extractGeneration(read.text) : 0;
+      if (read.text && slotGeneration > Math.max(trustedGeneration, lastIssuedGeneration)) {
+        trustedGeneration = slotGeneration;
+        lastIssuedGeneration = Math.max(lastIssuedGeneration, slotGeneration);
+        newerCopyBlocked = true;
+        newerCopyError = NEWER_COPY_ERROR;
+        return false;
+      }
+      clearProtected();
+      baseMax = Math.max(baseMax, slotGeneration);
+      return true;
+    };
+    const primaryOk = await recheck(
+      CATALOG_KEY,
+      () => protectedPrimary,
+      () => {
+        protectedPrimary = false;
+      },
+      skipPrimary,
+    );
+    if (!primaryOk) return blockedSaveAttempt();
+    const backupOk = await recheck(
+      CATALOG_BACKUP_KEY,
+      () => protectedBackup,
+      () => {
+        protectedBackup = false;
+      },
+      skipBackup,
+    );
+    if (!backupOk) return blockedSaveAttempt();
+  }
+
+  const generation = nextGeneration(baseMax);
+  const text = encodeCatalogPayload(catalog, generation);
+  if (text.length > MAX_CATALOG_PAYLOAD_CHARS) {
+    noteError(new Error('catalog payload exceeds the size limit'));
+    return {
+      result: { ok: false, generation, primaryWritten: false, backupWritten: false, error: errorMessage(firstError) },
+      firstError,
+    };
+  }
+
+  let primaryWritten = false;
+  let backupWritten = false;
+  if (!skipPrimary.value) {
+    try {
+      await AsyncStorage.setItem(CATALOG_KEY, text);
+      primaryWritten = true;
+    } catch (error) {
+      noteError(error);
+    }
+  }
+  if (!skipBackup.value) {
+    try {
+      await AsyncStorage.setItem(CATALOG_BACKUP_KEY, text);
+      backupWritten = true;
+    } catch (error) {
+      noteError(error);
+    }
+  }
+  if (primaryWritten || backupWritten) {
+    trustedGeneration = Math.max(trustedGeneration, generation);
   }
   return {
     result: {

@@ -10,9 +10,12 @@ vi.mock('@react-native-async-storage/async-storage', () => ({ default: storageMo
 
 import { parseCatalog, serializeCatalog, type Catalog } from './catalog';
 import {
+  CATALOG_BACKUP_CORRUPT_KEY,
   CATALOG_BACKUP_KEY,
   CATALOG_CORRUPT_KEY,
   CATALOG_KEY,
+  MAX_CATALOG_PAYLOAD_CHARS,
+  clearCatalogWriteProtection,
   loadCatalog,
   loadCatalogDetailed,
   saveCatalog,
@@ -83,6 +86,7 @@ describe('catalog storage keys', () => {
     expect(CATALOG_KEY).toBe('darspack.catalog.v1');
     expect(CATALOG_BACKUP_KEY).toBe('darspack.catalog.v1.backup');
     expect(CATALOG_CORRUPT_KEY).toBe('darspack.catalog.v1.corrupt');
+    expect(CATALOG_BACKUP_CORRUPT_KEY).toBe('darspack.catalog.v1.backup.corrupt');
   });
 });
 
@@ -93,6 +97,10 @@ describe('loadCatalogDetailed', () => {
     expect(loaded).toEqual({
       catalog: sampleCatalog,
       corrupt: false,
+      primaryCorrupt: false,
+      backupCorrupt: false,
+      repaired: false,
+      slotsDisagree: false,
       recoveredFromBackup: false,
       quarantined: false,
       status: 'ok',
@@ -111,6 +119,10 @@ describe('loadCatalogDetailed', () => {
     expect(loaded).toEqual({
       catalog: { files: [], nextId: 1 },
       corrupt: false,
+      primaryCorrupt: false,
+      backupCorrupt: false,
+      repaired: false,
+      slotsDisagree: false,
       recoveredFromBackup: false,
       quarantined: false,
       status: 'missing',
@@ -123,7 +135,7 @@ describe('loadCatalogDetailed', () => {
     });
   });
 
-  it('quarantines a corrupt primary once and recovers the backup', async () => {
+  it('quarantines a corrupt primary and recovers the backup', async () => {
     const raw = 'not json {{';
     store.set(CATALOG_KEY, raw);
     store.set(CATALOG_BACKUP_KEY, serializeCatalog(sampleCatalog));
@@ -132,6 +144,10 @@ describe('loadCatalogDetailed', () => {
     expect(loaded).toEqual({
       catalog: sampleCatalog,
       corrupt: true,
+      primaryCorrupt: true,
+      backupCorrupt: false,
+      repaired: false,
+      slotsDisagree: false,
       recoveredFromBackup: true,
       quarantined: true,
       status: 'ok',
@@ -146,18 +162,60 @@ describe('loadCatalogDetailed', () => {
     // The losing primary slot is refilled from the recovered copy.
     expect(store.get(CATALOG_KEY)).toBe(serializeCatalog(sampleCatalog));
 
-    // A later load must not overwrite the preserved copy.
+    // A later, distinct corruption of the refilled slot is
+    // quarantined too (the newest unreadable payload replaces the
+    // preserved copy), and the slot is refilled again.
     store.set(CATALOG_KEY, 'a different corrupt value');
     const reloaded = await loadCatalogDetailed();
     expect(reloaded.catalog).toEqual(sampleCatalog);
     expect(reloaded.corrupt).toBe(true);
     expect(reloaded.recoveredFromBackup).toBe(true);
-    expect(reloaded.quarantined).toBe(false);
-    expect(store.get(CATALOG_CORRUPT_KEY)).toBe(raw);
+    expect(reloaded.quarantined).toBe(true);
+    expect(store.get(CATALOG_CORRUPT_KEY)).toBe('a different corrupt value');
+    expect(store.get(CATALOG_KEY)).toBe(serializeCatalog(sampleCatalog));
     const quarantineWrites = storageMocks.setItem.mock.calls.filter(
       (call) => call[0] === CATALOG_CORRUPT_KEY,
     );
-    expect(quarantineWrites).toHaveLength(1);
+    expect(quarantineWrites).toHaveLength(2);
+  });
+
+  it('a load that finds the same corrupt text already quarantined does not rewrite it', async () => {
+    store.set(CATALOG_KEY, 'still bad');
+    store.set(CATALOG_CORRUPT_KEY, 'still bad');
+    store.set(CATALOG_BACKUP_KEY, serializeCatalog(sampleCatalog));
+    const loaded = await loadCatalogDetailed();
+    expect(loaded.catalog).toEqual(sampleCatalog);
+    expect(loaded.quarantined).toBe(false);
+    // Preserved already, so the refill still happens.
+    expect(store.get(CATALOG_KEY)).toBe(serializeCatalog(sampleCatalog));
+  });
+
+  it('quarantines a corrupt backup and refills it from the primary', async () => {
+    store.set(CATALOG_KEY, serializeCatalog(sampleCatalog));
+    store.set(CATALOG_BACKUP_KEY, 'junk backup');
+    const loaded = await loadCatalogDetailed();
+    expect(loaded.catalog).toEqual(sampleCatalog);
+    expect(loaded.source).toBe('primary');
+    expect(loaded.backupCorrupt).toBe(true);
+    expect(loaded.corrupt).toBe(false);
+    expect(loaded.quarantined).toBe(true);
+    expect(store.get(CATALOG_BACKUP_CORRUPT_KEY)).toBe('junk backup');
+    expect(store.get(CATALOG_BACKUP_KEY)).toBe(serializeCatalog(sampleCatalog));
+  });
+
+  it('does not refill a corrupt slot when quarantining it failed', async () => {
+    store.set(CATALOG_KEY, 'bad primary');
+    store.set(CATALOG_BACKUP_KEY, serializeCatalog(sampleCatalog));
+    storageMocks.setItem.mockImplementation(async (key, value) => {
+      if (key === CATALOG_CORRUPT_KEY) throw new Error('quarantine full');
+      store.set(key, value);
+    });
+    const loaded = await loadCatalogDetailed();
+    expect(loaded.catalog).toEqual(sampleCatalog);
+    expect(loaded.primaryCorrupt).toBe(true);
+    expect(loaded.quarantined).toBe(false);
+    // The corrupt slot keeps its contents: no blind overwrite.
+    expect(store.get(CATALOG_KEY)).toBe('bad primary');
   });
 
   it('reports corruption without fabricating a catalog when there is no usable backup', async () => {
@@ -166,6 +224,10 @@ describe('loadCatalogDetailed', () => {
     expect(loaded).toEqual({
       catalog: { files: [], nextId: 1 },
       corrupt: true,
+      primaryCorrupt: true,
+      backupCorrupt: false,
+      repaired: false,
+      slotsDisagree: false,
       recoveredFromBackup: false,
       quarantined: true,
       status: 'corrupt',
@@ -190,6 +252,21 @@ describe('loadCatalogDetailed', () => {
     expect(loaded.generation).toBeNull();
     expect(loaded.recoveredFromBackup).toBe(false);
     expect(loaded.quarantined).toBe(true);
+    expect(loaded.primaryCorrupt).toBe(true);
+    expect(loaded.backupCorrupt).toBe(true);
+    expect(store.get(CATALOG_CORRUPT_KEY)).toBe('not json');
+    expect(store.get(CATALOG_BACKUP_CORRUPT_KEY)).toBe('also not json');
+  });
+
+  it('reports slotsDisagree for divergent equal-generation copies', async () => {
+    store.set(CATALOG_KEY, tagged(sampleCatalog, 200));
+    store.set(CATALOG_BACKUP_KEY, tagged(otherCatalog, 200));
+    const loaded = await loadCatalogDetailed();
+    // Tie still goes to the primary, but the disagreement is reported
+    // and neither slot is refilled over the other.
+    expect(loaded.catalog).toEqual(sampleCatalog);
+    expect(loaded.slotsDisagree).toBe(true);
+    expect(store.get(CATALOG_BACKUP_KEY)).toBe(tagged(otherCatalog, 200));
   });
 
   it('loadCatalog returns the recovered catalog through the detailed loader', async () => {
@@ -203,6 +280,10 @@ describe('loadCatalogDetailed', () => {
     await expect(loadCatalogDetailed()).resolves.toEqual({
       catalog: { files: [], nextId: 1 },
       corrupt: false,
+      primaryCorrupt: false,
+      backupCorrupt: false,
+      repaired: false,
+      slotsDisagree: false,
       recoveredFromBackup: false,
       quarantined: false,
       status: 'read-failed',
@@ -435,6 +516,8 @@ describe('saveCatalog', () => {
 
   it('outranks an already stored payload with a far-future generation', async () => {
     store.set(CATALOG_KEY, tagged(sampleCatalog, 9999999999999));
+    // A load seeds the session generation state from the stored slots.
+    await loadCatalogDetailed();
     const clock = vi.spyOn(Date, 'now').mockReturnValue(1000);
     try {
       await saveCatalog(otherCatalog);
@@ -466,5 +549,140 @@ describe('saveCatalog', () => {
     } finally {
       clock.mockRestore();
     }
+  });
+
+  it('writes a checksum that detects valid-JSON damage to a slot', async () => {
+    await saveCatalog(sampleCatalog);
+    const goodText = store.get(CATALOG_KEY);
+    const raw = JSON.parse(goodText ?? '{}') as { files: Array<{ name: string }> };
+    raw.files[0]!.name = 'tampered.pdf';
+    store.set(CATALOG_KEY, JSON.stringify(raw));
+
+    const loaded = await loadCatalogDetailed();
+    // The damaged primary is corrupt despite valid JSON and a valid
+    // generation; the intact backup wins and the primary is refilled
+    // from it (after quarantine), never the other way round.
+    expect(loaded.catalog).toEqual(sampleCatalog);
+    expect(loaded.source).toBe('backup');
+    expect(loaded.primaryCorrupt).toBe(true);
+    expect(loaded.corrupt).toBe(true);
+    expect(store.get(CATALOG_KEY)).toBe(store.get(CATALOG_BACKUP_KEY));
+    expect(store.get(CATALOG_CORRUPT_KEY)).toContain('tampered.pdf');
+  });
+
+  it('prefers a checksum-valid copy over an untagged copy at the same generation', async () => {
+    await saveCatalog(otherCatalog);
+    const generation = generationOf(store.get(CATALOG_BACKUP_KEY));
+    store.set(CATALOG_KEY, tagged(sampleCatalog, generation));
+    const loaded = await loadCatalogDetailed();
+    expect(loaded.catalog).toEqual(otherCatalog);
+    expect(loaded.source).toBe('backup');
+    expect(loaded.slotsDisagree).toBe(false);
+  });
+
+  it('refuses to overwrite a slot that was unreadable at load and is now newer', async () => {
+    await saveCatalog(sampleCatalog);
+    const firstGeneration = generationOf(store.get(CATALOG_BACKUP_KEY));
+
+    // Load with the primary unreadable: the backup (generation
+    // `firstGeneration`) is the loaded copy.
+    storageMocks.getItem.mockImplementation(async (key) => {
+      if (key === CATALOG_KEY) throw new Error('primary unreadable');
+      return store.get(key) ?? null;
+    });
+    const loaded = await loadCatalogDetailed();
+    expect(loaded.catalog).toEqual(sampleCatalog);
+    expect(loaded.primaryReadFailed).toBe(true);
+
+    // The primary becomes readable again, holding a newer generation
+    // than anything this session loaded or issued.
+    storageMocks.getItem.mockImplementation(async (key) => store.get(key) ?? null);
+    const newerText = tagged(otherCatalog, firstGeneration + 60000);
+    store.set(CATALOG_KEY, newerText);
+    const backupBefore = store.get(CATALOG_BACKUP_KEY);
+
+    await expect(saveCatalog(sampleCatalog)).rejects.toThrow(/newer catalog copy/);
+    // Neither slot was written.
+    expect(store.get(CATALOG_KEY)).toBe(newerText);
+    expect(store.get(CATALOG_BACKUP_KEY)).toBe(backupBefore);
+
+    // An explicit reload adopts the newer copy and re-enables saves.
+    const reloaded = await loadCatalogDetailed();
+    expect(reloaded.catalog).toEqual(otherCatalog);
+    await expect(saveCatalog(sampleCatalog)).resolves.toBeUndefined();
+    expect(parseCatalog(store.get(CATALOG_KEY))).toEqual(sampleCatalog);
+  });
+
+  it('skips a still-unreadable slot on save and writes the other slot', async () => {
+    await saveCatalog(sampleCatalog);
+    const primaryBefore = store.get(CATALOG_KEY);
+
+    storageMocks.getItem.mockImplementation(async (key) => {
+      if (key === CATALOG_KEY) throw new Error('primary unreadable');
+      return store.get(key) ?? null;
+    });
+    await loadCatalogDetailed();
+    const result = await saveCatalogDetailed(otherCatalog);
+    expect(result.ok).toBe(false);
+    expect(result.primaryWritten).toBe(false);
+    expect(result.backupWritten).toBe(true);
+    expect(result.error).toBe('primary unreadable');
+    // The unread slot was preserved byte for byte.
+    expect(store.get(CATALOG_KEY)).toBe(primaryBefore);
+    expect(parseCatalog(store.get(CATALOG_BACKUP_KEY))).toEqual(otherCatalog);
+
+    // loadCatalogDetailed with the mock restored re-adopts newest state.
+    storageMocks.getItem.mockImplementation(async (key) => store.get(key) ?? null);
+    clearCatalogWriteProtection();
+    const loaded = await loadCatalogDetailed();
+    expect(loaded.catalog).toEqual(otherCatalog);
+    expect(loaded.source).toBe('backup');
+  });
+
+  it('clearCatalogWriteProtection lets an explicit fresh save write both slots', async () => {
+    await saveCatalog(sampleCatalog);
+    storageMocks.getItem.mockImplementation(async (key) => {
+      if (key === CATALOG_KEY) throw new Error('primary unreadable');
+      return store.get(key) ?? null;
+    });
+    await loadCatalogDetailed();
+    clearCatalogWriteProtection();
+    storageMocks.getItem.mockImplementation(async (key) => store.get(key) ?? null);
+    await saveCatalog(otherCatalog);
+    expect(parseCatalog(store.get(CATALOG_KEY))).toEqual(otherCatalog);
+    expect(store.get(CATALOG_KEY)).toBe(store.get(CATALOG_BACKUP_KEY));
+  });
+
+  it('refuses to save a payload above the size ceiling without writing', async () => {
+    const huge: Catalog = {
+      files: [
+        {
+          id: 1,
+          name: `${'x'.repeat(MAX_CATALOG_PAYLOAD_CHARS)}.pdf`,
+          originalName: 'huge.pdf',
+          subject: null,
+          chapter: null,
+          lesson: null,
+          kind: null,
+          size: 1,
+          available: true,
+        },
+      ],
+      nextId: 2,
+    };
+    const result = await saveCatalogDetailed(huge);
+    expect(result.ok).toBe(false);
+    expect(result.error).toContain('size limit');
+    expect(store.has(CATALOG_KEY)).toBe(false);
+    expect(store.has(CATALOG_BACKUP_KEY)).toBe(false);
+  });
+
+  it('treats an over-size stored payload as corrupt on load', async () => {
+    store.set(CATALOG_KEY, 'x'.repeat(MAX_CATALOG_PAYLOAD_CHARS + 1));
+    store.set(CATALOG_BACKUP_KEY, serializeCatalog(sampleCatalog));
+    const loaded = await loadCatalogDetailed();
+    expect(loaded.catalog).toEqual(sampleCatalog);
+    expect(loaded.primaryCorrupt).toBe(true);
+    expect(loaded.recoveredFromBackup).toBe(true);
   });
 });

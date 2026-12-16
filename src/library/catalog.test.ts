@@ -111,15 +111,16 @@ describe('parseCatalog', () => {
 
   it('flags corrupt text separately from a missing store', () => {
     const empty = { files: [], nextId: 1 };
-    expect(parseCatalogDetailed(null)).toEqual({ catalog: empty, corrupt: false });
-    expect(parseCatalogDetailed(undefined)).toEqual({ catalog: empty, corrupt: false });
-    expect(parseCatalogDetailed('')).toEqual({ catalog: empty, corrupt: false });
-    expect(parseCatalogDetailed('not json')).toEqual({ catalog: empty, corrupt: true });
-    expect(parseCatalogDetailed('{"files": 42}')).toEqual({ catalog: empty, corrupt: true });
-    expect(parseCatalogDetailed('[]')).toEqual({ catalog: empty, corrupt: true });
+    expect(parseCatalogDetailed(null)).toEqual({ catalog: empty, corrupt: false, repaired: false });
+    expect(parseCatalogDetailed(undefined)).toEqual({ catalog: empty, corrupt: false, repaired: false });
+    expect(parseCatalogDetailed('')).toEqual({ catalog: empty, corrupt: false, repaired: false });
+    expect(parseCatalogDetailed('not json')).toEqual({ catalog: empty, corrupt: true, repaired: false });
+    expect(parseCatalogDetailed('{"files": 42}')).toEqual({ catalog: empty, corrupt: true, repaired: false });
+    expect(parseCatalogDetailed('[]')).toEqual({ catalog: empty, corrupt: true, repaired: false });
     expect(parseCatalogDetailed('{"files": [], "nextId": 1}')).toEqual({
       catalog: empty,
       corrupt: false,
+      repaired: false,
     });
   });
 
@@ -162,6 +163,38 @@ describe('parseCatalog', () => {
       nextId: 4,
     }));
     expect(parsed.files.map((f) => f.storedName)).toEqual(['dup.pdf', '2-b.pdf', '3-a-b.pdf']);
+    // Regenerated names do not exist on disk, so those records must
+    // not claim availability (reconciliation confirms the rest).
+    expect(parsed.files.map((f) => f.available)).toEqual([true, false, false]);
+    expect(parseCatalogDetailed(JSON.stringify({
+      files: [
+        { id: 1, name: 'a.pdf', originalName: 'a.pdf', storedName: 'dup.pdf' },
+        { id: 2, name: 'b.pdf', originalName: 'b.pdf', storedName: 'dup.pdf' },
+      ],
+      nextId: 3,
+    })).repaired).toBe(true);
+  });
+
+  it('keeps a duplicate-id record with a different stored copy under a fresh id', () => {
+    const detailed = parseCatalogDetailed(JSON.stringify({
+      files: [
+        { id: 1, name: 'a.pdf', originalName: 'a.pdf', storedName: '1-a.pdf' },
+        { id: 1, name: 'b.pdf', originalName: 'b.pdf', storedName: '1-b.pdf' },
+        { id: 2, name: 'c.pdf', originalName: 'c.pdf', storedName: '2-c.pdf' },
+        // Same id claiming the same stored copy as the kept record:
+        // a repeated claim, dropped without losing a file.
+        { id: 1, name: 'a-again.pdf', originalName: 'a-again.pdf', storedName: '1-a.pdf' },
+      ],
+      nextId: 3,
+    }));
+    expect(detailed.corrupt).toBe(false);
+    expect(detailed.repaired).toBe(true);
+    expect(detailed.catalog.files.map((f) => [f.id, f.name, f.storedName])).toEqual([
+      [1, 'a.pdf', '1-a.pdf'],
+      [3, 'b.pdf', '1-b.pdf'],
+      [2, 'c.pdf', '2-c.pdf'],
+    ]);
+    expect(detailed.catalog.nextId).toBe(4);
   });
 
   it('serializes a normalized catalog: no duplicate ids, counter past live ids', () => {

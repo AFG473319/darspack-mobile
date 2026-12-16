@@ -45,6 +45,7 @@ import {
   appendCatalogFiles,
   normalizeCatalog,
   reserveCatalogIds,
+  serializeCatalog,
   type Catalog,
 } from './catalog';
 
@@ -232,7 +233,15 @@ export function createCatalogStore(options: CatalogStoreOptions): CatalogStore {
         listeners.delete(listener);
       };
     },
-    replace: (catalog) => apply(catalog),
+    replace: (catalog) => {
+      // Replacing with the catalog already held (the usual startup
+      // path, where reconciliation changed nothing) commits
+      // nothing: no revision bump and no rewrite of both stored
+      // slots with identical contents.
+      const next = normalizeCatalog(catalog, current.nextId);
+      if (serializeCatalog(next) === serializeCatalog(current)) return current;
+      return apply(next);
+    },
     update: (updater) => apply(updater(current)),
     mutateFiles: (mapper) => {
       const mapped = mapper(current.files);
