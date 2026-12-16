@@ -22,7 +22,8 @@ for bug diagnosis and for picking website/README images.
   contact sheet from the raw captures.
 - The workflow (`.github/workflows/screenshots.yml`) runs manually
   (`workflow_dispatch`, with an optional comma-separated scene
-  filter) and automatically on pull requests that touch UI code.
+  filter) and automatically on pull requests that touch app or
+  screenshot sources.
 
 ## Getting the images
 
