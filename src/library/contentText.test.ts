@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { zipSync, strToU8, deflateSync } from 'fflate';
 
+import { crc32 } from './backup';
 import {
   OFFICE_PART_SAMPLE_BYTES,
   createBoundedInflater,
@@ -220,6 +221,59 @@ describe('inflateCapped', () => {
   });
 });
 
+/** Minimal stored-method ZIP builder that allows duplicate entry names. */
+function storedZip(entries: Array<[string, Uint8Array]>): Uint8Array {
+  const enc = new TextEncoder();
+  const parts: Uint8Array[] = [];
+  const centrals: Uint8Array[] = [];
+  let offset = 0;
+  for (const [name, data] of entries) {
+    const nameBytes = enc.encode(name);
+    const crc = crc32(data);
+    const local = new Uint8Array(30);
+    const lv = new DataView(local.buffer);
+    lv.setUint32(0, 0x04034b50, true);
+    lv.setUint16(4, 20, true);
+    lv.setUint16(8, 0, true);
+    lv.setUint32(14, crc, true);
+    lv.setUint32(18, data.length, true);
+    lv.setUint32(22, data.length, true);
+    lv.setUint16(26, nameBytes.length, true);
+    parts.push(local, nameBytes, data);
+
+    const central = new Uint8Array(46);
+    const cv = new DataView(central.buffer);
+    cv.setUint32(0, 0x02014b50, true);
+    cv.setUint16(4, 20, true);
+    cv.setUint16(6, 20, true);
+    cv.setUint16(10, 0, true);
+    cv.setUint32(16, crc, true);
+    cv.setUint32(20, data.length, true);
+    cv.setUint32(24, data.length, true);
+    cv.setUint16(28, nameBytes.length, true);
+    cv.setUint32(42, offset, true);
+    centrals.push(central, nameBytes);
+    offset += 30 + nameBytes.length + data.length;
+  }
+  const cdOffset = offset;
+  const cdSize = centrals.reduce((sum, part) => sum + part.length, 0);
+  const eocd = new Uint8Array(22);
+  const ev = new DataView(eocd.buffer);
+  ev.setUint32(0, 0x06054b50, true);
+  ev.setUint16(8, entries.length, true);
+  ev.setUint16(10, entries.length, true);
+  ev.setUint32(12, cdSize, true);
+  ev.setUint32(16, cdOffset, true);
+  const all = [...parts, ...centrals, eocd];
+  const out = new Uint8Array(all.reduce((sum, part) => sum + part.length, 0));
+  let at = 0;
+  for (const part of all) {
+    out.set(part, at);
+    at += part.length;
+  }
+  return out;
+}
+
 describe('pdfStreamText bounds', () => {
   it('reads small content streams', () => {
     const bytes = latin1Bytes('%PDF\n1 0 obj <<>> stream\nBT (math chapter 3) Tj ET\nendstream');
@@ -257,5 +311,75 @@ describe('pdfStreamText bounds', () => {
     bytes.set(compressed, head.length);
     bytes.set(tail, head.length + compressed.length);
     expect(pdfStreamText(bytes)).toBe('');
+  });
+});
+
+describe('bounded scans on adversarial input', () => {
+  it('collects Tj text before TJ array text, each once', () => {
+    const bytes = latin1Bytes('%PDF\n1 0 obj <<>> stream\nBT [(Hello) 10 (World)] TJ (single) Tj ET\nendstream');
+    expect(pdfStreamText(bytes)).toBe('single Hello World');
+  });
+
+  it('ignores repeated stream keywords with no endstream', () => {
+    const bytes = latin1Bytes(`%PDF\n${'stream\n'.repeat(20000)}`);
+    expect(pdfStreamText(bytes)).toBe('');
+  });
+
+  it('ignores opening parens that never close or never draw', () => {
+    const noClose = latin1Bytes(`%PDF\nstream\n${'('.repeat(100000)}\nendstream`);
+    expect(pdfStreamText(noClose)).toBe('');
+    const neverDraws = latin1Bytes(`%PDF\nstream\n${'(abc) '.repeat(20000)}\nendstream`);
+    expect(pdfStreamText(neverDraws)).toBe('');
+  });
+
+  it('keeps escaped parens inside the drawn text', () => {
+    const bytes = latin1Bytes('%PDF\nstream\nBT (a \\(b\\) c) Tj ET\nendstream');
+    const text = pdfStreamText(bytes);
+    expect(text).toContain('b');
+    expect(text).toContain('c');
+  });
+
+  it('falls back to a literal title after an unterminated hex run', () => {
+    const bytes = latin1Bytes(`<< /Title <${'a'.repeat(100000)} >> << /Title (RealTitle) >>`);
+    expect(pdfTitle(bytes)).toBe('RealTitle');
+  });
+
+  it('first duplicate Office part wins and later duplicates are not read', () => {
+    const enc = new TextEncoder();
+    const zip = storedZip([
+      ['docProps/core.xml', enc.encode('<cp:coreProperties><dc:title>First</dc:title></cp:coreProperties>')],
+      ['docProps/core.xml', enc.encode('<cp:coreProperties><dc:title>Second</dc:title></cp:coreProperties>')],
+      ['word/document.xml', enc.encode('<w:document><w:p><w:t>Body</w:t></w:p></w:document>')],
+      ['word/document.xml', enc.encode('<w:document><w:p><w:t>Other</w:t></w:p></w:document>')],
+    ]);
+    const text = officeSampleText(zip, '.docx');
+    expect(text.startsWith('First')).toBe(true);
+    expect(text).toContain('Body');
+    expect(text).not.toContain('Second');
+    expect(text).not.toContain('Other');
+  });
+
+  it('queues bounded inflater pieces for large output', () => {
+    const data = strToU8('x'.repeat(600000));
+    const inflater = createBoundedInflater(data.length);
+    const out = inflater.push(deflateSync(data), true);
+    expect(inflater.exceeded).toBe(false);
+    expect(out.length).toBeGreaterThan(1);
+    for (const piece of out) expect(piece.length).toBeLessThanOrEqual(256 * 1024);
+    expect(out.reduce((sum, c) => sum + c.length, 0)).toBe(data.length);
+  });
+
+  it('strict central-directory parsing rejects a truncated directory', () => {
+    const zip = zipSync({ 'a.txt': strToU8('hello'), 'b.txt': strToU8('world') });
+    const eocd = findZipEocd(zip, 0);
+    expect(eocd).not.toBeNull();
+    if (!eocd) return;
+    expect(eocd.eocdOffset).toBe(zip.length - 22);
+    expect(eocd.commentLength).toBe(0);
+    const cd = zip.subarray(eocd.cdOffset, eocd.cdOffset + eocd.cdSize);
+    expect(parseZipCentralDirectory(cd, { strict: true })).toHaveLength(2);
+    const truncated = cd.subarray(0, 60);
+    expect(() => parseZipCentralDirectory(truncated, { strict: true })).toThrow();
+    expect(parseZipCentralDirectory(truncated)).toHaveLength(1);
   });
 });
