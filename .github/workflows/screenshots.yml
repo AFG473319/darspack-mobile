@@ -5,7 +5,7 @@ name: Screenshots
 # per deep link; CI drives it on an Android emulator and uploads
 # raw + clean PNGs as a workflow artifact (30-day retention, like
 # the APKs). Run manually any time, or automatically on pull
-# requests that touch the UI. See shots/README.md.
+# requests that touch app or screenshot sources. See shots/README.md.
 
 on:
   workflow_dispatch:
@@ -16,14 +16,13 @@ on:
         type: string
   pull_request:
     paths:
-      - 'src/ui/**'
-      - 'src/App.tsx'
-      - 'src/shots/**'
+      - 'src/**'
       - 'shots/**'
       - '.github/workflows/screenshots.yml'
       - 'app.json'
-      - 'assets/fonts/**'
+      - 'assets/**'
       - 'babel.config.js'
+      - 'plugins/**'
 
 permissions:
   contents: read
@@ -53,7 +52,7 @@ jobs:
           python-version: '3.12'
 
       - name: Install Pillow (image post-processing)
-        run: pip install --quiet pillow
+        run: pip install --quiet 'pillow==11.3.0'
 
       # GitHub's ubuntu runners already ship the Android SDK; install the
       # exact platforms/build-tools Expo SDK 58 targets (same as the APK

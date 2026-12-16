@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  egressKindForTool,
   isContentEgressTool,
   needsConfirmation,
   needsConfirmationForCall,
@@ -62,10 +63,12 @@ describe('needsConfirmationForCall', () => {
     }
   });
 
-  it('strict asks by category and does not ask for unknown tools', () => {
+  it('strict asks by category, for every egress read, and not for unknown tools', () => {
     expect(needsConfirmationForCall('strict', { name: 'update_file', args: { id: 1, subject: 'ریاضی' } }, false)).toBe(true);
-    expect(needsConfirmationForCall('strict', { name: 'search_files', args: {} }, false)).toBe(false);
-    expect(needsConfirmationForCall('strict', { name: 'read_file_text', args: { id: 1 } }, false)).toBe(false);
+    const unlocked = { metadata: true, task: true, content: true };
+    for (const name of ['search_files', 'get_file', 'list_subjects', 'get_library_stats', 'list_tasks', 'get_task', 'read_file_text', 'read_file_content']) {
+      expect(needsConfirmationForCall('strict', { name, args: {} }, unlocked)).toBe(true);
+    }
     expect(needsConfirmationForCall('strict', { name: 'no_such_tool', args: {} }, false)).toBe(false);
   });
 
@@ -106,10 +109,30 @@ describe('needsConfirmationForCall', () => {
     expect(needsConfirmationForCall('auto', { name: 'read_file_content', args: { id: 1 } }, true)).toBe(false);
   });
 
-  it('auto does not ask for unknown tools or plain reads', () => {
+  it('auto asks for the first egress read of each kind only', () => {
     expect(needsConfirmationForCall('auto', { name: 'no_such_tool', args: {} }, false)).toBe(false);
-    expect(needsConfirmationForCall('auto', { name: 'search_files', args: {} }, false)).toBe(false);
-    expect(needsConfirmationForCall('auto', { name: 'get_file', args: { id: 1 } }, false)).toBe(false);
+    const none = { metadata: false, task: false, content: false };
+    expect(needsConfirmationForCall('auto', { name: 'search_files', args: {} }, none)).toBe(true);
+    expect(needsConfirmationForCall('auto', { name: 'get_file', args: { id: 1 } }, none)).toBe(true);
+    expect(needsConfirmationForCall('auto', { name: 'list_tasks', args: {} }, none)).toBe(true);
+    expect(needsConfirmationForCall('auto', { name: 'get_task', args: { id: 1 } }, none)).toBe(true);
+    const metadataDone = { metadata: true, task: false, content: false };
+    expect(needsConfirmationForCall('auto', { name: 'search_files', args: {} }, metadataDone)).toBe(false);
+    expect(needsConfirmationForCall('auto', { name: 'list_tasks', args: {} }, metadataDone)).toBe(true);
+    expect(needsConfirmationForCall('auto', { name: 'read_file_text', args: { id: 1 } }, metadataDone)).toBe(true);
+    // The legacy boolean form unlocks content only.
+    expect(needsConfirmationForCall('auto', { name: 'search_files', args: {} }, true)).toBe(true);
+  });
+
+  it('maps egress tools to their kinds', () => {
+    expect(egressKindForTool('read_file_text')).toBe('content');
+    expect(egressKindForTool('read_file_content')).toBe('content');
+    expect(egressKindForTool('list_tasks')).toBe('task');
+    expect(egressKindForTool('get_task')).toBe('task');
+    expect(egressKindForTool('search_files')).toBe('metadata');
+    expect(egressKindForTool('get_library_stats')).toBe('metadata');
+    expect(egressKindForTool('update_file')).toBeNull();
+    expect(egressKindForTool('no_such_tool')).toBeNull();
   });
 });
 

@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { originalNameOfRecord, recordNameFrom, storedNameFor } from './filenames';
 import { planSync } from './syncPlan';
@@ -12,6 +12,7 @@ import {
   SYNC_MANIFEST_TIMEOUT_MS,
   SYNC_TRANSFER_TIMEOUT_MS,
   SyncError,
+  clearSyncPinTransportCache,
   downloadRemoteFile,
   downloadRemoteFileToSink,
   fetchManifest,
@@ -31,6 +32,10 @@ import {
   type SyncFetch,
   type SyncFetchResponse,
 } from './syncClient';
+
+beforeEach(() => {
+  clearSyncPinTransportCache();
+});
 
 const SHA_A = 'a'.repeat(64);
 const SHA_B = 'b'.repeat(64);
@@ -153,26 +158,37 @@ describe('local sync addresses', () => {
     }
   });
 
-  it('classifies localhost, .local, and single-label hosts as local', () => {
+  it('classifies localhost and LAN-suffix names as local, but not single-label or public names', () => {
     expect(isPrivateOrLocalHost('localhost')).toBe(true);
     expect(isPrivateOrLocalHost('LOCALHOST')).toBe(true);
     expect(isPrivateOrLocalHost('printer.local')).toBe(true);
-    expect(isPrivateOrLocalHost('my-pc')).toBe(true);
-    expect(isPrivateOrLocalHost('desktop')).toBe(true);
+    expect(isPrivateOrLocalHost('desktop.lan')).toBe(true);
+    expect(isPrivateOrLocalHost('nas.internal')).toBe(true);
+    expect(isPrivateOrLocalHost('host.home.arpa')).toBe(true);
+    expect(isPrivateOrLocalHost('my-pc')).toBe(false);
+    expect(isPrivateOrLocalHost('desktop')).toBe(false);
+    expect(isPrivateOrLocalHost('.local')).toBe(false);
     expect(isPrivateOrLocalHost('example.com')).toBe(false);
     expect(isPrivateOrLocalHost('sub.example.com')).toBe(false);
     expect(isPrivateOrLocalHost('')).toBe(false);
   });
 
-  it('reads the host out of a full sync address', () => {
+  it('reads the host and port out of a full sync address', () => {
     expect(isLocalSyncAddress('http://192.168.1.20:8765')).toBe(true);
     expect(isLocalSyncAddress('192.168.1.20:8765')).toBe(true);
-    expect(isLocalSyncAddress('192.168.1.20')).toBe(true);
+    expect(isLocalSyncAddress('192.168.1.20:1024')).toBe(true);
     expect(isLocalSyncAddress('http://100.64.1.2:8765')).toBe(true);
     expect(isLocalSyncAddress('http://172.20.0.5:8765')).toBe(true);
     expect(isLocalSyncAddress('http://localhost:8765')).toBe(true);
     expect(isLocalSyncAddress('http://printer.local:8765')).toBe(true);
-    expect(isLocalSyncAddress('http://my-pc:8765')).toBe(true);
+    // Privileged ports and scheme-default ports are never the desktop peer.
+    expect(isLocalSyncAddress('192.168.1.20')).toBe(false);
+    expect(isLocalSyncAddress('http://192.168.1.20:80')).toBe(false);
+    expect(isLocalSyncAddress('http://192.168.1.20:22')).toBe(false);
+    expect(isLocalSyncAddress('http://192.168.1.20:1023')).toBe(false);
+    expect(isLocalSyncAddress('http://localhost')).toBe(false);
+    expect(isLocalSyncAddress('https://192.168.1.20')).toBe(false);
+    expect(isLocalSyncAddress('http://my-pc:8765')).toBe(false);
     expect(isLocalSyncAddress('http://8.8.8.8:8765')).toBe(false);
     expect(isLocalSyncAddress('http://example.com:8765')).toBe(false);
     expect(isLocalSyncAddress('https://example.com/page')).toBe(false);
@@ -230,9 +246,10 @@ describe('fetchManifest', () => {
     );
     const manifest = await fetchManifest(BASE, '123456', { fetchFn });
     expect(fetchFn).toHaveBeenCalledWith(
-      `${BASE}/api/sync-manifest?pin=123456`,
+      `${BASE}/api/sync-manifest`,
       expect.objectContaining({ method: 'GET' }),
     );
+    expect(fetchFn.mock.calls[0]?.[0]).not.toContain('pin=');
     expect(fetchFn.mock.calls[0]?.[1]?.headers?.['X-Darspack-Pin']).toBe('123456');
     expect(manifest.files).toHaveLength(1);
     expect(manifest.files[0]).toMatchObject({
@@ -431,7 +448,8 @@ describe('downloadRemoteFile', () => {
     const fetchFn = vi.fn<SyncFetch>(async () => bytesRes(new Uint8Array([1, 2, 3])));
     const bytes = await downloadRemoteFile(BASE, '123456', 42, { fetchFn });
     expect(Array.from(bytes)).toEqual([1, 2, 3]);
-    expect(fetchFn.mock.calls[0]?.[0]).toBe(`${BASE}/api/file/42?pin=123456&download=1`);
+    expect(fetchFn.mock.calls[0]?.[0]).toBe(`${BASE}/api/file/42?download=1`);
+    expect(fetchFn.mock.calls[0]?.[0]).not.toContain('pin=');
     expect(fetchFn.mock.calls[0]?.[1]?.headers?.['X-Darspack-Pin']).toBe('123456');
   });
 
@@ -523,7 +541,7 @@ describe('uploadLocalFile', () => {
     expect(result.metaApplied).toEqual(['subject', 'tags']);
     const url = new URL(fetchFn.mock.calls[0]?.[0] ?? '');
     expect(url.pathname).toBe('/api/sync-upload');
-    expect(url.searchParams.get('pin')).toBe('123456');
+    expect(url.searchParams.get('pin')).toBeNull();
     expect(url.searchParams.get('name')).toBe('جزوه ریاضی.pdf');
     expect(url.searchParams.get('sha256')).toBe(SHA_A);
     expect(url.searchParams.get('subject')).toBe('ریاضی');
@@ -669,7 +687,8 @@ describe('postSyncMeta', () => {
       { fetchFn },
     );
     expect(result.applied).toEqual(['chapter']);
-    expect(fetchFn.mock.calls[0]?.[0]).toBe(`${BASE}/api/sync-meta?pin=123456`);
+    expect(fetchFn.mock.calls[0]?.[0]).toBe(`${BASE}/api/sync-meta`);
+    expect(fetchFn.mock.calls[0]?.[0]).not.toContain('pin=');
     expect(fetchFn.mock.calls[0]?.[1]?.headers?.['X-Darspack-Pin']).toBe('123456');
     const body = JSON.parse(String(fetchFn.mock.calls[0]?.[1]?.body)) as Record<string, unknown>;
     expect(body).toMatchObject({
@@ -881,5 +900,75 @@ describe('uploadLocalFileFromSource', () => {
     const bytes = new Uint8Array([9, 8, 7]);
     await uploadLocalFile(BASE, '123456', args, bytes, { fetchFn });
     expect(fetchFn.mock.calls[0]?.[1]?.body).toBe(bytes.buffer);
+  });
+});
+
+describe('PIN transport', () => {
+  it('falls back to the query PIN once when the header is rejected, then remembers it', async () => {
+    let calls = 0;
+    const fetchFn = vi.fn<SyncFetch>(async () => {
+      calls += 1;
+      if (calls === 1) return jsonRes(403, { error: 'pin' });
+      return jsonRes(200, { files: [], trashed: [] });
+    });
+    const manifest = await fetchManifest(BASE, '123456', { fetchFn });
+    expect(manifest.files).toEqual([]);
+    expect(fetchFn).toHaveBeenCalledTimes(2);
+    expect(fetchFn.mock.calls[0]?.[0]).not.toContain('pin=');
+    expect(fetchFn.mock.calls[1]?.[0]).toContain('pin=123456');
+    // The working transport is remembered for this host.
+    await fetchManifest(BASE, '123456', { fetchFn });
+    expect(fetchFn).toHaveBeenCalledTimes(3);
+    expect(fetchFn.mock.calls[2]?.[0]).toContain('pin=123456');
+  });
+
+  it('never retries a streamed upload body for the query fallback', async () => {
+    const fetchFn = vi.fn<SyncFetch>(async () => jsonRes(403, { error: 'pin' }));
+    const args = {
+      name: 'a.pdf',
+      sha256: SHA_A,
+      meta: { subject: null, chapter: null, lesson: null, kind: null, schoolYear: null, note: '', tags: [] },
+    };
+    await expectCode(
+      uploadLocalFileFromSource(BASE, '123456', args, {
+        size: 1,
+        pull: async () => null,
+      }, { fetchFn, allowStreamingBody: true }),
+      'wrong-pin',
+    );
+    expect(fetchFn).toHaveBeenCalledTimes(1);
+    expect(fetchFn.mock.calls[0]?.[0]).not.toContain('pin=');
+  });
+
+  it('times out while a download body stalls after the headers', async () => {
+    const fetchFn: SyncFetch = async () => ({
+      status: 200,
+      ok: true,
+      body: {
+        getReader: () => ({
+          read: () => new Promise<SyncBodyStep>(() => undefined),
+        }),
+      },
+    });
+    await expectCode(
+      downloadRemoteFileToSink(BASE, '123456', 7, async () => undefined, { fetchFn, timeoutMs: 20 }),
+      'timeout',
+    );
+  });
+
+  it('times out while an upload result body stalls after the headers', async () => {
+    const fetchFn: SyncFetch = async () => ({
+      status: 200,
+      ok: true,
+      json: () => new Promise<unknown>(() => undefined),
+    });
+    await expectCode(
+      uploadLocalFile(BASE, '123456', {
+        name: 'a.pdf',
+        sha256: SHA_A,
+        meta: { subject: null, chapter: null, lesson: null, kind: null, schoolYear: null, note: '', tags: [] },
+      }, new Uint8Array([1]), { fetchFn, timeoutMs: 20 }),
+      'timeout',
+    );
   });
 });

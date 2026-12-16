@@ -14,9 +14,10 @@ import { catalogAgeLabel } from '../ai/modelCatalog';
 import { loadApiKey } from '../ai/keyStore';
 import { persianDigits } from '../core/normalize';
 import type { AiAccessTier, AiProviderId, AiSettings } from '../ai/types';
+import { ltr } from './bidi';
 import { AnimatedPressable, FadeRise } from './motion';
 import { useModelCatalog } from './useModelCatalog';
-import { TIER_META } from './tierMeta';
+import { OPENROUTER_ROUTING_NOTICE_FA, TIER_META, TITLE_MODEL_NOTICE_FA } from './tierMeta';
 import { useTheme } from './ThemeContext';
 import type { ThemeTokens } from './theme';
 
@@ -30,6 +31,8 @@ export interface AiSettingsSectionProps {
   onTitleModelChange: (model: string | null) => void;
   /** Persist (or clear, with null) the API key in secure storage. */
   onSaveKey: (provider: AiProviderId, key: string | null) => Promise<void>;
+  /** Reports unsaved typed input (key/model drafts) so leaving can ask first. */
+  onDraftDirtyChange?: (dirty: boolean) => void;
 }
 
 const PROVIDER_LABELS: Record<AiProviderId, string> = {
@@ -83,7 +86,7 @@ function FetchedModelList({
       {busy ? (
         <View style={styles.busyRow}>
           <ActivityIndicator size="small" color={theme.accent} />
-          <Text style={styles.busyText}>در حال گرفتن مدل‌ها از {PROVIDER_LABELS[provider]}…</Text>
+          <Text style={styles.busyText}>در حال گرفتن مدل‌ها از {ltr(PROVIDER_LABELS[provider])}…</Text>
         </View>
       ) : null}
       {error ? <Text style={styles.errorText}>{error}</Text> : null}
@@ -139,19 +142,29 @@ export function AiSettingsSection(props: AiSettingsSectionProps): JSX.Element {
 
   const [keyDraft, setKeyDraft] = useState('');
   const [keyBusy, setKeyBusy] = useState(false);
+  const [keyError, setKeyError] = useState<string | null>(null);
   const [manualModel, setManualModel] = useState('');
   const [titleDraft, setTitleDraft] = useState('');
 
   useEffect(() => {
     setKeyDraft('');
     setManualModel('');
+    setKeyError(null);
   }, [provider]);
+
+  const onDraftDirtyChange = props.onDraftDirtyChange;
+  useEffect(() => {
+    onDraftDirtyChange?.(Boolean(keyDraft || manualModel.trim() || titleDraft.trim()));
+  }, [keyDraft, manualModel, titleDraft, onDraftDirtyChange]);
 
   const saveKey = async (key: string | null): Promise<void> => {
     setKeyBusy(true);
     try {
       await props.onSaveKey(provider, key);
       setKeyDraft('');
+      setKeyError(null);
+    } catch {
+      setKeyError('ذخیرهٔ کلید ناموفق بود؛ دوباره تلاش کنید.');
     } finally {
       setKeyBusy(false);
     }
@@ -185,8 +198,8 @@ export function AiSettingsSection(props: AiSettingsSectionProps): JSX.Element {
 
         <Text style={styles.rowHint}>
           {provider === 'openrouter'
-            ? 'کلید از openrouter.ai گرفته می‌شود و فقط روی همین گوشی، در فضای امن سیستم نگه‌داری می‌شود — هیچ‌وقت در فایل پشتیبان یا همگام‌سازی نمی‌رود.'
-            : 'کلید از Google AI Studio گرفته می‌شود و فقط روی همین گوشی، در فضای امن سیستم نگه‌داری می‌شود — هیچ‌وقت در فایل پشتیبان یا همگام‌سازی نمی‌رود.'}
+            ? `کلید از ${ltr('openrouter.ai')} گرفته می‌شود و فقط روی همین گوشی، در فضای امن سیستم نگه‌داری می‌شود — هیچ‌وقت در فایل پشتیبان یا همگام‌سازی نمی‌رود.`
+            : `کلید از ${ltr('Google AI Studio')} گرفته می‌شود و فقط روی همین گوشی، در فضای امن سیستم نگه‌داری می‌شود — هیچ‌وقت در فایل پشتیبان یا همگام‌سازی نمی‌رود.`}
         </Text>
 
         <View style={styles.keyRow}>
@@ -223,6 +236,7 @@ export function AiSettingsSection(props: AiSettingsSectionProps): JSX.Element {
             <Text style={styles.actionText}>{keyBusy ? 'در حال ذخیره…' : props.hasKey[provider] ? 'تغییر کلید' : 'ذخیرهٔ کلید'}</Text>
           </AnimatedPressable>
         </View>
+        {keyError ? <Text style={styles.errorText}>{keyError}</Text> : null}
         <FetchedModelList
           key={provider}
           provider={provider}
@@ -260,7 +274,7 @@ export function AiSettingsSection(props: AiSettingsSectionProps): JSX.Element {
           </AnimatedPressable>
         </View>
         <Text style={styles.selectedLine}>
-          مدل انتخاب‌شده: {selectedModel ? selectedModel : 'انتخاب نشده'}
+          مدل انتخاب‌شده: {selectedModel ? ltr(selectedModel) : 'انتخاب نشده'}
         </Text>
 
         <View style={styles.divider} />
@@ -310,7 +324,7 @@ export function AiSettingsSection(props: AiSettingsSectionProps): JSX.Element {
           </AnimatedPressable>
         </View>
         <Text style={styles.selectedLine}>
-          مدل عنوان: {settings.titleModel ?? 'خودکار از اولین پیام'}
+          مدل عنوان: {settings.titleModel ? ltr(settings.titleModel) : 'خودکار از اولین پیام'}
         </Text>
         <FetchedModelList
           key={settings.titleProvider}
@@ -341,6 +355,11 @@ export function AiSettingsSection(props: AiSettingsSectionProps): JSX.Element {
           })}
         </View>
         <Text style={styles.rowHint}>{TIER_LABELS[settings.defaultTier].hint}</Text>
+        <Text style={styles.rowHint}>{TIER_LABELS[settings.defaultTier].riskLabel}</Text>
+        {settings.provider === 'openrouter' ? (
+          <Text style={styles.rowHint}>{OPENROUTER_ROUTING_NOTICE_FA}</Text>
+        ) : null}
+        {settings.titleModel ? <Text style={styles.rowHint}>{TITLE_MODEL_NOTICE_FA}</Text> : null}
         <Text style={styles.rowHint}>
           این سطح را می‌شود برای هر گفتگو از نوار نوشتن در صفحهٔ گفتگو عوض کرد. خواندن و جست‌وجو همیشه خودکار است؛ پنجره‌های خود اندروید (انتخاب فایل و اشتراک‌گذاری) هم همیشه از کاربر می‌پرسند.
         </Text>

@@ -34,6 +34,9 @@ jobs:
             npm install --no-audit --no-fund
           fi
 
+      - name: Audit dependencies
+        run: npm audit --audit-level=high
+
       - name: Typecheck
         run: npm run typecheck
 

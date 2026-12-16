@@ -75,29 +75,78 @@ export function decodeUtf8Lenient(bytes: Uint8Array): string {
   return out;
 }
 
-function collectParenTexts(bodyLatin1: string, chunks: string[]): number {
+function isPdfWhitespace(ch: string | undefined): boolean {
+  return ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r' || ch === '\f' || ch === '\0';
+}
+
+/**
+ * Collect `(text)` literals in `body[start..end)`, optionally only
+ * those drawn by a following Tj operator. Index-based scanning: the
+ * search position only moves forward, so adversarial input (many
+ * opening parens with no closing one) costs one linear pass instead
+ * of rescanning the tail for every candidate opening.
+ */
+function collectParenRange(
+  bodyLatin1: string,
+  start: number,
+  end: number,
+  chunks: string[],
+  limit: number,
+  requireTj: boolean,
+): number {
   let added = 0;
-  const tjRe = /\((.*?)\)\s*Tj/g;
-  let m: RegExpExecArray | null;
-  while ((m = tjRe.exec(bodyLatin1)) !== null) {
-    const text = decodeUtf8Lenient(latin1ToBytes(m[1] ?? '')).trim();
+  let pos = start;
+  while (pos < end && added < limit) {
+    const open = bodyLatin1.indexOf('(', pos);
+    if (open < 0 || open >= end) break;
+    let close = -1;
+    for (let i = open + 1; i < end; i += 1) {
+      const ch = bodyLatin1[i];
+      if (ch === '\\') {
+        i += 1;
+        continue;
+      }
+      if (ch === ')') {
+        close = i;
+        break;
+      }
+    }
+    if (close < 0) break;
+    if (requireTj) {
+      let p = close + 1;
+      while (p < end && isPdfWhitespace(bodyLatin1[p])) p += 1;
+      if (bodyLatin1[p] !== 'T' || bodyLatin1[p + 1] !== 'j') {
+        pos = close + 1;
+        continue;
+      }
+    }
+    const text = decodeUtf8Lenient(latin1ToBytes(bodyLatin1.slice(open + 1, close))).trim();
     if (text) {
       chunks.push(text);
       added += text.length;
     }
+    pos = close + 1;
   }
-  const tjArrayRe = /\[(.*?)\]\s*TJ/g;
-  while ((m = tjArrayRe.exec(bodyLatin1)) !== null) {
-    const parenRe = /\((.*?)\)/g;
-    let inner: RegExpExecArray | null;
-    const arrayText = m[1] ?? '';
-    while ((inner = parenRe.exec(arrayText)) !== null) {
-      const text = decodeUtf8Lenient(latin1ToBytes(inner[1] ?? '')).trim();
-      if (text) {
-        chunks.push(text);
-        added += text.length;
-      }
+  return added;
+}
+
+function collectParenTexts(bodyLatin1: string, chunks: string[], limit: number): number {
+  let added = collectParenRange(bodyLatin1, 0, bodyLatin1.length, chunks, limit, true);
+  // TJ arrays come second, matching the order text has always been
+  // collected in. Each array is visited once; the scan position only
+  // moves forward across the whole body.
+  let pos = 0;
+  while (pos < bodyLatin1.length && added < limit) {
+    const open = bodyLatin1.indexOf('[', pos);
+    if (open < 0) break;
+    const close = bodyLatin1.indexOf(']', open + 1);
+    if (close < 0) break;
+    let p = close + 1;
+    while (p < bodyLatin1.length && isPdfWhitespace(bodyLatin1[p])) p += 1;
+    if (bodyLatin1[p] === 'T' && bodyLatin1[p + 1] === 'J') {
+      added += collectParenRange(bodyLatin1, open + 1, close, chunks, limit - added, false);
     }
+    pos = close + 1;
   }
   return added;
 }
@@ -146,19 +195,29 @@ export function createBoundedInflater(maxBytes: number): BoundedInflater {
   let failed = false;
   let total = 0;
   const queue: Uint8Array[] = [];
+  // Queue pieces stay small even when the inflater emits one large
+  // chunk for a slice, so a caller draining between pushes never
+  // receives a single unbounded piece. The pieces are views (no copy)
+  // except the truncated tail at the budget.
+  const QUEUE_PIECE_BYTES = 256 * 1024;
+  const queueChunk = (chunk: Uint8Array): void => {
+    for (let offset = 0; offset < chunk.length; offset += QUEUE_PIECE_BYTES) {
+      queue.push(chunk.subarray(offset, Math.min(chunk.length, offset + QUEUE_PIECE_BYTES)));
+    }
+  };
   const inflater = new Inflate((chunk) => {
     if (exceeded || failed) return;
     if (total + chunk.length > maxBytes) {
       const room = maxBytes - total;
       if (room > 0 && chunk.length > 0) {
-        queue.push(chunk.slice(0, room));
+        queueChunk(chunk.slice(0, room));
         total += room;
       }
       exceeded = true;
       throw INFLATE_BUDGET_EXCEEDED;
     }
     total += chunk.length;
-    if (chunk.length > 0) queue.push(chunk);
+    if (chunk.length > 0) queueChunk(chunk);
   });
   return {
     push(data: Uint8Array, final = false): Uint8Array[] {
@@ -228,28 +287,60 @@ function pdfStreamTextFromLatin1(latin1: string, maxChars = 4000): string {
   let total = 0;
   let scannedBytes = 0;
   let inflatedBytes = 0;
-  const streamRe = /stream[\r\n]+([\s\S]*?)[\r\n]+endstream/g;
-  let match: RegExpExecArray | null;
-  while ((match = streamRe.exec(latin1)) !== null) {
-    const rawText = match[1] ?? '';
-    if (rawText.length > MAX_STREAM_RAW_BYTES) continue;
-    scannedBytes += rawText.length;
+  // Index-based stream search: each `stream … endstream` span is
+  // visited once and the search position never moves backwards, so
+  // the whole scan is linear in the input. Oversized spans are passed
+  // over by length alone, without copying their bytes.
+  let pos = 0;
+  while (pos < latin1.length && total < maxChars * 2) {
+    const streamAt = latin1.indexOf('stream', pos);
+    if (streamAt < 0) break;
+    let dataStart = streamAt + 6;
+    if (latin1[dataStart] !== '\r' && latin1[dataStart] !== '\n') {
+      pos = streamAt + 6;
+      continue;
+    }
+    while (latin1[dataStart] === '\r' || latin1[dataStart] === '\n') dataStart += 1;
+    let endAt = latin1.indexOf('endstream', dataStart);
+    let rawEnd = -1;
+    while (endAt >= 0) {
+      if (
+        endAt > dataStart &&
+        (latin1[endAt - 1] === '\r' || latin1[endAt - 1] === '\n')
+      ) {
+        rawEnd = endAt;
+        while (rawEnd > dataStart && (latin1[rawEnd - 1] === '\r' || latin1[rawEnd - 1] === '\n')) {
+          rawEnd -= 1;
+        }
+        break;
+      }
+      endAt = latin1.indexOf('endstream', endAt + 1);
+    }
+    if (endAt < 0 || rawEnd < 0) break;
+    const nextPos = endAt + 9;
+    const rawLength = rawEnd - dataStart;
+    if (rawLength > MAX_STREAM_RAW_BYTES) {
+      pos = nextPos;
+      continue;
+    }
+    scannedBytes += rawLength;
     if (scannedBytes > MAX_TOTAL_STREAM_BYTES) break;
     const remaining = MAX_TOTAL_STREAM_BYTES - inflatedBytes;
     if (remaining <= 0) break;
-    const raw = latin1ToBytes(rawText);
+    const raw = latin1ToBytes(latin1.slice(dataStart, rawEnd));
     const attempt = inflateAttempt(raw, remaining);
     let body: Uint8Array;
     if (attempt.data) {
       body = attempt.data;
     } else if (attempt.exceeded) {
+      pos = nextPos;
       continue; // inflated size would exceed the total budget: skip the stream
     } else {
       body = raw; // uncompressed stream, or another filter
     }
     inflatedBytes += body.length;
-    total += collectParenTexts(bytesToLatin1(body), chunks);
-    if (total >= maxChars * 2) break;
+    total += collectParenTexts(bytesToLatin1(body), chunks, maxChars * 2 - total);
+    pos = nextPos;
   }
   return chunks.join(' ').replace(/\s+/g, ' ').trim();
 }
@@ -310,10 +401,48 @@ function decodePdfString(raw: Uint8Array): string {
   return decodeUtf8Strict(raw) ?? bytesToLatin1(raw);
 }
 
+const MAX_TITLE_SCAN_CHARS = 64 * 1024;
+const TITLE_HEX_OR_SPACE_RE = /[0-9A-Fa-f\s]/;
+const TITLE_SPACE_RE = /\s/;
+
+/**
+ * The /Title value, found by index-based scanning with a bounded
+ * lookahead per candidate: a long run of hex-like characters with no
+ * closing bracket ends the candidate instead of being rescanned for
+ * every later `/Title` occurrence.
+ */
 function pdfTitleFromLatin1(latin1: string): string {
-  const hexMatch = /\/Title\s*<([0-9A-Fa-f\s]+)>/.exec(latin1);
-  if (hexMatch) {
-    let hex = (hexMatch[1] ?? '').replace(/\s+/g, '');
+  let pos = 0;
+  while (pos < latin1.length) {
+    const at = latin1.indexOf('/Title', pos);
+    if (at < 0) break;
+    let p = at + 6;
+    while (p < latin1.length && TITLE_SPACE_RE.test(latin1[p] ?? '')) p += 1;
+    if (latin1[p] !== '<') {
+      pos = at + 6;
+      continue;
+    }
+    const start = p + 1;
+    let end = start;
+    let closed = false;
+    let valid = true;
+    while (end < latin1.length && end - start <= MAX_TITLE_SCAN_CHARS) {
+      const ch = latin1[end] ?? '';
+      if (ch === '>') {
+        closed = true;
+        break;
+      }
+      if (!TITLE_HEX_OR_SPACE_RE.test(ch)) {
+        valid = false;
+        break;
+      }
+      end += 1;
+    }
+    if (!closed || !valid) {
+      pos = at + 6;
+      continue;
+    }
+    let hex = latin1.slice(start, end).replace(/\s+/g, '');
     if (hex.length % 2 === 1) hex += '0';
     const bytes = new Uint8Array(hex.length / 2);
     for (let i = 0; i < bytes.length; i += 1) {
@@ -321,10 +450,38 @@ function pdfTitleFromLatin1(latin1: string): string {
     }
     const text = decodePdfString(bytes);
     if (text.trim()) return text.replace(/\s+/g, ' ').trim();
+    break; // the first well-formed hex title wins, even when empty
   }
-  const litMatch = /\/Title\s*\(((?:\\.|[^)])*)\)/.exec(latin1);
-  if (litMatch) {
-    const unescaped = (litMatch[1] ?? '').replace(/\\([()\\])/g, '$1');
+  pos = 0;
+  while (pos < latin1.length) {
+    const at = latin1.indexOf('/Title', pos);
+    if (at < 0) break;
+    let p = at + 6;
+    while (p < latin1.length && TITLE_SPACE_RE.test(latin1[p] ?? '')) p += 1;
+    if (latin1[p] !== '(') {
+      pos = at + 6;
+      continue;
+    }
+    const start = p + 1;
+    let end = start;
+    let closed = false;
+    while (end < latin1.length && end - start <= MAX_TITLE_SCAN_CHARS) {
+      const ch = latin1[end];
+      if (ch === '\\') {
+        end += 2;
+        continue;
+      }
+      if (ch === ')') {
+        closed = true;
+        break;
+      }
+      end += 1;
+    }
+    if (!closed) {
+      pos = at + 6;
+      continue;
+    }
+    const unescaped = latin1.slice(start, end).replace(/\\([()\\])/g, '$1');
     return decodePdfString(latin1ToBytes(unescaped)).replace(/\s+/g, ' ').trim();
   }
   return '';
@@ -386,6 +543,10 @@ export interface ZipEocd {
   cdOffset: number;
   cdSize: number;
   totalEntries: number;
+  /** Offset of this end-of-central-directory record itself, when known. */
+  eocdOffset?: number;
+  /** Byte length of the archive comment following the record, when known. */
+  commentLength?: number;
 }
 
 function u16le(view: DataView, offset: number): number {
@@ -417,7 +578,13 @@ export function findZipEocd(tail: Uint8Array, tailBase: number): ZipEocd | null 
   const cdSize32 = u32le(view, pos + 12);
   const cdOffset32 = u32le(view, pos + 16);
   if (total16 !== 0xffff && cdSize32 !== 0xffffffff && cdOffset32 !== 0xffffffff) {
-    return { cdOffset: cdOffset32, cdSize: cdSize32, totalEntries: total16 };
+    return {
+      cdOffset: cdOffset32,
+      cdSize: cdSize32,
+      totalEntries: total16,
+      eocdOffset: tailBase + pos,
+      commentLength: u16le(view, pos + 20),
+    };
   }
   // Zip64: the locator sits immediately before this record.
   const locPos = pos - 20;
@@ -432,16 +599,41 @@ export function findZipEocd(tail: Uint8Array, tailBase: number): ZipEocd | null 
   if (!Number.isSafeInteger(totalEntries) || !Number.isSafeInteger(cdSize) || !Number.isSafeInteger(cdOffset)) {
     return null;
   }
-  return { cdOffset, cdSize, totalEntries };
+  return {
+    cdOffset,
+    cdSize,
+    totalEntries,
+    eocdOffset: tailBase + pos,
+    commentLength: u16le(view, pos + 20),
+  };
+}
+
+export interface ParseZipCentralDirectoryOptions {
+  /**
+   * When true, a truncated or malformed directory throws instead of
+   * returning the entries collected so far. The default tolerant
+   * mode serves text sampling, where a partial result is harmless.
+   */
+  strict?: boolean;
 }
 
 /** Parse central-directory bytes into entry metadata. */
-export function parseZipCentralDirectory(cd: Uint8Array): ZipEntryInfo[] {
+export function parseZipCentralDirectory(
+  cd: Uint8Array,
+  opts: ParseZipCentralDirectoryOptions = {},
+): ZipEntryInfo[] {
+  const strict = opts.strict === true;
+  const fail = (): never => {
+    throw new Error('invalid zip central directory');
+  };
   const entries: ZipEntryInfo[] = [];
   const view = new DataView(cd.buffer, cd.byteOffset, cd.byteLength);
   let pos = 0;
   while (pos + 46 <= cd.length) {
-    if (u32le(view, pos) !== ZIP_CENTRAL_SIG) break;
+    if (u32le(view, pos) !== ZIP_CENTRAL_SIG) {
+      if (strict) fail();
+      break;
+    }
     const method = u16le(view, pos + 10);
     const crc32 = u32le(view, pos + 16);
     let uncompressedSize = u32le(view, pos + 24);
@@ -452,7 +644,10 @@ export function parseZipCentralDirectory(cd: Uint8Array): ZipEntryInfo[] {
     const commentLen = u16le(view, pos + 32);
     const nameStart = pos + 46;
     const extraStart = nameStart + nameLen;
-    if (extraStart + extraLen > cd.length) break;
+    if (extraStart + extraLen > cd.length || extraStart + extraLen + commentLen > cd.length) {
+      if (strict) fail();
+      break;
+    }
     // Zip64 extra field (0x0001): values follow for saturated fields
     // in the order uncompressed, compressed, offset, disk.
     if (uncompressedSize === 0xffffffff || compressedSize === 0xffffffff || localOffset === 0xffffffff) {
@@ -476,10 +671,17 @@ export function parseZipCentralDirectory(cd: Uint8Array): ZipEntryInfo[] {
         p += 4 + size;
       }
     }
+    if (
+      strict &&
+      (uncompressedSize === 0xffffffff || compressedSize === 0xffffffff || localOffset === 0xffffffff)
+    ) {
+      fail();
+    }
     const name = decodeUtf8Lenient(cd.subarray(nameStart, nameStart + nameLen));
     entries.push({ name, method, compressedSize, uncompressedSize, localOffset, crc32 });
     pos = extraStart + extraLen + commentLen;
   }
+  if (strict && pos !== cd.length) fail();
   return entries;
 }
 
@@ -515,6 +717,32 @@ export function officeWantedParts(extension: string): readonly string[] {
   return OFFICE_PARTS[extension.toLowerCase()] ?? [];
 }
 
+/**
+ * Replace each `<…>` tag with one space by forward index search, so a
+ * long run of `<` characters with no `>` costs one linear pass.
+ * An unterminated `<` at the end is kept as text, as before.
+ */
+function xmlWithoutTags(xml: string): string {
+  let out = '';
+  let pos = 0;
+  for (;;) {
+    const open = xml.indexOf('<', pos);
+    if (open < 0) {
+      out += xml.slice(pos);
+      break;
+    }
+    const close = xml.indexOf('>', open + 1);
+    if (close < 0) {
+      out += xml.slice(pos);
+      break;
+    }
+    out += xml.slice(pos, open);
+    out += ' ';
+    pos = close + 1;
+  }
+  return out;
+}
+
 function xmlUnescape(text: string): string {
   return text
     .replace(/&#x([0-9a-fA-F]+);/g, (_, hex: string) => String.fromCodePoint(Number.parseInt(hex, 16)))
@@ -540,12 +768,16 @@ export function officeTextFromEntries(
     if (!raw) continue;
     const xml = decodeUtf8Lenient(raw.subarray(0, OFFICE_PART_BYTES));
     if (part === 'docProps/core.xml' || part === 'meta.xml') {
-      const m = /<dc:title>([\s\S]*?)<\/dc:title>/.exec(xml);
-      if (m) pieces.push(xmlUnescape(m[1] ?? '').trim());
+      const open = xml.indexOf('<dc:title>');
+      if (open >= 0) {
+        const start = open + '<dc:title>'.length;
+        const close = xml.indexOf('</dc:title>', start);
+        if (close >= 0) pieces.push(xmlUnescape(xml.slice(start, close)).trim());
+      }
       continue;
     }
     // Tags become spaces so words across runs/paragraphs don't glue.
-    pieces.push(xmlUnescape(xml.replace(/<[^>]+>/g, ' ')));
+    pieces.push(xmlUnescape(xmlWithoutTags(xml)));
     if (pieces.join('').length >= maxChars) break;
   }
   return pieces.join(' ').replace(/\s+/g, ' ').trim().slice(0, maxChars);
@@ -563,8 +795,13 @@ export function officeSampleText(data: Uint8Array, extension: string, maxChars =
   if (!eocd) return '';
   const cd = data.subarray(eocd.cdOffset, eocd.cdOffset + eocd.cdSize);
   const entries = new Map<string, Uint8Array>();
+  const seen = new Set<string>();
   for (const info of parseZipCentralDirectory(cd)) {
     if (!wanted.has(info.name)) continue;
+    // First occurrence of a part wins; later duplicates are not
+    // inflated again, bounding the work by the wanted part count.
+    if (seen.has(info.name)) continue;
+    seen.add(info.name);
     const headerLen = zipEntryDataOffset(data.subarray(info.localOffset, info.localOffset + 30));
     if (headerLen === null) continue;
     const compressed = data.subarray(

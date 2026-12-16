@@ -15,12 +15,14 @@ on:
       - 'v*.*.*'
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   check:
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
@@ -28,9 +30,21 @@ jobs:
         with:
           node-version: '22'
 
-      - name: Check app and package versions agree
+      - name: Check tag, app and package versions agree
+        env:
+          TAG_REF: ${{ github.ref_name }}
         run: |
-          python3 -c 'import json; app=json.load(open("app.json"))["expo"]; pkg=json.load(open("package.json")); vc=app["android"]["versionCode"]; assert app["version"]==pkg["version"], "app.json version does not match package.json version"; assert isinstance(vc,int) and not isinstance(vc,bool) and vc>0, "android.versionCode must be a positive integer"'
+          TAG_VERSION="${TAG_REF#v}"
+          python3 - "$TAG_VERSION" <<'PYEOF'
+          import json, sys
+          tag = sys.argv[1]
+          app = json.load(open("app.json"))["expo"]
+          pkg = json.load(open("package.json"))
+          vc = app["android"]["versionCode"]
+          assert tag == pkg["version"], f"git tag version {tag} does not match package.json version {pkg['version']}"
+          assert app["version"] == pkg["version"], "app.json version does not match package.json version"
+          assert isinstance(vc, int) and not isinstance(vc, bool) and vc > 0, "android.versionCode must be a positive integer"
+          PYEOF
 
       # npm ci when a lockfile is present, otherwise npm install.
       - name: Install dependencies
@@ -51,6 +65,10 @@ jobs:
     needs: check
     runs-on: ubuntu-latest
     timeout-minutes: 40
+    # This job builds the APKs and publishes the release, so it alone
+    # carries contents: write; the check job stays read-only.
+    permissions:
+      contents: write
     steps:
       - name: Check release signing secrets
         env:
@@ -70,13 +88,6 @@ jobs:
             echo "Missing required release signing secrets:$missing" >&2
             exit 1
           fi
-
-      - name: Decode release keystore
-        env:
-          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
-        run: |
-          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.keystore"
-          chmod 600 "$RUNNER_TEMP/release.keystore"
 
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
@@ -164,6 +175,16 @@ jobs:
           print("patched android/app/build.gradle: ABI splits and release signing enabled")
           PYEOF
 
+      # The keystore is decoded only here, just before signing; the
+      # secrets-presence check above already failed fast when any
+      # signing secret is missing.
+      - name: Decode release keystore
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.keystore"
+          chmod 600 "$RUNNER_TEMP/release.keystore"
+
       - name: Build release APKs (arm64-v8a, armeabi-v7a, universal)
         working-directory: android
         env:
@@ -188,20 +209,47 @@ jobs:
           done
           ls -lh dist-apk
 
+      # When the RELEASE_CERT_SHA256 repository variable is set, every
+      # APK signer must match it; when it is unset, the APKs must still
+      # all share one signer.
       - name: Verify APK signatures (installable under one signer)
+        env:
+          RELEASE_CERT_SHA256: ${{ vars.RELEASE_CERT_SHA256 }}
         run: |
           SDK_ROOT="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
           APKSIGNER=$(find "$SDK_ROOT/build-tools" -name apksigner -type f | sort -V | tail -n 1)
           echo "Using $APKSIGNER"
+          EXPECTED_CERT=$(printf '%s' "${RELEASE_CERT_SHA256:-}" | tr -d ': \t\r\n' | tr 'A-F' 'a-f')
+          if [ -n "$EXPECTED_CERT" ]; then
+            case "$EXPECTED_CERT" in
+              *[!0-9a-f]*)
+                echo "RELEASE_CERT_SHA256 must be a SHA-256 hex digest" >&2
+                exit 1
+                ;;
+            esac
+            if [ "${#EXPECTED_CERT}" -ne 64 ]; then
+              echo "RELEASE_CERT_SHA256 must be a SHA-256 hex digest" >&2
+              exit 1
+            fi
+          fi
           FIRST_CERT=""
           for apk in dist-apk/*.apk; do
             "$APKSIGNER" verify "$apk"
-            CERT=$("$APKSIGNER" verify --print-certs "$apk" | grep -i 'SHA-256' | head -n 1)
-            echo "OK (signed): $apk — $CERT"
+            CERT_LINE=$("$APKSIGNER" verify --print-certs "$apk" | grep -i 'SHA-256' | head -n 1)
+            CERT=$(printf '%s' "$CERT_LINE" | awk '{print $NF}' | tr -d ': \t\r\n' | tr 'A-F' 'a-f')
+            if [ -z "$CERT" ]; then
+              echo "no signer SHA-256 digest found for $apk" >&2
+              exit 1
+            fi
+            echo "OK (signed): $apk — $CERT_LINE"
             if [ -z "$FIRST_CERT" ]; then
               FIRST_CERT="$CERT"
             elif [ "$CERT" != "$FIRST_CERT" ]; then
               echo "signer mismatch between APKs: $apk" >&2
+              exit 1
+            fi
+            if [ -n "$EXPECTED_CERT" ] && [ "$CERT" != "$EXPECTED_CERT" ]; then
+              echo "signer mismatch with RELEASE_CERT_SHA256: $apk" >&2
               exit 1
             fi
           done

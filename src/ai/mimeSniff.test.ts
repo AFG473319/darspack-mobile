@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { extensionForMime, sniffMimeType } from './mimeSniff';
+import { extensionForMime, isSupportedDirectFileMime, isSvgHead, sniffMimeType } from './mimeSniff';
 
 const bytes = (...values: number[]) => new Uint8Array(values);
 
@@ -23,5 +23,27 @@ describe('sniffMimeType', () => {
   it('maps mime types back to extensions', () => {
     expect(extensionForMime('image/jpeg')).toBe('.jpg');
     expect(extensionForMime('application/zip')).toBe('');
+  });
+});
+
+describe('direct file types and SVG heads', () => {
+  it('accepts only the direct-file mime types', () => {
+    for (const mime of ['application/pdf', 'image/png', 'image/jpeg', 'image/gif', 'image/webp']) {
+      expect(isSupportedDirectFileMime(mime)).toBe(true);
+    }
+    for (const mime of ['image/svg+xml', 'image/bmp', 'text/plain', 'application/zip', '']) {
+      expect(isSupportedDirectFileMime(mime)).toBe(false);
+    }
+  });
+
+  it('recognizes SVG markup at the head of a file', () => {
+    const enc = new TextEncoder();
+    expect(isSvgHead(enc.encode('<svg viewBox="0 0 1 1"></svg>'))).toBe(true);
+    expect(isSvgHead(enc.encode('<?xml version="1.0"?>\n<svg></svg>'))).toBe(true);
+    expect(isSvgHead(enc.encode('<!-- c --><svg></svg>'))).toBe(true);
+    expect(isSvgHead(enc.encode('plain text mentioning <svg later'))).toBe(false);
+    expect(isSvgHead(enc.encode('<html><body>not svg</body></html>'))).toBe(false);
+    expect(isSvgHead(bytes(0x89, 0x50, 0x4e, 0x47))).toBe(false);
+    expect(isSvgHead(new Uint8Array(0))).toBe(false);
   });
 });

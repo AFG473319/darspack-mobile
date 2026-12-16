@@ -6,6 +6,7 @@
  * the screen isolates them (see ui/bidi.ts).
  */
 import { persianDigits } from '../core/normalize';
+import { cleanSingleLineField } from './types';
 
 export interface ToolResultSummary {
   headline: string;
@@ -18,8 +19,14 @@ function fa(n: number): string {
 }
 
 function clip(text: string, max = 120): string {
-  const chars = Array.from(text);
-  return chars.length > max ? `${chars.slice(0, max).join('')}…` : text;
+  const cleaned = cleanSingleLineField(text, max + 1);
+  const chars = Array.from(cleaned);
+  return chars.length > max ? `${chars.slice(0, max).join('')}…` : cleaned;
+}
+
+/** Display form of a stored file/task name: cleaned, then clipped. */
+function displayName(text: string): string {
+  return clip(text, 120);
 }
 
 const FIELD_LABELS: Record<string, string> = {
@@ -86,26 +93,28 @@ export function summarizeToolResult(name: string, content: string | undefined): 
     case 'search_files': {
       const count = typeof result.count === 'number' ? result.count : 0;
       const names = fileNamesOf(result.files);
+      const shown = names.slice(0, 8).map(displayName);
+      if (names.length > 8) shown.push(`و ${fa(names.length - 8)} مورد دیگر`);
       return {
         headline: count === 0 ? 'فایلی پیدا نشد' : `${fa(count)} فایل پیدا شد`,
-        lines: names.slice(0, 5),
+        lines: shown,
         isError: false,
       };
     }
     case 'get_file': {
       const lines: string[] = [];
-      if (typeof result.subject === 'string') lines.push(`درس: ${result.subject}`);
-      if (typeof result.kind === 'string') lines.push(`نوع: ${result.kind}`);
+      if (typeof result.subject === 'string') lines.push(`درس: ${displayName(result.subject)}`);
+      if (typeof result.kind === 'string') lines.push(`نوع: ${displayName(result.kind)}`);
       if (typeof result.chapter === 'number') lines.push(`فصل: ${fa(result.chapter)}`);
-      return { headline: typeof result.name === 'string' ? result.name : 'مشخصات فایل', lines, isError: false };
+      return { headline: typeof result.name === 'string' ? displayName(result.name) : 'مشخصات فایل', lines, isError: false };
     }
     case 'list_subjects': {
       const lines: string[] = [];
       const subjects = Array.isArray(result.subjects) ? result.subjects : [];
-      for (const entry of subjects.slice(0, 5)) {
+      for (const entry of subjects.slice(0, 8)) {
         if (entry && typeof entry === 'object') {
           const s = entry as Record<string, unknown>;
-          if (typeof s.name === 'string') lines.push(`${s.name} — ${fa(typeof s.count === 'number' ? s.count : 0)} فایل`);
+          if (typeof s.name === 'string') lines.push(`${displayName(s.name)} — ${fa(typeof s.count === 'number' ? s.count : 0)} فایل`);
         }
       }
       if (typeof result.unclassified === 'number' && result.unclassified > 0) {
@@ -135,16 +144,16 @@ export function summarizeToolResult(name: string, content: string | undefined): 
     }
     case 'read_file_content':
       return {
-        headline: typeof result.name === 'string' ? `«${result.name}» برای مدل ارسال شد` : 'فایل برای مدل ارسال شد',
+        headline: typeof result.name === 'string' ? `«${displayName(result.name)}» برای مدل ارسال شد` : 'فایل برای مدل ارسال شد',
         lines: [],
         isError: false,
       };
     case 'update_file': {
       const updated = result.updated as Record<string, unknown> | undefined;
       const changed = Array.isArray(result.changed) ? result.changed.filter((c): c is string => typeof c === 'string') : [];
-      const lines = changed.map((field) => FIELD_LABELS[field] ?? field);
+      const lines = changed.map((field) => FIELD_LABELS[field] ?? displayName(field));
       return {
-        headline: typeof updated?.name === 'string' ? `«${updated.name}» به‌روزرسانی شد` : 'به‌روزرسانی شد',
+        headline: typeof updated?.name === 'string' ? `«${displayName(updated.name)}» به‌روزرسانی شد` : 'به‌روزرسانی شد',
         lines: lines.length > 0 ? [`تغییر: ${lines.join('، ')}`] : [],
         isError: false,
       };
@@ -161,7 +170,7 @@ export function summarizeToolResult(name: string, content: string | undefined): 
       return { headline: 'به کتابخانه برگشت', lines: [], isError: false };
     case 'erase_file':
       return {
-        headline: typeof result.name === 'string' ? `«${result.name}» برای همیشه پاک شد` : 'برای همیشه پاک شد',
+        headline: typeof result.name === 'string' ? `«${displayName(result.name)}» برای همیشه پاک شد` : 'برای همیشه پاک شد',
         lines: [],
         isError: false,
       };
@@ -187,8 +196,8 @@ export function summarizeToolResult(name: string, content: string | undefined): 
         const titles = tasks
           .map((t) => (t && typeof t === 'object' ? (t as Record<string, unknown>).title : null))
           .filter((t): t is string => typeof t === 'string');
-        if (typeof s.title === 'string') lines.push(`${s.title}: ${fa(titles.length)}`);
-        for (const t of titles.slice(0, 3)) lines.push(t);
+        if (typeof s.title === 'string') lines.push(`${displayName(s.title)}: ${fa(titles.length)}`);
+        for (const t of titles.slice(0, 3)) lines.push(displayName(t));
       }
       return {
         headline: `${fa(typeof result.total === 'number' ? result.total : 0)} کار`,
@@ -198,17 +207,17 @@ export function summarizeToolResult(name: string, content: string | undefined): 
     }
     case 'get_task':
       return {
-        headline: typeof result.title === 'string' ? result.title : 'مشخصات کار',
+        headline: typeof result.title === 'string' ? displayName(result.title) : 'مشخصات کار',
         lines: [
-          ...(typeof result.timing === 'string' && result.timing ? [result.timing] : []),
-          ...(typeof result.note === 'string' && result.note ? [result.note] : []),
+          ...(typeof result.timing === 'string' && result.timing ? [displayName(result.timing)] : []),
+          ...(typeof result.note === 'string' && result.note ? [displayName(result.note)] : []),
         ],
         isError: false,
       };
     case 'create_task':
       return {
         headline: typeof (result.task as Record<string, unknown> | undefined)?.title === 'string'
-          ? `کار تازه: «${(result.task as Record<string, unknown>).title}»`
+          ? `کار تازه: «${displayName((result.task as Record<string, unknown>).title as string)}»`
           : 'کار تازه ساخته شد',
         lines: [],
         isError: false,
@@ -216,7 +225,7 @@ export function summarizeToolResult(name: string, content: string | undefined): 
     case 'update_task':
       return {
         headline: typeof (result.task as Record<string, unknown> | undefined)?.title === 'string'
-          ? `«${(result.task as Record<string, unknown>).title}» به‌روزرسانی شد`
+          ? `«${displayName((result.task as Record<string, unknown>).title as string)}» به‌روزرسانی شد`
           : 'کار به‌روزرسانی شد',
         lines: [],
         isError: false,
@@ -227,10 +236,10 @@ export function summarizeToolResult(name: string, content: string | undefined): 
         headline:
           task?.done === true
             ? typeof task.title === 'string'
-              ? `«${task.title}» انجام شد`
+              ? `«${displayName(task.title)}» انجام شد`
               : 'کار انجام شد'
             : typeof task?.title === 'string'
-              ? `«${task.title}» دوباره باز شد`
+              ? `«${displayName(task.title)}» دوباره باز شد`
               : 'کار دوباره باز شد',
         lines: [],
         isError: false,
@@ -238,13 +247,13 @@ export function summarizeToolResult(name: string, content: string | undefined): 
     }
     case 'delete_task':
       return {
-        headline: typeof result.title === 'string' ? `«${result.title}» حذف شد` : 'کار حذف شد',
+        headline: typeof result.title === 'string' ? `«${displayName(result.title)}» حذف شد` : 'کار حذف شد',
         lines: [],
         isError: false,
       };
     case 'export_backup':
       return {
-        headline: typeof result.fileName === 'string' ? `پشتیبان ساخته شد: ${result.fileName}` : 'پشتیبان ساخته شد',
+        headline: typeof result.fileName === 'string' ? `پشتیبان ساخته شد: ${displayName(result.fileName)}` : 'پشتیبان ساخته شد',
         lines: [
           `${fa(typeof result.included === 'number' ? result.included : 0)} فایل در پشتیبان`,
           ...(typeof result.missing === 'number' && result.missing > 0
@@ -258,7 +267,8 @@ export function summarizeToolResult(name: string, content: string | undefined): 
         headline: `${fa(typeof result.files === 'number' ? result.files : 0)} رکورد در پشتیبان`,
         lines: (Array.isArray(result.sampleNames) ? result.sampleNames : [])
           .filter((n): n is string => typeof n === 'string')
-          .slice(0, 5),
+          .slice(0, 8)
+          .map(displayName),
         isError: false,
       };
     case 'execute_backup_restore':
@@ -272,7 +282,12 @@ export function summarizeToolResult(name: string, content: string | undefined): 
       const uploads = Array.isArray(result.uploads) ? result.uploads.filter((n): n is string => typeof n === 'string') : [];
       return {
         headline: `${fa(downloads.length)} دانلود · ${fa(uploads.length)} ارسال آماده است`,
-        lines: [...downloads.slice(0, 3), ...uploads.slice(0, 3)],
+        lines: [
+          ...downloads.slice(0, 5).map(displayName),
+          ...(downloads.length > 5 ? [`و ${fa(downloads.length - 5)} دانلود دیگر`] : []),
+          ...uploads.slice(0, 5).map(displayName),
+          ...(uploads.length > 5 ? [`و ${fa(uploads.length - 5)} ارسال دیگر`] : []),
+        ],
         isError: false,
       };
     }

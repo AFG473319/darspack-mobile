@@ -13,11 +13,19 @@
  *   cannot blow up every later request.
  */
 import { sendAiTurn, type ProviderTurnResult } from './providers';
-import { isContentEgressTool, needsConfirmationForCall, TOOL_MAP } from './tools';
+import {
+  egressKindForTool,
+  needsConfirmationForCall,
+  TOOL_MAP,
+  type EgressConfirmationState,
+  type ToolEgressKind,
+} from './tools';
 import type { AiAccessTier, AiChatMessage, AiProviderId, ResolvedFilePart, ToolCall } from './types';
 import { newAiId } from './types';
 
 export const MAX_TOOL_ROUNDS = 12;
+/** Tool calls attempted in one user turn (executed, denied or capped). */
+export const MAX_TOOL_CALLS_PER_TURN = 24;
 /** Chars of a single tool result kept in history/sent to the model. */
 export const MAX_TOOL_RESULT_CHARS = 40000;
 
@@ -31,6 +39,13 @@ export interface AgentDeps {
   model: string;
   apiKey: string;
   tier: AiAccessTier;
+  /**
+   * Fresh tier lookup consulted before every tool call, so a tier
+   * change mid-run applies to the next confirmation decision instead
+   * of only taking effect on the next user turn. Falls back to
+   * `tier` when absent or throwing.
+   */
+  getTier?: () => AiAccessTier;
   signal?: AbortSignal;
   /** Receives the run signal so long-running tool work can stop on cancel. */
   executeTool: (call: ToolCall, signal?: AbortSignal) => Promise<unknown>;
@@ -43,6 +58,7 @@ export interface AgentDeps {
   /** Called as each message is appended, so the caller can persist incrementally. */
   onAppend?: (msg: AiChatMessage) => void;
   maxRounds?: number;
+  maxToolCallsPerTurn?: number;
 }
 
 export interface AgentRunResult {
@@ -289,6 +305,42 @@ function errorText(e: unknown): string {
   }
 }
 
+/** Whether a tool result is an error result (`{error: …}`). */
+function resultHasError(result: unknown): boolean {
+  return (
+    result !== null &&
+    typeof result === 'object' &&
+    'error' in (result as Record<string, unknown>)
+  );
+}
+
+/** Stable key for one denied call: tool name plus canonical arguments. */
+function deniedCallKey(call: ToolCall): string {
+  const canonical = (value: unknown): unknown => {
+    if (Array.isArray(value)) return value.map(canonical);
+    if (value !== null && typeof value === 'object') {
+      const out: Record<string, unknown> = {};
+      for (const key of Object.keys(value as Record<string, unknown>).sort()) {
+        out[key] = canonical((value as Record<string, unknown>)[key]);
+      }
+      return out;
+    }
+    return value;
+  };
+  let argsText: string;
+  try {
+    argsText = JSON.stringify(canonical(call.args ?? {})) ?? '{}';
+  } catch {
+    argsText = '{}';
+  }
+  return `${call.name}\n${argsText}`;
+}
+
+const DENIED_RESULT = {
+  error: 'denied by the user',
+  note: 'The user declined this action in the app. Do not retry it; explain and offer an alternative.',
+};
+
 /**
  * Run one user turn to completion. `history` must already end with the
  * user message; returned `appended` messages are persisted by the caller.
@@ -305,15 +357,94 @@ export async function runAgentTurn(
   const messages: AiChatMessage[] = [...history];
   const appended: AiChatMessage[] = [];
   const maxRounds = deps.maxRounds ?? MAX_TOOL_ROUNDS;
-  let hasContentEgress = history.some(
-    (m) => m.role === 'tool' && m.name !== undefined && isContentEgressTool(m.name),
-  );
+  const maxToolCalls =
+    typeof deps.maxToolCallsPerTurn === 'number' &&
+    Number.isFinite(deps.maxToolCallsPerTurn) &&
+    deps.maxToolCallsPerTurn > 0
+      ? Math.trunc(deps.maxToolCallsPerTurn)
+      : MAX_TOOL_CALLS_PER_TURN;
+  // Per-turn confirmation state: nothing from earlier turns unlocks
+  // egress in this turn, and only a successful egress read unlocks
+  // its kind for the rest of this turn.
+  const egressState: EgressConfirmationState = { metadata: false, task: false, content: false };
+  const deniedCallKeys = new Set<string>();
+  const deniedEgressKinds = new Set<ToolEgressKind>();
+  let toolCallsThisTurn = 0;
+  let lastTier: AiAccessTier | null = null;
+  const resolveTier = (): AiAccessTier => {
+    let tier: AiAccessTier;
+    try {
+      tier = deps.getTier?.() ?? deps.tier;
+    } catch {
+      tier = deps.tier;
+    }
+    // A tier change mid-turn re-arms the egress confirmations: a read
+    // that needed no prompt under the previous tier does not unlock
+    // later egress under the new one. Denials stay binding regardless.
+    if (lastTier !== null && tier !== lastTier) {
+      egressState.metadata = false;
+      egressState.task = false;
+      egressState.content = false;
+    }
+    lastTier = tier;
+    return tier;
+  };
+  /**
+   * Await an authorization answer, settled at once by a run cancel.
+   * The caller records a cancellation (not a binding denial) when the
+   * signal fired, so a late answer after Stop cannot start the tool.
+   */
+  const awaitAuthorize = async (call: ToolCall): Promise<boolean> => {
+    const signal = deps.signal;
+    if (!signal) return deps.authorize(call).catch(() => false);
+    if (signal.aborted) return false;
+    let resolveAbort: (allowed: boolean) => void = () => undefined;
+    const abortRace = new Promise<boolean>((resolve) => {
+      resolveAbort = resolve;
+    });
+    const onAbort = (): void => resolveAbort(false);
+    let listening = false;
+    try {
+      signal.addEventListener?.('abort', onAbort, { once: true });
+      listening = true;
+    } catch {
+      listening = false;
+    }
+    try {
+      return await Promise.race([
+        deps.authorize(call).catch(() => false),
+        abortRace,
+      ]);
+    } finally {
+      if (listening) {
+        try {
+          signal.removeEventListener?.('abort', onAbort);
+        } catch {
+          // Listener cleanup is best effort.
+        }
+      }
+    }
+  };
+  // Resolved file bytes are cached for this run so repeated rounds do
+  // not re-read and re-encode the same stored file from disk; the
+  // provider still receives the attachment on each stateless request.
+  const filePartCache = new Map<number, ResolvedFilePart | null>();
+  const resolveFilePart = deps.resolveFilePart
+    ? async (fileId: number): Promise<ResolvedFilePart | null> => {
+        if (filePartCache.has(fileId)) return filePartCache.get(fileId) ?? null;
+        let resolved: ResolvedFilePart | null = null;
+        try {
+          resolved = (await deps.resolveFilePart?.(fileId)) ?? null;
+        } catch {
+          resolved = null;
+        }
+        filePartCache.set(fileId, resolved);
+        return resolved;
+      }
+    : undefined;
   const push = (msg: AiChatMessage): void => {
     messages.push(msg);
     appended.push(msg);
-    if (msg.role === 'tool' && msg.name !== undefined && isContentEgressTool(msg.name)) {
-      hasContentEgress = true;
-    }
     deps.onAppend?.(msg);
   };
 
@@ -345,7 +476,8 @@ export async function runAgentTurn(
         toolsEnabled: true,
         signal: deps.signal,
         onTextDelta: deps.onTextDelta,
-        resolveFilePart: deps.resolveFilePart,
+        resolveFilePart,
+        filePartCache,
       });
     } catch (e) {
       if (isAbort(e) || deps.signal?.aborted) {
@@ -359,8 +491,18 @@ export async function runAgentTurn(
       return { appended, stopReason: 'done' };
     }
     for (const call of turn.toolCalls) {
+      toolCallsThisTurn += 1;
       if (deps.signal?.aborted) {
         push(toolMessage(call, { error: 'cancelled by user' }));
+        deps.onEvent?.({ type: 'tool-denied', call });
+        continue;
+      }
+      if (toolCallsThisTurn > maxToolCalls) {
+        const result = {
+          error: 'tool-call limit reached for this turn',
+          note: 'Do not call more tools in this turn; answer from the results already gathered.',
+        };
+        push(toolMessage(call, result));
         deps.onEvent?.({ type: 'tool-denied', call });
         continue;
       }
@@ -371,16 +513,27 @@ export async function runAgentTurn(
         deps.onEvent?.({ type: 'tool-done', call, ok: false, summary: resultSummary(result) });
         continue;
       }
-      if (needsConfirmationForCall(deps.tier, call, hasContentEgress)) {
-        const allowed = await deps.authorize(call).catch(() => false);
+      const egressKind = egressKindForTool(call.name);
+      const callKey = deniedCallKey(call);
+      if (deniedCallKeys.has(callKey) || (egressKind !== null && deniedEgressKinds.has(egressKind))) {
+        // A denial binds for the rest of the turn: the identical call,
+        // and any other egress read of a denied kind, is refused
+        // without asking again and without executing.
+        push(toolMessage(call, DENIED_RESULT));
+        deps.onEvent?.({ type: 'tool-denied', call });
+        continue;
+      }
+      if (needsConfirmationForCall(resolveTier(), call, egressState)) {
+        const allowed = await awaitAuthorize(call);
         if (deps.signal?.aborted) {
           push(toolMessage(call, { error: 'cancelled by user' }));
           deps.onEvent?.({ type: 'tool-denied', call });
           continue;
         }
         if (!allowed) {
-          const result = { error: 'denied by the user', note: 'The user declined this action in the app. Do not retry it; explain and offer an alternative.' };
-          push(toolMessage(call, result));
+          deniedCallKeys.add(callKey);
+          if (egressKind !== null) deniedEgressKinds.add(egressKind);
+          push(toolMessage(call, DENIED_RESULT));
           deps.onEvent?.({ type: 'tool-denied', call });
           continue;
         }
@@ -396,8 +549,11 @@ export async function runAgentTurn(
           deps.onEvent?.({ type: 'tool-denied', call });
           continue;
         }
+        if (egressKind !== null && !resultHasError(result)) {
+          egressState[egressKind] = true;
+        }
         push(toolMessage(call, result));
-        deps.onEvent?.({ type: 'tool-done', call, ok: !(result && typeof result === 'object' && 'error' in (result as Record<string, unknown>)), summary: resultSummary(result) });
+        deps.onEvent?.({ type: 'tool-done', call, ok: !resultHasError(result), summary: resultSummary(result) });
       } catch (e) {
         if (isAbort(e) || deps.signal?.aborted) {
           push(toolMessage(call, { error: 'cancelled by user' }));
@@ -429,7 +585,8 @@ export async function runAgentTurn(
         toolsEnabled: false,
         signal: deps.signal,
         onTextDelta: deps.onTextDelta,
-        resolveFilePart: deps.resolveFilePart,
+        resolveFilePart,
+        filePartCache,
       });
       push(assistantMessage({ ...turn, toolCalls: [] }));
     } catch (e) {

@@ -368,6 +368,22 @@ describe('createCatalogStore interleavings', () => {
     expect(saved).toHaveLength(savedCount);
   });
 
+  it('replacing with the catalog already held commits and saves nothing', async () => {
+    const { store, saved, changes } = makeStore({ files: [makeFile(1, 'a.pdf')], nextId: 2 });
+    // Same catalog contents, fresh object identities.
+    store.replace({ files: [makeFile(1, 'a.pdf')], nextId: 2 });
+    await store.flush();
+    expect(saved).toHaveLength(0);
+    expect(changes).toHaveLength(0);
+    expect(store.revision()).toBe(0);
+
+    // A genuinely different replacement still commits and saves.
+    store.replace({ files: [makeFile(1, 'a.pdf'), makeFile(2, 'b.pdf')], nextId: 3 });
+    await store.flush();
+    expect(store.getSnapshot().files).toHaveLength(2);
+    expect(saved).toHaveLength(1);
+  });
+
   it('a stale updater cannot roll nextId back below reserved ids', async () => {
     const { store } = makeStore({ files: [makeFile(1, 'a.pdf')], nextId: 2 });
     const stale = store.getSnapshot();

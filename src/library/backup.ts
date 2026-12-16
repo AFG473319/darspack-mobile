@@ -20,13 +20,15 @@
  * reads a backup through a small range reader, extracting entries
  * one at a time from the central directory — neither holds the whole
  * archive or every entry in memory. Entry sources yield their bytes
- * in chunks and can be opened twice (the writer measures each entry
- * before writing its header). `buildBackupZip` / `parseBackupZip`
- * keep the whole-archive signatures for callers that already hold
- * the bytes; they delegate to the same writer and extractor.
+ * in chunks and are opened once: the local header carries a data
+ * descriptor, so size and CRC are written after the entry bytes
+ * instead of being measured in a first pass. `buildBackupZip` /
+ * `parseBackupZip` keep the whole-archive signatures for callers
+ * that already hold the bytes; they delegate to the same writer and
+ * extractor.
  */
 import { strFromU8, strToU8 } from 'fflate';
-import { parseCatalog, serializeCatalog } from './catalog';
+import { parseCatalogDetailed, serializeCatalog } from './catalog';
 import type { Catalog } from './catalog';
 import {
   createBoundedInflater,
@@ -145,9 +147,8 @@ export interface BackupChunkSink {
 }
 
 /**
- * One entry's bytes as a re-openable chunk source. `open()` must
- * yield the same bytes on every call: the writer reads the entry
- * once to measure it (size + CRC for the header) and once to write.
+ * One entry's bytes as a chunk source. `open()` yields the entry
+ * bytes once; a declared `size`, when present, must match them.
  */
 export interface BackupEntrySource {
   readonly size?: number;
@@ -177,6 +178,12 @@ export interface BackupWriteOptions {
   createdAt?: Date;
   maxEntryBytes?: number;
   maxTotalBytes?: number;
+  /**
+   * Largest finished archive, headers and descriptors included.
+   * Defaults to MAX_BACKUP_BYTES, the restore limit, so an export
+   * never produces an archive this app would refuse to open.
+   */
+  maxArchiveBytes?: number;
 }
 
 export interface ParsedBackup {
@@ -196,6 +203,9 @@ export interface BackupManifest {
 }
 
 const ZIP_FLAG_UTF8 = 0x0800;
+const ZIP_FLAG_DATA_DESCRIPTOR = 0x0008;
+const ZIP_DESCRIPTOR_SIG = 0x08074b50;
+const ZIP64_LOCATOR_SIG = 0x07064b50;
 const ZIP_VERSION = 20;
 const MAX_BACKUP_ENTRIES = 0xfffe;
 
@@ -217,20 +227,33 @@ function dosDateTime(date: Date): { time: number; date: number } {
   return { time: dosTime, date: dosDate };
 }
 
+/**
+ * Local header for one entry. CRC and sizes stay zero here: they are
+ * only known once the entry has streamed past, so they are carried
+ * by the data descriptor after the bytes and by the central header.
+ */
 function localHeader(record: CentralRecord): Uint8Array {
   const bytes = new Uint8Array(30);
   const view = new DataView(bytes.buffer);
   view.setUint32(0, 0x04034b50, true);
   view.setUint16(4, ZIP_VERSION, true);
-  view.setUint16(6, ZIP_FLAG_UTF8, true);
+  view.setUint16(6, ZIP_FLAG_UTF8 | ZIP_FLAG_DATA_DESCRIPTOR, true);
   view.setUint16(8, 0, true); // store
   view.setUint16(10, record.time, true);
   view.setUint16(12, record.date, true);
-  view.setUint32(14, record.crc, true);
-  view.setUint32(18, record.size, true);
-  view.setUint32(22, record.size, true);
   view.setUint16(26, record.nameBytes.length, true);
   view.setUint16(28, 0, true);
+  return bytes;
+}
+
+/** Data descriptor written after an entry's bytes (store: compressed = uncompressed). */
+function dataDescriptor(record: CentralRecord): Uint8Array {
+  const bytes = new Uint8Array(16);
+  const view = new DataView(bytes.buffer);
+  view.setUint32(0, ZIP_DESCRIPTOR_SIG, true);
+  view.setUint32(4, record.crc, true);
+  view.setUint32(8, record.size, true);
+  view.setUint32(12, record.size, true);
   return bytes;
 }
 
@@ -253,10 +276,15 @@ function centralHeader(record: CentralRecord): Uint8Array {
 }
 
 /**
- * Stream a store-only backup ZIP to `sink`, chunk by chunk. Entry
- * bytes are read twice (measure, then write) and never held whole
- * by this function. On any throw the archive in the sink is partial
- * and belongs to the caller to discard.
+ * Stream a store-only backup ZIP to `sink`, chunk by chunk. Each
+ * entry is read once, in a single pass: its header goes out first,
+ * then the bytes (counted and checksummed as they pass), then a data
+ * descriptor and, at the end, the central header with the measured
+ * size and CRC. Entry, total, and finished-archive budgets are
+ * enforced while streaming — the archive budget counts every header
+ * and descriptor byte, so the result never exceeds the restore
+ * limit. On any throw the archive in the sink is partial and belongs
+ * to the caller to discard.
  */
 export async function writeBackupZip(
   catalog: Catalog,
@@ -268,6 +296,7 @@ export async function writeBackupZip(
   const chunkBytes = resolveChunkBytes(opts.chunkBytes);
   const maxEntryBytes = resolveCap(opts.maxEntryBytes, MAX_BACKUP_ENTRY_BYTES);
   const maxTotalBytes = resolveCap(opts.maxTotalBytes, MAX_BACKUP_TOTAL_BYTES);
+  const maxArchiveBytes = resolveCap(opts.maxArchiveBytes, MAX_BACKUP_BYTES);
   const createdAt =
     opts.createdAt instanceof Date && !Number.isNaN(opts.createdAt.getTime())
       ? opts.createdAt
@@ -280,6 +309,10 @@ export async function writeBackupZip(
 
   const emit = async (bytes: Uint8Array): Promise<void> => {
     if (bytes.length === 0) return;
+    // Checked before the sink sees the bytes, so the finished
+    // archive (headers and descriptors included) can never pass
+    // the restore limit.
+    if (archiveBytes + bytes.length > maxArchiveBytes) throw new Error(BACKUP_TOO_LARGE_MESSAGE);
     await sink.write(bytes);
     archiveBytes += bytes.length;
   };
@@ -297,39 +330,40 @@ export async function writeBackupZip(
     const nameBytes = strToU8(name);
     if (nameBytes.length > 0xffff) throw new Error(BACKUP_TOO_LARGE_MESSAGE);
 
-    // First pass: size, CRC, and the entry/total budgets, enforced as
-    // the bytes stream past rather than after reading the whole entry.
+    // A declared size is checked against the budgets before a single
+    // byte is read or written, and against the streamed total after.
+    if (source.size !== undefined) {
+      if (!Number.isSafeInteger(source.size) || source.size < 0) {
+        throw new Error(BACKUP_SIZE_CHANGED_MESSAGE);
+      }
+      assertWithinBudget(source.size, totalBytes, maxEntryBytes, maxTotalBytes);
+    }
+
+    const localOffset = archiveBytes;
+    if (localOffset > 0xfffffffe) throw new Error(BACKUP_TOO_LARGE_MESSAGE);
+    const record: CentralRecord = { nameBytes, crc: 0, size: 0, localOffset, time, date };
+    await emit(localHeader(record));
+    await emit(nameBytes);
+
+    // Single pass: budgets are enforced before each chunk reaches
+    // the sink, and size + CRC accumulate for the descriptor and
+    // the central header.
     let size = 0;
     let crcState = 0xffffffff;
     for await (const chunk of source.open()) {
       checkBackupToken(token);
       assertWithinBudget(size + chunk.length, totalBytes, maxEntryBytes, maxTotalBytes);
       crcState = updateCrc(crcState, chunk);
+      await emitChunked(chunk);
       size += chunk.length;
+      if (size > 0xfffffffe) throw new Error(BACKUP_TOO_LARGE_MESSAGE);
     }
     if (source.size !== undefined && source.size !== size) {
       throw new Error(BACKUP_SIZE_CHANGED_MESSAGE);
     }
-    const crc = (crcState ^ 0xffffffff) >>> 0;
-    const localOffset = archiveBytes;
-    if (localOffset > 0xfffffffe || size > 0xfffffffe) throw new Error(BACKUP_TOO_LARGE_MESSAGE);
-
-    const record: CentralRecord = { nameBytes, crc, size, localOffset, time, date };
-    await emit(localHeader(record));
-    await emit(nameBytes);
-
-    // Second pass: write the bytes, verifying the source is stable.
-    let written = 0;
-    let writtenCrcState = 0xffffffff;
-    for await (const chunk of source.open()) {
-      checkBackupToken(token);
-      writtenCrcState = updateCrc(writtenCrcState, chunk);
-      await emitChunked(chunk);
-      written += chunk.length;
-    }
-    if (written !== size || ((writtenCrcState ^ 0xffffffff) >>> 0) !== crc) {
-      throw new Error(BACKUP_SIZE_CHANGED_MESSAGE);
-    }
+    record.crc = (crcState ^ 0xffffffff) >>> 0;
+    record.size = size;
+    await emit(dataDescriptor(record));
 
     totalBytes += size;
     centrals.push(record);
@@ -396,7 +430,7 @@ function concatChunks(chunks: readonly Uint8Array[], total: number): Uint8Array 
 /**
  * Whole-archive form: build the backup ZIP in memory and return its
  * bytes. Delegates to `writeBackupZip` with a collecting sink, so
- * entries are still measured and written chunk by chunk.
+ * entries are still written chunk by chunk in a single pass.
  */
 export async function buildBackupZip(
   catalog: Catalog,
@@ -512,6 +546,186 @@ async function readExactly(
   return out;
 }
 
+function isRecordValue(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/** A stored name inside a backup manifest: one plain file name, no path. */
+function usableManifestStoredName(value: unknown): value is string {
+  if (typeof value !== 'string' || !value) return false;
+  if (value.includes('/') || value.includes('\\')) return false;
+  const trimmed = value.trim();
+  if (trimmed === '.' || trimmed === '..') return false;
+  for (const ch of value) {
+    const code = ch.codePointAt(0) ?? 0;
+    if (code <= 0x1f || (code >= 0x7f && code <= 0x9f)) return false;
+  }
+  return true;
+}
+
+const MANIFEST_UNREADABLE_MESSAGE = 'manifest پشتیبان خوانا نیست.';
+
+/**
+ * Parse and validate a backup manifest. The format tag and version
+ * must both be ones this build supports; anything else is rejected
+ * instead of being read as an empty or foreign backup.
+ */
+function parseBackupManifest(text: string): BackupManifest {
+  let raw: unknown;
+  try {
+    raw = JSON.parse(text) as unknown;
+  } catch {
+    throw new Error(MANIFEST_UNREADABLE_MESSAGE);
+  }
+  if (!isRecordValue(raw)) throw new Error(MANIFEST_UNREADABLE_MESSAGE);
+  if (raw.format !== BACKUP_FORMAT) {
+    throw new Error('این فایل پشتیبان درس‌پک نیست.');
+  }
+  if (raw.version !== BACKUP_VERSION) {
+    throw new Error('این نسخهٔ پشتیبان پشتیبانی نمی‌شود.');
+  }
+  if (raw.createdAt !== undefined && typeof raw.createdAt !== 'string') {
+    throw new Error(MANIFEST_UNREADABLE_MESSAGE);
+  }
+  if (!Array.isArray(raw.files)) throw new Error(MANIFEST_UNREADABLE_MESSAGE);
+  const seen = new Set<string>();
+  for (const entry of raw.files as unknown[]) {
+    if (!isRecordValue(entry)) throw new Error(MANIFEST_UNREADABLE_MESSAGE);
+    if (!usableManifestStoredName(entry.storedName) || typeof entry.trashed !== 'boolean') {
+      throw new Error(MANIFEST_UNREADABLE_MESSAGE);
+    }
+    if (seen.has(entry.storedName)) throw new Error(MANIFEST_UNREADABLE_MESSAGE);
+    seen.add(entry.storedName);
+  }
+  return raw as unknown as BackupManifest;
+}
+
+/** Parse the catalog inside a backup; a corrupt catalog is fatal, never an empty library. */
+function parseBackupCatalog(text: string): Catalog {
+  if (!text.trim()) throw new Error(BACKUP_UNREADABLE_MESSAGE);
+  const detailed = parseCatalogDetailed(text);
+  if (detailed.corrupt) throw new Error(BACKUP_UNREADABLE_MESSAGE);
+  return detailed.catalog;
+}
+
+/** Parse the task store inside a backup; a corrupt store is fatal, never an empty one. */
+function parseBackupTasks(text: string): TaskStore {
+  let raw: unknown;
+  try {
+    raw = JSON.parse(text) as unknown;
+  } catch {
+    throw new Error(BACKUP_UNREADABLE_MESSAGE);
+  }
+  if (!isRecordValue(raw) || !Array.isArray(raw.tasks)) throw new Error(BACKUP_UNREADABLE_MESSAGE);
+  return parseTaskStore(text);
+}
+
+/**
+ * Structural checks over the parsed central directory: the entry
+ * count must match the directory claim, names must be unique and
+ * plain relative paths, methods supported, and every declared size
+ * inside the budgets. Anything ambiguous is rejected here, before
+ * any entry bytes are trusted.
+ */
+function validateBackupEntries(
+  entries: readonly ZipEntryInfo[],
+  opts: {
+    totalEntries: number;
+    archiveSize: number;
+    cdOffset: number;
+    cdSize: number;
+    eocdOffset?: number;
+    commentLength?: number;
+    hasZip64LocatorGap: boolean;
+    maxEntryBytes: number;
+    maxTotalBytes: number;
+  },
+): void {
+  if (opts.totalEntries !== entries.length) throw new Error(BACKUP_UNREADABLE_MESSAGE);
+  if (opts.eocdOffset !== undefined) {
+    const cdEnd = opts.cdOffset + opts.cdSize;
+    if (cdEnd > opts.eocdOffset) throw new Error(BACKUP_UNREADABLE_MESSAGE);
+    if (opts.commentLength !== undefined && opts.eocdOffset + 22 + opts.commentLength !== opts.archiveSize) {
+      throw new Error(BACKUP_UNREADABLE_MESSAGE);
+    }
+    if (opts.eocdOffset - cdEnd > 0 && !opts.hasZip64LocatorGap) {
+      throw new Error(BACKUP_UNREADABLE_MESSAGE);
+    }
+  }
+  const seen = new Set<string>();
+  let total = 0;
+  for (const entry of entries) {
+    if (!entry.name || seen.has(entry.name)) throw new Error(BACKUP_UNREADABLE_MESSAGE);
+    seen.add(entry.name);
+    if (
+      entry.name.startsWith('/') ||
+      entry.name.includes('\\') ||
+      entry.name.split('/').some((segment) => segment === '..' || segment === '.')
+    ) {
+      throw new Error(BACKUP_UNREADABLE_MESSAGE);
+    }
+    for (const ch of entry.name) {
+      const code = ch.codePointAt(0) ?? 0;
+      if (code <= 0x1f || code === 0x7f) throw new Error(BACKUP_UNREADABLE_MESSAGE);
+    }
+    if (entry.method !== 0 && entry.method !== 8) throw new Error(BACKUP_UNREADABLE_MESSAGE);
+    if (
+      !Number.isSafeInteger(entry.compressedSize) ||
+      !Number.isSafeInteger(entry.uncompressedSize) ||
+      !Number.isSafeInteger(entry.localOffset) ||
+      entry.compressedSize < 0 ||
+      entry.uncompressedSize < 0 ||
+      entry.localOffset < 0
+    ) {
+      throw new Error(BACKUP_UNREADABLE_MESSAGE);
+    }
+    if (entry.method === 0 && entry.compressedSize !== entry.uncompressedSize) {
+      throw new Error(BACKUP_UNREADABLE_MESSAGE);
+    }
+    assertWithinBudget(entry.uncompressedSize, total, opts.maxEntryBytes, opts.maxTotalBytes);
+    total += entry.uncompressedSize;
+  }
+}
+
+interface BackupEntryRange {
+  localOffset: number;
+  dataEnd: number;
+}
+
+/** Entry byte ranges must sit before the central directory and never overlap. */
+function assertBackupEntryRanges(ranges: readonly BackupEntryRange[], cdOffset: number): void {
+  const sorted = [...ranges].sort((a, b) => a.localOffset - b.localOffset);
+  let previousEnd = 0;
+  for (const range of sorted) {
+    if (range.dataEnd > cdOffset || range.localOffset < previousEnd) {
+      throw new Error(BACKUP_UNREADABLE_MESSAGE);
+    }
+    previousEnd = Math.max(previousEnd, range.dataEnd);
+  }
+}
+
+/**
+ * Compare a local header against its central entry. With a data
+ * descriptor the local CRC/sizes are zero by design and only the
+ * method is compared; saturated (Zip64) local fields are skipped.
+ */
+function assertLocalHeaderMatches(entry: ZipEntryInfo, header: Uint8Array): void {
+  const view = new DataView(header.buffer, header.byteOffset, header.byteLength);
+  const flags = view.getUint16(6, true);
+  if (view.getUint16(8, true) !== entry.method) throw new Error(BACKUP_UNREADABLE_MESSAGE);
+  if ((flags & ZIP_FLAG_DATA_DESCRIPTOR) !== 0) return;
+  const crc = view.getUint32(14, true);
+  const compressed = view.getUint32(18, true);
+  const uncompressed = view.getUint32(22, true);
+  if (crc !== 0xffffffff && crc !== entry.crc32) throw new Error(BACKUP_UNREADABLE_MESSAGE);
+  if (compressed !== 0xffffffff && compressed !== entry.compressedSize) {
+    throw new Error(BACKUP_UNREADABLE_MESSAGE);
+  }
+  if (uncompressed !== 0xffffffff && uncompressed !== entry.uncompressedSize) {
+    throw new Error(BACKUP_UNREADABLE_MESSAGE);
+  }
+}
+
 async function readCentralDirectory(
   reader: BackupRangeReader,
   resolved: ResolvedOpenOptions,
@@ -529,13 +743,54 @@ async function readCentralDirectory(
   if (eocd.cdOffset < 0 || eocd.cdOffset + eocd.cdSize > reader.size) {
     throw new Error(BACKUP_UNREADABLE_MESSAGE);
   }
-  const central = await readExactly(reader, eocd.cdOffset, eocd.cdSize, resolved);
-  const entries = parseZipCentralDirectory(central);
-  let total = 0;
-  for (const entry of entries) {
-    assertWithinBudget(entry.uncompressedSize, total, resolved.maxEntryBytes, resolved.maxTotalBytes);
-    total += entry.uncompressedSize;
+  // A gap between the central directory and the end record is only
+  // legitimate when it holds the Zip64 locator/record.
+  let hasZip64LocatorGap = false;
+  if (eocd.eocdOffset !== undefined && eocd.eocdOffset - (eocd.cdOffset + eocd.cdSize) > 0) {
+    if (eocd.eocdOffset < 20) throw new Error(BACKUP_UNREADABLE_MESSAGE);
+    const locator = await readExactly(reader, eocd.eocdOffset - 20, 4, resolved);
+    hasZip64LocatorGap =
+      new DataView(locator.buffer, locator.byteOffset, locator.byteLength).getUint32(0, true) ===
+      ZIP64_LOCATOR_SIG;
   }
+  const central = await readExactly(reader, eocd.cdOffset, eocd.cdSize, resolved);
+  let entries: ZipEntryInfo[];
+  try {
+    entries = parseZipCentralDirectory(central, { strict: true });
+  } catch {
+    throw new Error(BACKUP_UNREADABLE_MESSAGE);
+  }
+  validateBackupEntries(entries, {
+    totalEntries: eocd.totalEntries,
+    archiveSize: reader.size,
+    cdOffset: eocd.cdOffset,
+    cdSize: eocd.cdSize,
+    eocdOffset: eocd.eocdOffset,
+    commentLength: eocd.commentLength,
+    hasZip64LocatorGap,
+    maxEntryBytes: resolved.maxEntryBytes,
+    maxTotalBytes: resolved.maxTotalBytes,
+  });
+
+  // Every local header must agree with its central entry (name and
+  // method always; CRC and sizes unless a data descriptor or Zip64
+  // placeholder says otherwise), and entry bytes must end before
+  // the central directory without overlapping each other.
+  const ranges: BackupEntryRange[] = [];
+  for (const entry of entries) {
+    const header = await readExactly(reader, entry.localOffset, 30, resolved);
+    const headerLength = zipEntryDataOffset(header);
+    if (headerLength === null) throw new Error(BACKUP_UNREADABLE_MESSAGE);
+    const nameLength = new DataView(header.buffer, header.byteOffset, header.byteLength).getUint16(
+      26,
+      true,
+    );
+    const localName = strFromU8(await readExactly(reader, entry.localOffset + 30, nameLength, resolved));
+    if (localName !== entry.name) throw new Error(BACKUP_UNREADABLE_MESSAGE);
+    assertLocalHeaderMatches(entry, header);
+    ranges.push({ localOffset: entry.localOffset, dataEnd: entry.localOffset + headerLength + entry.compressedSize });
+  }
+  assertBackupEntryRanges(ranges, eocd.cdOffset);
   return entries;
 }
 
@@ -548,6 +803,9 @@ async function extractEntryToSink(
   checkBackupToken(resolved.token);
   if (info.uncompressedSize > resolved.maxEntryBytes) throw new Error(BACKUP_TOO_LARGE_MESSAGE);
   if (info.method !== 0 && info.method !== 8) throw new Error(BACKUP_UNREADABLE_MESSAGE);
+  if (info.method === 0 && info.compressedSize !== info.uncompressedSize) {
+    throw new Error(BACKUP_UNREADABLE_MESSAGE);
+  }
   const header = await readExactly(reader, info.localOffset, 30, resolved);
   const headerLength = zipEntryDataOffset(header);
   if (headerLength === null) throw new Error(BACKUP_UNREADABLE_MESSAGE);
@@ -557,6 +815,9 @@ async function extractEntryToSink(
   let crcState = 0xffffffff;
   const emit = async (chunk: Uint8Array): Promise<void> => {
     if (chunk.length === 0) return;
+    // A chunk that would pass the declared size is rejected before
+    // the sink (often a file writer) ever sees it.
+    if (written + chunk.length > info.uncompressedSize) throw new Error(BACKUP_UNREADABLE_MESSAGE);
     crcState = updateCrc(crcState, chunk);
     written += chunk.length;
     await sink.write(chunk);
@@ -646,28 +907,21 @@ export async function openBackup(
   if (!manifestInfo) {
     throw new Error('این فایل پشتیبان درس‌پک نیست (manifest پیدا نشد).');
   }
-  let manifest: BackupManifest;
-  try {
-    manifest = JSON.parse(strFromU8(await extractMetadataEntry(reader, manifestInfo, resolved))) as BackupManifest;
-  } catch (e) {
-    if (e instanceof Error && e.message === BACKUP_TOO_LARGE_MESSAGE) throw e;
-    if (e instanceof Error && e.message === BACKUP_CANCELLED) throw e;
-    if (e instanceof Error && e.message === BACKUP_UNREADABLE_MESSAGE) throw e;
-    throw new Error('manifest پشتیبان خوانا نیست.');
-  }
-  if (manifest.format !== BACKUP_FORMAT) {
-    throw new Error('این فایل پشتیبان درس‌پک نیست.');
-  }
+  const manifest = parseBackupManifest(
+    strFromU8(await extractMetadataEntry(reader, manifestInfo, resolved)),
+  );
 
   const catalogInfo = byName.get('catalog.json');
   if (!catalogInfo) {
     throw new Error('فهرست کتابخانه داخل پشتیبان پیدا نشد.');
   }
-  const catalog = parseCatalog(strFromU8(await extractMetadataEntry(reader, catalogInfo, resolved)));
+  const catalog = parseBackupCatalog(
+    strFromU8(await extractMetadataEntry(reader, catalogInfo, resolved)),
+  );
 
   const tasksInfo = byName.get('tasks.json');
   const tasks = tasksInfo
-    ? parseTaskStore(strFromU8(await extractMetadataEntry(reader, tasksInfo, resolved)))
+    ? parseBackupTasks(strFromU8(await extractMetadataEntry(reader, tasksInfo, resolved)))
     : null;
 
   let missing = 0;
@@ -709,6 +963,9 @@ function extractEntrySync(
 ): number {
   if (info.uncompressedSize > MAX_BACKUP_ENTRY_BYTES) throw new Error(BACKUP_TOO_LARGE_MESSAGE);
   if (info.method !== 0 && info.method !== 8) throw new Error(BACKUP_UNREADABLE_MESSAGE);
+  if (info.method === 0 && info.compressedSize !== info.uncompressedSize) {
+    throw new Error(BACKUP_UNREADABLE_MESSAGE);
+  }
   if (info.localOffset < 0 || info.localOffset + 30 > bytes.length) {
     throw new Error(BACKUP_UNREADABLE_MESSAGE);
   }
@@ -722,6 +979,7 @@ function extractEntrySync(
   let written = 0;
   let crcState = 0xffffffff;
   const emit = (chunk: Uint8Array): void => {
+    if (written + chunk.length > info.uncompressedSize) throw new Error(BACKUP_UNREADABLE_MESSAGE);
     crcState = updateCrc(crcState, chunk);
     written += chunk.length;
     void sink.write(chunk);
@@ -756,7 +1014,13 @@ function extractEntrySync(
   return written;
 }
 
-function collectEntrySync(bytes: Uint8Array, info: ZipEntryInfo, chunkBytes: number): Uint8Array {
+function collectEntrySync(
+  bytes: Uint8Array,
+  info: ZipEntryInfo,
+  chunkBytes: number,
+  maxBytes: number = MAX_BACKUP_ENTRY_BYTES,
+): Uint8Array {
+  if (info.uncompressedSize > maxBytes) throw new Error(BACKUP_TOO_LARGE_MESSAGE);
   const chunks: Uint8Array[] = [];
   let total = 0;
   extractEntrySync(
@@ -764,6 +1028,7 @@ function collectEntrySync(bytes: Uint8Array, info: ZipEntryInfo, chunkBytes: num
     info,
     {
       write(chunk: Uint8Array): void {
+        if (total + chunk.length > maxBytes) throw new Error(BACKUP_TOO_LARGE_MESSAGE);
         chunks.push(chunk);
         total += chunk.length;
       },
@@ -771,6 +1036,11 @@ function collectEntrySync(bytes: Uint8Array, info: ZipEntryInfo, chunkBytes: num
     chunkBytes,
   );
   return concatChunks(chunks, total);
+}
+
+/** Metadata entries are read whole, so they get the metadata cap in both parsers. */
+function collectMetadataEntrySync(bytes: Uint8Array, info: ZipEntryInfo): Uint8Array {
+  return collectEntrySync(bytes, info, BACKUP_CHUNK_BYTES, MAX_BACKUP_METADATA_BYTES);
 }
 
 /**
@@ -786,8 +1056,51 @@ export function parseBackupZip(bytes: Uint8Array): ParsedBackup {
   const eocd = findZipEocd(bytes, 0);
   if (!eocd) throw new Error(BACKUP_UNREADABLE_MESSAGE);
   if (eocd.cdOffset + eocd.cdSize > bytes.length) throw new Error(BACKUP_UNREADABLE_MESSAGE);
-  const infos = parseZipCentralDirectory(bytes.subarray(eocd.cdOffset, eocd.cdOffset + eocd.cdSize));
-  assertBackupEntriesWithinBudget(infos);
+  let hasZip64LocatorGap = false;
+  if (eocd.eocdOffset !== undefined && eocd.eocdOffset - (eocd.cdOffset + eocd.cdSize) > 0) {
+    if (eocd.eocdOffset < 20) throw new Error(BACKUP_UNREADABLE_MESSAGE);
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    hasZip64LocatorGap = view.getUint32(eocd.eocdOffset - 20, true) === ZIP64_LOCATOR_SIG;
+  }
+  let infos: ZipEntryInfo[];
+  try {
+    infos = parseZipCentralDirectory(bytes.subarray(eocd.cdOffset, eocd.cdOffset + eocd.cdSize), {
+      strict: true,
+    });
+  } catch {
+    throw new Error(BACKUP_UNREADABLE_MESSAGE);
+  }
+  validateBackupEntries(infos, {
+    totalEntries: eocd.totalEntries,
+    archiveSize: bytes.length,
+    cdOffset: eocd.cdOffset,
+    cdSize: eocd.cdSize,
+    eocdOffset: eocd.eocdOffset,
+    commentLength: eocd.commentLength,
+    hasZip64LocatorGap,
+    maxEntryBytes: MAX_BACKUP_ENTRY_BYTES,
+    maxTotalBytes: MAX_BACKUP_TOTAL_BYTES,
+  });
+  const ranges: BackupEntryRange[] = [];
+  for (const info of infos) {
+    if (info.localOffset + 30 > bytes.length) throw new Error(BACKUP_UNREADABLE_MESSAGE);
+    const header = bytes.subarray(info.localOffset, info.localOffset + 30);
+    const headerLength = zipEntryDataOffset(header);
+    if (headerLength === null) throw new Error(BACKUP_UNREADABLE_MESSAGE);
+    const nameLength = new DataView(header.buffer, header.byteOffset, header.byteLength).getUint16(
+      26,
+      true,
+    );
+    if (info.localOffset + 30 + nameLength > bytes.length) throw new Error(BACKUP_UNREADABLE_MESSAGE);
+    const localName = strFromU8(bytes.subarray(info.localOffset + 30, info.localOffset + 30 + nameLength));
+    if (localName !== info.name) throw new Error(BACKUP_UNREADABLE_MESSAGE);
+    assertLocalHeaderMatches(info, header);
+    ranges.push({
+      localOffset: info.localOffset,
+      dataEnd: info.localOffset + headerLength + info.compressedSize,
+    });
+  }
+  assertBackupEntryRanges(ranges, eocd.cdOffset);
 
   const byName = new Map<string, ZipEntryInfo>();
   for (const info of infos) byName.set(info.name, info);
@@ -796,22 +1109,13 @@ export function parseBackupZip(bytes: Uint8Array): ParsedBackup {
   if (!manifestInfo) {
     throw new Error('این فایل پشتیبان درس‌پک نیست (manifest پیدا نشد).');
   }
-  let manifest: BackupManifest;
-  try {
-    manifest = JSON.parse(strFromU8(collectEntrySync(bytes, manifestInfo, BACKUP_CHUNK_BYTES))) as BackupManifest;
-  } catch (e) {
-    if (e instanceof Error && e.message === BACKUP_UNREADABLE_MESSAGE) throw e;
-    throw new Error('manifest پشتیبان خوانا نیست.');
-  }
-  if (manifest.format !== BACKUP_FORMAT) {
-    throw new Error('این فایل پشتیبان درس‌پک نیست.');
-  }
+  parseBackupManifest(strFromU8(collectMetadataEntrySync(bytes, manifestInfo)));
 
   const catalogInfo = byName.get('catalog.json');
   if (!catalogInfo) {
     throw new Error('فهرست کتابخانه داخل پشتیبان پیدا نشد.');
   }
-  const catalog = parseCatalog(strFromU8(collectEntrySync(bytes, catalogInfo, BACKUP_CHUNK_BYTES)));
+  const catalog = parseBackupCatalog(strFromU8(collectMetadataEntrySync(bytes, catalogInfo)));
 
   const files = new Map<string, Uint8Array>();
   let missing = 0;
@@ -827,7 +1131,7 @@ export function parseBackupZip(bytes: Uint8Array): ParsedBackup {
 
   const tasksInfo = byName.get('tasks.json');
   const tasks = tasksInfo
-    ? parseTaskStore(strFromU8(collectEntrySync(bytes, tasksInfo, BACKUP_CHUNK_BYTES)))
+    ? parseBackupTasks(strFromU8(collectMetadataEntrySync(bytes, tasksInfo)))
     : null;
   return { catalog, files, missing, tasks };
 }

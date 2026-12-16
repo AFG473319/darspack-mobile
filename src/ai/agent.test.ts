@@ -139,7 +139,7 @@ describe('runAgentTurn', () => {
     expect(executeTool).toHaveBeenCalledTimes(1);
   });
 
-  it('auto tier does not ask again when history already had a content read', async () => {
+  it('auto tier asks again in a new turn even when history already had a content read', async () => {
     const history: AiChatMessage[] = [
       userMsg,
       {
@@ -165,7 +165,7 @@ describe('runAgentTurn', () => {
       executeTool,
       authorize,
     });
-    expect(authorize).not.toHaveBeenCalled();
+    expect(authorize).toHaveBeenCalledTimes(1);
     expect(executeTool).toHaveBeenCalledTimes(1);
   });
 
@@ -190,6 +190,163 @@ describe('runAgentTurn', () => {
     });
     expect(authorize).toHaveBeenCalledTimes(1);
     expect(executeTool).toHaveBeenCalledTimes(2);
+  });
+
+  it('a denied first content read does not unlock or execute later content reads in the turn', async () => {
+    mockSend
+      .mockResolvedValueOnce(
+        turn('', [
+          { id: 'c1', name: 'read_file_text', args: { id: 1 } },
+          { id: 'c2', name: 'read_file_content', args: { id: 2 } },
+        ]),
+      )
+      .mockResolvedValueOnce(turn('باشد'));
+    const authorize = vi.fn(async () => false);
+    const executeTool = vi.fn(async () => ({ text: 'متن' }));
+    const result = await runAgentTurn([userMsg], {
+      provider: 'openrouter',
+      model: 'm',
+      apiKey: 'k',
+      tier: 'auto',
+      executeTool,
+      authorize,
+    });
+    expect(authorize).toHaveBeenCalledTimes(1);
+    expect(executeTool).not.toHaveBeenCalled();
+    const denied = result.appended.filter((m) => m.role === 'tool' && (m.content ?? '').includes('denied by the user'));
+    expect(denied).toHaveLength(2);
+  });
+
+  it('a failed first content read does not unlock the next one', async () => {
+    mockSend
+      .mockResolvedValueOnce(
+        turn('', [
+          { id: 'c1', name: 'read_file_text', args: { id: 1 } },
+          { id: 'c2', name: 'read_file_text', args: { id: 2 } },
+        ]),
+      )
+      .mockResolvedValueOnce(turn('خواندم'));
+    const authorize = vi.fn(async () => true);
+    const executeTool = vi
+      .fn(async (_call: ToolCall): Promise<unknown> => ({ text: 'متن' }))
+      .mockResolvedValueOnce({ error: 'stored copy is not on the phone' });
+    await runAgentTurn([userMsg], {
+      provider: 'openrouter',
+      model: 'm',
+      apiKey: 'k',
+      tier: 'auto',
+      executeTool,
+      authorize,
+    });
+    expect(authorize).toHaveBeenCalledTimes(2);
+    expect(executeTool).toHaveBeenCalledTimes(2);
+  });
+
+  it('a denial binds the identical call for the rest of the turn', async () => {
+    mockSend
+      .mockResolvedValueOnce(
+        turn('', [
+          { id: 'c1', name: 'erase_file', args: { id: 1 } },
+          { id: 'c2', name: 'erase_file', args: { id: 1 } },
+        ]),
+      )
+      .mockResolvedValueOnce(turn('باشد'));
+    const authorize = vi.fn(async () => false);
+    const executeTool = vi.fn(async () => ({ erased: 1 }));
+    await runAgentTurn([userMsg], {
+      provider: 'openrouter',
+      model: 'm',
+      apiKey: 'k',
+      tier: 'auto',
+      executeTool,
+      authorize,
+    });
+    expect(authorize).toHaveBeenCalledTimes(1);
+    expect(executeTool).not.toHaveBeenCalled();
+  });
+
+  it('caps the number of tool calls in one turn', async () => {
+    mockSend
+      .mockResolvedValueOnce(
+        turn('', [
+          { id: 'c1', name: 'search_files', args: { query: 'a' } },
+          { id: 'c2', name: 'search_files', args: { query: 'b' } },
+          { id: 'c3', name: 'search_files', args: { query: 'c' } },
+        ]),
+      )
+      .mockResolvedValueOnce(turn('تمام'));
+    const executeTool = vi.fn(async () => ({ count: 0 }));
+    const result = await runAgentTurn([userMsg], {
+      provider: 'openrouter',
+      model: 'm',
+      apiKey: 'k',
+      tier: 'full',
+      executeTool,
+      authorize: vi.fn(async () => true),
+      maxToolCallsPerTurn: 2,
+    });
+    expect(executeTool).toHaveBeenCalledTimes(2);
+    const capped = result.appended.find((m) => (m.content ?? '').includes('tool-call limit reached'));
+    expect(capped).toBeTruthy();
+  });
+
+  it('re-checks the tier before each call, so a mid-turn change re-arms egress confirmation', async () => {
+    mockSend
+      .mockResolvedValueOnce(
+        turn('', [
+          { id: 'c1', name: 'read_file_text', args: { id: 1 } },
+          { id: 'c2', name: 'read_file_text', args: { id: 2 } },
+        ]),
+      )
+      .mockResolvedValueOnce(turn('خواندم'));
+    let tier: 'full' | 'auto' = 'full';
+    const authorize = vi.fn(async () => true);
+    const executeTool = vi.fn(async (_call: ToolCall) => {
+      tier = 'auto';
+      return { text: 'متن' };
+    });
+    await runAgentTurn([userMsg], {
+      provider: 'openrouter',
+      model: 'm',
+      apiKey: 'k',
+      tier: 'full',
+      getTier: () => tier,
+      executeTool,
+      authorize,
+    });
+    expect(authorize).toHaveBeenCalledTimes(1);
+    expect(executeTool).toHaveBeenCalledTimes(2);
+  });
+
+  it('stop during a pending confirmation settles the run without executing, even if answered later', async () => {
+    mockSend.mockResolvedValueOnce(
+      turn('', [{ id: 'c1', name: 'erase_file', args: { id: 1 } }]),
+    );
+    const controller = new AbortController();
+    let answer: (allowed: boolean) => void = () => undefined;
+    const authorize = vi.fn(
+      () =>
+        new Promise<boolean>((resolve) => {
+          answer = resolve;
+        }),
+    );
+    const executeTool = vi.fn(async () => ({ erased: 1 }));
+    const pending = runAgentTurn([userMsg], {
+      provider: 'openrouter',
+      model: 'm',
+      apiKey: 'k',
+      tier: 'auto',
+      signal: controller.signal,
+      executeTool,
+      authorize,
+    });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(authorize).toHaveBeenCalledTimes(1);
+    controller.abort();
+    const result = await pending;
+    answer(true);
+    expect(result.stopReason).toBe('cancelled');
+    expect(executeTool).not.toHaveBeenCalled();
   });
 
   it('passes the run signal to executeTool', async () => {

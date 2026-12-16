@@ -3,7 +3,7 @@
  * a clear-all action, and in-place permanent-delete confirmations.
  * Nothing here deletes without an explicit confirmation tap.
  */
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { JSX, ReactNode } from 'react';
 import {
   Animated,
@@ -13,6 +13,8 @@ import {
   StyleSheet,
   Text,
   View,
+  type NativeScrollEvent,
+  type NativeSyntheticEvent,
 } from 'react-native';
 import { Check, CheckCheck, RotateCcw, Trash2 } from 'lucide-react-native';
 import { formatBytes } from '../core/format';
@@ -20,6 +22,7 @@ import { persianDigits } from '../core/normalize';
 import type { LibraryFile } from '../core/types';
 import { BackBar } from './BackBar';
 import { AnimatedPressable, FadeRise, useActiveFade } from './motion';
+import { nextRestoreStep } from './scrollRestore';
 import { SelectionDock } from './SelectionDock';
 import { useTheme } from './ThemeContext';
 import type { ThemeTokens } from './theme';
@@ -37,6 +40,21 @@ export interface TrashScreenProps {
   initialSelectedIds?: readonly number[];
   initialConfirmClear?: boolean;
   initialConfirmBulk?: boolean;
+  /**
+   * Screen-local state to restore on mount (held by the app shell
+   * while this screen is unmounted). All optional; omitted in previews.
+   */
+  initialScrollOffset?: number;
+  onSelectedIdsChange?: (ids: readonly number[]) => void;
+  onConfirmIdChange?: (id: number | null) => void;
+  onScrollOffsetChange?: (offset: number) => void;
+}
+
+/** Screen-local UI state the app shell can hold across unmounts. */
+export interface TrashScreenUiState {
+  selectedIds: readonly number[];
+  confirmId: number | null;
+  scrollOffset: number;
 }
 
 function fa(n: number): string {
@@ -100,7 +118,7 @@ function SelectedSurface({ selected, children }: { selected: boolean; children: 
   return <Animated.View style={{ backgroundColor }}>{children}</Animated.View>;
 }
 
-export function TrashScreen({ files, onBack, onRestore, onRestoreMany, onErase, onEraseMany, onEraseAll, initialConfirmId, initialSelectedIds, initialConfirmClear, initialConfirmBulk }: TrashScreenProps): JSX.Element {
+export function TrashScreen({ files, onBack, onRestore, onRestoreMany, onErase, onEraseMany, onEraseAll, initialConfirmId, initialSelectedIds, initialConfirmClear, initialConfirmBulk, initialScrollOffset, onSelectedIdsChange, onConfirmIdChange, onScrollOffsetChange }: TrashScreenProps): JSX.Element {
   const { theme } = useTheme();
   const styles = useMemo(() => createStyles(theme), [theme]);
   const [confirmId, setConfirmId] = useState<number | null>(initialConfirmId ?? null);
@@ -108,6 +126,56 @@ export function TrashScreen({ files, onBack, onRestore, onRestoreMany, onErase, 
   const [selectedIds, setSelectedIds] = useState<ReadonlySet<number>>(() => new Set(initialSelectedIds ?? []));
   const [confirmBulk, setConfirmBulk] = useState(initialConfirmBulk ?? false);
   const [confirmClear, setConfirmClear] = useState(initialConfirmClear ?? false);
+
+  const notifyRef = useRef({ onSelectedIdsChange, onConfirmIdChange, onScrollOffsetChange });
+  notifyRef.current.onSelectedIdsChange = onSelectedIdsChange;
+  notifyRef.current.onConfirmIdChange = onConfirmIdChange;
+  notifyRef.current.onScrollOffsetChange = onScrollOffsetChange;
+  useEffect(() => {
+    notifyRef.current.onSelectedIdsChange?.([...selectedIds]);
+  }, [selectedIds]);
+  useEffect(() => {
+    notifyRef.current.onConfirmIdChange?.(confirmId);
+  }, [confirmId]);
+
+  // Scroll restore: ratchet toward the saved offset as the windowed
+  // list renders enough content, clamped to what exists; a user drag
+  // before the restore lands cancels it.
+  const listRef = useRef<FlatList<LibraryFile> | null>(null);
+  const scrollOffsetRef = useRef(initialScrollOffset ?? 0);
+  const restoreTargetRef = useRef(initialScrollOffset ?? 0);
+  const pendingRestoreRef = useRef((initialScrollOffset ?? 0) > 0);
+  const layoutHeightRef = useRef(0);
+  const restoreAttemptsRef = useRef(0);
+  const handleListScroll = useCallback((event: NativeSyntheticEvent<NativeScrollEvent>): void => {
+    if (pendingRestoreRef.current) return;
+    scrollOffsetRef.current = event.nativeEvent.contentOffset.y;
+    notifyRef.current.onScrollOffsetChange?.(scrollOffsetRef.current);
+  }, []);
+  const handleListContentSizeChange = useCallback((_width: number, height: number): void => {
+    if (!pendingRestoreRef.current) return;
+    restoreAttemptsRef.current += 1;
+    const step = nextRestoreStep({
+      target: restoreTargetRef.current,
+      contentHeight: height,
+      viewportHeight: layoutHeightRef.current,
+      attempt: restoreAttemptsRef.current,
+    });
+    if (step.done) {
+      pendingRestoreRef.current = false;
+      scrollOffsetRef.current = step.offset;
+    }
+    listRef.current?.scrollToOffset({ offset: step.offset, animated: false });
+  }, []);
+  const handleListScrollBeginDrag = useCallback((): void => {
+    pendingRestoreRef.current = false;
+  }, []);
+  useEffect(
+    () => () => {
+      notifyRef.current.onScrollOffsetChange?.(scrollOffsetRef.current);
+    },
+    [],
+  );
 
   useEffect(() => {
     if (!selectionMode) return;
@@ -192,10 +260,18 @@ export function TrashScreen({ files, onBack, onRestore, onRestoreMany, onErase, 
       ) : null}
 
       <FlatList<LibraryFile>
+        ref={listRef}
         data={sorted}
         keyExtractor={(item) => String(item.id)}
         contentContainerStyle={[styles.listContent, selectionMode ? styles.listContentSelected : null]}
         showsVerticalScrollIndicator={false}
+        scrollEventThrottle={16}
+        onScroll={handleListScroll}
+        onScrollBeginDrag={handleListScrollBeginDrag}
+        onLayout={(event) => {
+          layoutHeightRef.current = event.nativeEvent.layout.height;
+        }}
+        onContentSizeChange={handleListContentSizeChange}
         ListEmptyComponent={
           <FadeRise style={styles.emptyBox}>
             <Text style={styles.emptyTitle}>سطل زباله خالی است</Text>

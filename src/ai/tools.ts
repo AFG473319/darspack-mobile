@@ -353,10 +353,12 @@ export const TOOL_DEFS: readonly ToolDef[] = [
 export const TOOL_MAP: ReadonlyMap<string, ToolDef> = new Map(TOOL_DEFS.map((d) => [d.name, d]));
 
 /**
- * Whether the user must confirm this tool under the given tier.
- * Reads never confirm. Strict confirms everything else; Auto keeps
- * the hard floor (destructive, outward and access); Full confirms
- * nothing.
+ * Whether the user must confirm this tool category under the given
+ * tier. This is the category-level floor only: `read` tools can still
+ * require confirmation per call through `needsConfirmationForCall`,
+ * because every read result is sent to the provider. Strict confirms
+ * every non-read category; Auto keeps the hard floor (destructive,
+ * outward and access); Full confirms nothing.
  */
 export function needsConfirmation(tier: AiAccessTier, category: ToolCategory): boolean {
   if (category === 'read') return false;
@@ -368,6 +370,35 @@ export function needsConfirmation(tier: AiAccessTier, category: ToolCategory): b
 /** Tools whose result sends library file content to the model. */
 export function isContentEgressTool(name: string): boolean {
   return name === 'read_file_text' || name === 'read_file_content';
+}
+
+/** Kinds of egress reads: data sent to the provider by a read tool. */
+export type ToolEgressKind = 'metadata' | 'task' | 'content';
+
+/**
+ * Which egress kinds have already succeeded in the current turn.
+ * Denied or failed reads never set a flag, so a later read of the
+ * same kind in the same turn asks again.
+ */
+export interface EgressConfirmationState {
+  metadata: boolean;
+  task: boolean;
+  content: boolean;
+}
+
+/** The egress kind a tool belongs to, or null for non-egress tools. */
+export function egressKindForTool(name: string): ToolEgressKind | null {
+  if (isContentEgressTool(name)) return 'content';
+  if (name === 'list_tasks' || name === 'get_task') return 'task';
+  if (
+    name === 'search_files' ||
+    name === 'get_file' ||
+    name === 'list_subjects' ||
+    name === 'get_library_stats'
+  ) {
+    return 'metadata';
+  }
+  return null;
 }
 
 const CLEARABLE_UPDATE_FIELDS = ['subject', 'chapter', 'lesson', 'note', 'schoolYear'] as const;
@@ -385,26 +416,36 @@ function isBulkOrClearingWrite(call: {
 
 /**
  * Whether one specific tool call must be confirmed under the given
- * tier. Full never asks. Strict asks by category. Auto asks for the
- * hard-floor categories, for bulk/trash and metadata-clearing writes,
- * and for the first content-egress read when none has happened yet.
- * Unknown tools do not ask.
+ * tier. Full never asks. Strict asks for every non-read tool and for
+ * every egress read (metadata, tasks, file content). Auto asks for
+ * the hard-floor categories, for bulk/trash and metadata-clearing
+ * writes, and for the first successful egress read of each kind in a
+ * turn (see `EgressConfirmationState`). Unknown tools do not ask.
+ * The third argument also accepts the legacy boolean form, read as
+ * "content egress already succeeded".
  */
 export function needsConfirmationForCall(
   tier: AiAccessTier,
   call: { name: string; args?: Record<string, unknown> },
-  hasContentEgress: boolean,
+  hasContentEgress: boolean | EgressConfirmationState,
 ): boolean {
   if (tier === 'full') return false;
   const def = TOOL_MAP.get(call.name);
+  if (!def) return false;
+  const egressState: EgressConfirmationState =
+    typeof hasContentEgress === 'boolean'
+      ? { metadata: false, task: false, content: hasContentEgress }
+      : hasContentEgress;
+  const egressKind = egressKindForTool(call.name);
   if (tier === 'strict') {
-    return def ? needsConfirmation(tier, def.category) : false;
+    if (needsConfirmation(tier, def.category)) return true;
+    return egressKind !== null;
   }
-  if (def && (def.category === 'destructive' || def.category === 'outward' || def.category === 'access')) {
+  if (def.category === 'destructive' || def.category === 'outward' || def.category === 'access') {
     return true;
   }
   if (isBulkOrClearingWrite(call)) return true;
-  return isContentEgressTool(call.name) && !hasContentEgress;
+  return egressKind !== null && !egressState[egressKind];
 }
 
 function stripForGemini(schema: unknown): unknown {

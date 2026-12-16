@@ -9,7 +9,7 @@ const secureStore = vi.hoisted(() => ({
 
 vi.mock('expo-secure-store', () => secureStore);
 
-import { saveApiKey } from './keyStore';
+import { loadApiKey, saveApiKey } from './keyStore';
 
 beforeEach(() => {
   secureStore.isAvailableAsync.mockReset().mockResolvedValue(true);
@@ -55,5 +55,26 @@ describe('saveApiKey', () => {
     secureStore.isAvailableAsync.mockResolvedValue(false);
     await expect(saveApiKey('openrouter', 'key-1')).resolves.toBe(false);
     expect(secureStore.setItemAsync).not.toHaveBeenCalled();
+  });
+
+  it('refuses a malformed key without deleting the stored one', async () => {
+    await expect(saveApiKey('openrouter', 'ke y')).resolves.toBe(false);
+    await expect(saveApiKey('openrouter', 'k'.repeat(5000))).resolves.toBe(false);
+    expect(secureStore.setItemAsync).not.toHaveBeenCalled();
+    expect(secureStore.deleteItemAsync).not.toHaveBeenCalled();
+  });
+});
+
+describe('loadApiKey', () => {
+  it('returns a trimmed stored key', async () => {
+    secureStore.getItemAsync.mockResolvedValue('  key-1  ');
+    await expect(loadApiKey('google')).resolves.toBe('key-1');
+  });
+
+  it('treats a malformed stored value as absent', async () => {
+    secureStore.getItemAsync.mockResolvedValue('ke y');
+    await expect(loadApiKey('google')).resolves.toBeNull();
+    secureStore.getItemAsync.mockResolvedValue('key\u202E');
+    await expect(loadApiKey('google')).resolves.toBeNull();
   });
 });

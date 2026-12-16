@@ -111,41 +111,80 @@ export function serializeCatalog(catalog: Catalog): string {
   return JSON.stringify(normalizeCatalog(catalog));
 }
 
-export function parseCatalogDetailed(text: string | null | undefined): {
+export interface ParseCatalogResult {
   catalog: Catalog;
   corrupt: boolean;
-} {
+  /**
+   * True when loaded records had to be repaired to stay addressable:
+   * a duplicate id carrying a different stored file was given a fresh
+   * id, or a duplicate stored name was regenerated. Records are kept
+   * (never silently dropped with their files) except a repeated entry
+   * claiming the same stored copy as an earlier record with that id.
+   */
+  repaired: boolean;
+}
+
+export function parseCatalogDetailed(text: string | null | undefined): ParseCatalogResult {
   const empty: Catalog = { files: [], nextId: 1 };
-  if (!text) return { catalog: empty, corrupt: false };
+  if (!text) return { catalog: empty, corrupt: false, repaired: false };
   let raw: unknown;
   try {
     raw = JSON.parse(text);
   } catch {
-    return { catalog: empty, corrupt: true };
+    return { catalog: empty, corrupt: true, repaired: false };
   }
-  if (!isRecord(raw) || !Array.isArray(raw.files)) return { catalog: empty, corrupt: true };
+  return parseCatalogRaw(raw);
+}
 
-  const seen = new Set<number>();
-  const seenStoredNames = new Set<string>();
-  const files: LibraryFile[] = [];
+/** Parse an already-decoded JSON value as a catalog (see parseCatalogDetailed). */
+export function parseCatalogRaw(raw: unknown): ParseCatalogResult {
+  const empty: Catalog = { files: [], nextId: 1 };
+  if (!isRecord(raw) || !Array.isArray(raw.files)) return { catalog: empty, corrupt: true, repaired: false };
+
+  const coerced: LibraryFile[] = [];
   let maxId = 0;
   for (const entry of raw.files) {
     const file = coerceFile(entry);
-    if (!file || seen.has(file.id)) continue;
-    seen.add(file.id);
-    if (file.storedName) {
-      if (seenStoredNames.has(file.storedName)) {
-        file.storedName = regeneratedStoredName(file, seenStoredNames);
-      }
-      seenStoredNames.add(file.storedName);
-    }
-    files.push(file);
+    if (!file) continue;
+    coerced.push(file);
     if (file.id > maxId) maxId = file.id;
+  }
+
+  const byId = new Map<number, LibraryFile>();
+  const seenStoredNames = new Set<string>();
+  const files: LibraryFile[] = [];
+  let freshId = maxId + 1;
+  let repaired = false;
+  for (const original of coerced) {
+    let file = original;
+    const claim = byId.get(file.id);
+    if (claim) {
+      // A later entry with an already-seen id: when it claims the
+      // same stored copy (or no copy) as the record kept for that id,
+      // dropping it loses nothing. When it carries a different stored
+      // copy, that file exists on disk and must stay reachable, so
+      // the record is kept under a fresh id instead of being dropped.
+      if (file.storedName === claim.storedName) continue;
+      repaired = true;
+      file = { ...file, id: freshId };
+      freshId += 1;
+    }
+    const storedName = file.storedName;
+    if (storedName) {
+      if (seenStoredNames.has(storedName)) {
+        file = { ...file, storedName: regeneratedStoredName(file, seenStoredNames), available: false };
+        repaired = true;
+      }
+      seenStoredNames.add(storedName);
+    }
+    byId.set(file.id, file);
+    files.push(file);
   }
   const storedNext = toIntOrNull(raw.nextId) ?? 1;
   return {
-    catalog: { files, nextId: Math.max(storedNext, maxId + 1, 1) },
+    catalog: { files, nextId: Math.max(storedNext, maxId + 1, freshId, 1) },
     corrupt: false,
+    repaired,
   };
 }
 
@@ -179,8 +218,10 @@ export function withNextIdAtLeast(catalog: Catalog, floor: number): Catalog {
 
 /**
  * Canonical form of a catalog held or persisted in memory: malformed
- * entries dropped, duplicate ids dropped (first wins, matching the
- * parser), duplicate stored names regenerated, and `nextId` raised
+ * entries dropped, duplicate ids dropped (first wins; a catalog
+ * loaded from disk has already been repaired by the parser, so its
+ * records are unique here), duplicate stored names regenerated, and
+ * `nextId` raised
  * to at least `floor` and past every live id. Serializing runs
  * through this, so a stored catalog can never carry a duplicate id
  * or a counter that would reuse one.

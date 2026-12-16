@@ -5,8 +5,8 @@
  * grouped rows on one filled surface per section, separated by
  * hairlines — no card-in-card borders.
  */
-import { useEffect, useMemo, useRef } from 'react';
-import type { JSX, ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { ComponentRef, JSX, ReactNode } from 'react';
 import {
   ActivityIndicator,
   Animated,
@@ -17,11 +17,17 @@ import {
   Switch,
   Text,
   View,
+  type NativeScrollEvent,
+  type NativeSyntheticEvent,
 } from 'react-native';
 import { Archive, FileUp, FolderOpen, Monitor, Moon, RefreshCw } from 'lucide-react-native';
 import { persianDigits } from '../core/normalize';
 import { BackBar } from './BackBar';
+import { ltr } from './bidi';
 import { AiSettingsSection } from './AiSettingsSection';
+import { ConfirmSheet } from './ConfirmSheet';
+import { clampedScrollOffset } from './scrollRestore';
+import { useUnsavedGuard } from './useUnsavedGuard';
 import type { AiSettingsSectionProps } from './AiSettingsSection';
 import { AnimatedPressable, FadeRise, usePop } from './motion';
 import { useTheme } from './ThemeContext';
@@ -51,6 +57,19 @@ export interface SettingsScreenProps {
   /** AI assistant section (keys/models/tier); omitted in preview harnesses. */
   aiSettings?: AiSettingsSectionProps;
   onBack: () => void;
+  /**
+   * Screen-local state to restore on mount (held by the app shell
+   * while this screen is unmounted). All optional; omitted in previews.
+   */
+  initialScrollOffset?: number;
+  onScrollOffsetChange?: (offset: number) => void;
+  /** Optional starting discard-confirmation state for preview harnesses; omitted in the app. */
+  initialConfirmDiscard?: boolean;
+}
+
+/** Screen-local UI state the app shell can hold across unmounts. */
+export interface SettingsScreenUiState {
+  scrollOffset: number;
 }
 
 /** Colour dot that pops when its family becomes the active one. */
@@ -143,20 +162,75 @@ export function SettingsScreen(props: SettingsScreenProps): JSX.Element {
     stats,
     aiSettings,
     onBack,
+    initialScrollOffset,
+    onScrollOffsetChange,
+    initialConfirmDiscard,
   } = props;
+
+  const [aiDraftDirty, setAiDraftDirty] = useState(false);
+  const unsaved = useUnsavedGuard(aiDraftDirty, onBack, initialConfirmDiscard);
+
+  // Scroll restore: jump once layout and content sizes are both
+  // known, clamped to the rendered content; a user drag before the
+  // jump cancels the restore instead of fighting it.
+  const scrollRef = useRef<ComponentRef<typeof ScrollView>>(null);
+  const scrollOffsetRef = useRef(initialScrollOffset ?? 0);
+  const restoreTargetRef = useRef(initialScrollOffset ?? 0);
+  const pendingRestoreRef = useRef((initialScrollOffset ?? 0) > 0);
+  const layoutHeightRef = useRef(0);
+  const contentHeightRef = useRef(0);
+  const scrollNotifyRef = useRef(onScrollOffsetChange);
+  scrollNotifyRef.current = onScrollOffsetChange;
+  const tryRestoreScroll = useCallback((): void => {
+    if (!pendingRestoreRef.current) return;
+    if (layoutHeightRef.current <= 0 || contentHeightRef.current <= 0) return;
+    pendingRestoreRef.current = false;
+    scrollRef.current?.scrollTo({
+      y: clampedScrollOffset(restoreTargetRef.current, contentHeightRef.current, layoutHeightRef.current),
+      animated: false,
+    });
+  }, []);
+  const handleScroll = useCallback((event: NativeSyntheticEvent<NativeScrollEvent>): void => {
+    if (pendingRestoreRef.current) return;
+    scrollOffsetRef.current = event.nativeEvent.contentOffset.y;
+    scrollNotifyRef.current?.(scrollOffsetRef.current);
+  }, []);
+  useEffect(
+    () => () => {
+      scrollNotifyRef.current?.(scrollOffsetRef.current);
+    },
+    [],
+  );
 
   return (
     <View style={styles.root}>
-      <BackBar title="تنظیمات" onBack={onBack} />
+      <BackBar title="تنظیمات" onBack={unsaved.requestBack} />
 
-      <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
+      <ScrollView
+        ref={scrollRef}
+        contentContainerStyle={styles.content}
+        showsVerticalScrollIndicator={false}
+        scrollEventThrottle={16}
+        onScroll={handleScroll}
+        onScrollBeginDrag={() => {
+          pendingRestoreRef.current = false;
+        }}
+        onLayout={(event) => {
+          layoutHeightRef.current = event.nativeEvent.layout.height;
+          tryRestoreScroll();
+        }}
+        onContentSizeChange={(_width, height) => {
+          contentHeightRef.current = height;
+          tryRestoreScroll();
+        }}
+      >
         {downloadsUri ? (
           <FadeRise>
             <View style={styles.card}>
               <Text style={styles.rowTitle}>پوشهٔ ذخیرهٔ فایل‌ها</Text>
               <Text style={styles.rowHint}>
-                وقتی «ذخیره در دانلودها» می‌زنی، فایل در پوشهٔ DarsPack داخل دانلودها قرار می‌گیرد؛
-               همچنین آن را می‌تونی از تنظیمات گوشی‌ات هم پیدا کنی.
+                وقتی «ذخیره در دانلودها» می‌زنی، فایل در پوشهٔ {ltr('DarsPack')} داخل دانلودها قرار می‌گیرد؛
+                همچنین آن را می‌تونی از تنظیمات گوشی‌ات هم پیدا کنی.
               </Text>
             </View>
           </FadeRise>
@@ -332,7 +406,7 @@ export function SettingsScreen(props: SettingsScreenProps): JSX.Element {
         </View>
         </FadeRise>
 
-        {aiSettings ? <AiSettingsSection {...aiSettings} /> : null}
+        {aiSettings ? <AiSettingsSection {...aiSettings} onDraftDirtyChange={setAiDraftDirty} /> : null}
 
         <FadeRise delay={360}>
         <Text style={styles.sectionTitle}>کتابخانه</Text>
@@ -356,6 +430,16 @@ export function SettingsScreen(props: SettingsScreenProps): JSX.Element {
           <Text style={styles.about}>درس‌پک موبایل — کتابخانهٔ درسی روی گوشی، آفلاین و فارسی.</Text>
         </FadeRise>
       </ScrollView>
+
+      <ConfirmSheet
+        visible={unsaved.confirmOpen}
+        title="تغییرات ذخیره نشده‌اند"
+        message="متن واردشده (کلید یا شناسهٔ مدل) ذخیره نشده است؛ با برگشتن از دست می‌رود."
+        confirmLabel="دور انداختن تغییرات"
+        cancelLabel="ادامهٔ ویرایش"
+        onConfirm={unsaved.discardNow}
+        onClose={unsaved.cancel}
+      />
     </View>
   );
 }

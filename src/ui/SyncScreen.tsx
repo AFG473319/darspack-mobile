@@ -46,6 +46,7 @@ import type {
 } from '../library/syncPlan';
 import { fillIsEmpty } from '../library/syncPlan';
 import { BackBar } from './BackBar';
+import { ltr, ltrRun } from './bidi';
 import { AnimatedPressable, FadeRise, FocusBar, usePop } from './motion';
 import { useTheme } from './ThemeContext';
 import type { ThemeTokens } from './theme';
@@ -61,6 +62,12 @@ export interface SyncScreenProps {
   ) => Promise<SyncResult>;
   onCancel: () => void;
   onRememberAddress: (baseUrl: string) => void;
+  /**
+   * Address draft held by the app shell across unmounts (the PIN is
+   * never held this way). Optional; omitted in previews.
+   */
+  initialAddressDraft?: string | null;
+  onAddressDraftChange?: (address: string) => void;
   /** Optional starting phase for preview harnesses; omitted in the app. */
   initialPhase?: SyncPhase;
   initialErrorText?: string;
@@ -205,8 +212,8 @@ const SyncMetaRow = memo(function SyncMetaRow({
         ) : null}
         {entry.conflicts.map((conflict) => (
           <Text key={conflict.field} style={styles.conflictLine}>
-            تضاد در {FIELD_FA[conflict.field]}: «{persianDigits(conflict.localValue)}»
-            این گوشی می‌ماند، نه «{persianDigits(conflict.remoteValue)}» رایانه.
+            تضاد در {FIELD_FA[conflict.field]}: «{ltrRun(persianDigits(conflict.localValue))}»
+            این گوشی می‌ماند، نه «{ltrRun(persianDigits(conflict.remoteValue))}» رایانه.
           </Text>
         ))}
       </View>
@@ -217,10 +224,17 @@ const SyncMetaRow = memo(function SyncMetaRow({
 export function SyncScreen(props: SyncScreenProps): JSX.Element {
   const { theme } = useTheme();
   const styles = useMemo(() => createStyles(theme), [theme]);
-  const { initialAddress, onBack, onConnect, onExecute, onCancel, onRememberAddress, initialPhase, initialErrorText } = props;
+  const { initialAddress, initialAddressDraft, onAddressDraftChange, onBack, onConnect, onExecute, onCancel, onRememberAddress, initialPhase, initialErrorText } = props;
 
   const [phase, setPhase] = useState<SyncPhase>(initialPhase ?? { kind: 'connect' });
-  const [address, setAddress] = useState(initialAddress ?? '');
+  const [address, setAddress] = useState(initialAddressDraft ?? initialAddress ?? '');
+  const changeAddress = useCallback(
+    (next: string): void => {
+      setAddress(next);
+      onAddressDraftChange?.(next);
+    },
+    [onAddressDraftChange],
+  );
   const [pin, setPin] = useState('');
   const [focus, setFocus] = useState<string | null>(null);
   const [connectedBaseUrl, setConnectedBaseUrl] = useState('');
@@ -332,6 +346,7 @@ export function SyncScreen(props: SyncScreenProps): JSX.Element {
     try {
       const plan = await onConnect(baseUrl, normalizedPin);
       onRememberAddress(baseUrl);
+      changeAddress(baseUrl);
       setConnectedBaseUrl(baseUrl);
       setCheckedDownloads(new Set(plan.downloads.map((d) => d.sha256)));
       setCheckedUploads(new Set(plan.uploads.map((u) => u.sha256)));
@@ -361,7 +376,7 @@ export function SyncScreen(props: SyncScreenProps): JSX.Element {
     const parsed = parseScannedAddress(data);
     if (!parsed) return; // not a desktop address — keep looking
     scanHandledRef.current = true;
-    setAddress(parsed);
+    changeAddress(parsed);
     setScanning(false);
     if (!isLocalSyncAddress(parsed)) {
       setErrorText('نشانی این کد QR نشانی شبکهٔ محلی نیست؛ نشانی رایانه روی همان وای‌فای را بررسی کنید.');
@@ -401,13 +416,20 @@ export function SyncScreen(props: SyncScreenProps): JSX.Element {
       kind: 'running',
       progress: { label: 'در حال آماده‌سازی…', done: 0, total, currentName: null },
     });
+    setErrorText(null);
     try {
       const result = await onExecute(selection, (progress) =>
         setPhase({ kind: 'running', progress }),
       );
       setPhase({ kind: 'result', result });
-    } catch {
-      setErrorText(syncErrorFa('http'));
+    } catch (e) {
+      const detail =
+        e instanceof SyncError
+          ? syncErrorFa(e.code)
+          : e instanceof Error && e.message
+            ? `${syncErrorFa('http')}\n${e.message.slice(0, 200)}`
+            : syncErrorFa('http');
+      setErrorText(detail);
       setPhase({ kind: 'preview', plan });
     }
   };
@@ -522,21 +544,23 @@ export function SyncScreen(props: SyncScreenProps): JSX.Element {
       selectedDownloads.length + selectedUploads.length > 0
         ? `همگام‌سازی (${fa(selectedDownloads.length + selectedUploads.length)} فایل)`
         : 'تکمیل اطلاعات';
+    const connectedLabel = connectedBaseUrl || normalizedAddress;
 
     return (
       <View style={styles.root}>
         <BackBar title="پیش‌نمایش همگام‌سازی" onBack={onBack} />
         <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
           <FadeRise>
-            {connectedBaseUrl || normalizedAddress ? (
+            {connectedLabel ? (
               <Text selectable style={styles.connectedAddress}>
-                رایانه: {connectedBaseUrl || normalizedAddress}
+                رایانه: {ltr(connectedLabel)}
               </Text>
             ) : null}
             <Text style={styles.intro}>
               هیچ فایلی تا وقتی «همگام‌سازی» را نزنی جابه‌جا نمی‌شود. حذف‌ها همگام نمی‌شوند؛
               فایلی که در سطل زبالهٔ یکی از دو طرف است دوباره فرستاده نمی‌شود.
             </Text>
+            {errorText ? <Text style={styles.errorText}>{errorText}</Text> : null}
           </FadeRise>
 
           {nothingToDo ? (
@@ -648,7 +672,7 @@ export function SyncScreen(props: SyncScreenProps): JSX.Element {
               <View style={styles.card}>
                 {plan.sameContentDifferentName.map((item) => (
                   <Text key={item.sha256} style={styles.metaLine}>
-                    {item.localName} — روی رایانه: {item.remoteName} (نام‌ها دست نمی‌خورند)
+                    {ltrRun(item.localName)} — روی رایانه: {ltrRun(item.remoteName)} (نام‌ها دست نمی‌خورند)
                   </Text>
                 ))}
               </View>
@@ -664,7 +688,7 @@ export function SyncScreen(props: SyncScreenProps): JSX.Element {
                     key={`${item.sha256 ?? 'nohash'}-${item.name}-${index}`}
                     style={styles.metaLine}
                   >
-                    {item.name} — {skippedReasonFa(item)}
+                    {ltrRun(item.name)} — {skippedReasonFa(item)}
                   </Text>
                 ))}
                 {!showAllSkipped && plan.skipped.length > PREVIEW_RENDER_LIMIT ? (
@@ -717,7 +741,7 @@ export function SyncScreen(props: SyncScreenProps): JSX.Element {
           <Text style={styles.label}>نشانی رایانه</Text>
           <TextInput
             value={address}
-            onChangeText={setAddress}
+            onChangeText={changeAddress}
             onFocus={() => setFocus('address')}
             onBlur={() => setFocus(null)}
             placeholder="192.168.1.20:8765"

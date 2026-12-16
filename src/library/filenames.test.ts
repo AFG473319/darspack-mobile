@@ -18,6 +18,7 @@ import {
   storedNameFor,
   uniqueBackupFileName,
   uniqueExportName,
+  utf8ByteLength,
 } from './filenames';
 
 describe('sanitizeFileName', () => {
@@ -45,11 +46,48 @@ describe('sanitizeFileName', () => {
     expect(clean.length).toBeLessThanOrEqual(140);
     expect(clean.endsWith('.pdf')).toBe(true);
   });
+
+  it('counts UTF-8 bytes per code point', () => {
+    expect(utf8ByteLength('abc')).toBe(3);
+    expect(utf8ByteLength('ط')).toBe(2);
+    expect(utf8ByteLength('\u200C')).toBe(3);
+    expect(utf8ByteLength('😀')).toBe(4);
+    expect(utf8ByteLength('')).toBe(0);
+  });
+
+  it('keeps long Persian names within the 255-byte limit', () => {
+    const clean = sanitizeFileName(`${'ط'.repeat(300)}.pdf`);
+    expect(new TextEncoder().encode(clean).length).toBeLessThanOrEqual(255);
+    expect(clean.endsWith('.pdf')).toBe(true);
+    // Truncation lands on a character boundary: no partial character.
+    expect(clean.slice(0, -4)).toBe('ط'.repeat(clean.slice(0, -4).length));
+  });
+
+  it('keeps long ASCII names within the byte limit too', () => {
+    const clean = sanitizeFileName(`${'a'.repeat(400)}.txt`);
+    expect(new TextEncoder().encode(clean).length).toBeLessThanOrEqual(255);
+    expect(clean.endsWith('.txt')).toBe(true);
+  });
 });
 
 describe('storedNameFor / stemOf / extensionOf / baseName', () => {
   it('stored name is prefixed with the record id', () => {
     expect(storedNameFor(7, 'a/b.pdf')).toBe('7-b.pdf');
+  });
+
+  it('stored name stays within 255 UTF-8 bytes including the id prefix', () => {
+    const stored = storedNameFor(123456789, `${'جزوهٔ ریاضی ـ '.repeat(40)}.pdf`);
+    expect(new TextEncoder().encode(stored).length).toBeLessThanOrEqual(255);
+    expect(stored.startsWith('123456789-')).toBe(true);
+    expect(stored.endsWith('.pdf')).toBe(true);
+  });
+
+  it('stored name for a long Persian name keeps the extension and whole characters', () => {
+    const stored = storedNameFor(42, `${'ط'.repeat(300)}.docx`);
+    expect(new TextEncoder().encode(stored).length).toBeLessThanOrEqual(255);
+    expect(stored.startsWith('42-')).toBe(true);
+    expect(stored.endsWith('.docx')).toBe(true);
+    expect(stored.slice(3, -5)).toBe('ط'.repeat(stored.slice(3, -5).length));
   });
 
   it('stem drops only the last extension', () => {

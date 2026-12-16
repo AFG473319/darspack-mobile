@@ -34,25 +34,90 @@ import {
   uniqueBackupFileName,
   uniqueExportName,
 } from './filenames';
-import { writeBackupZip } from './backup';
+import { BACKUP_CANCELLED, MAX_BACKUP_TOTAL_BYTES, writeBackupZip } from './backup';
 import type { BackupEntrySource, BackupRangeReader, OpenBackup } from './backup';
 import type { Catalog } from './catalog';
 import type { TaskStore } from '../planner/tasks';
-import { concatChunks, STREAM_CHUNK_BYTES } from './streaming';
+import { encodeChunkPullBase64, isChunkStreamTooLarge, pullFromAsyncIterable, STREAM_CHUNK_BYTES } from './streaming';
 import type { ChunkPull } from './streaming';
 
-const MAX_FOLDER_FILES = 500;
-const MAX_FOLDER_DEPTH = 4;
+/** Folder-import caps: count, depth, per-file size, and summed size. */
+export const MAX_FOLDER_FILES = 500;
+export const MAX_FOLDER_DEPTH = 4;
+/** Largest directory list scans inspected while collecting folder files. */
+export const MAX_FOLDER_ENTRIES = 20000;
+/** Largest number of directories visited while collecting folder files. */
+export const MAX_FOLDER_DIRECTORIES = 1000;
 
 /** Largest stored file read whole into memory (backup/re-export paths). */
 export const MAX_STORED_BYTES = 512 * 1024 * 1024;
+/** Per-file cap for folder imports (the stored-file cap above). */
+export const MAX_FOLDER_FILE_BYTES = MAX_STORED_BYTES;
+/** Summed cap for folder imports, matching the backup total cap. */
+export const MAX_FOLDER_TOTAL_BYTES = MAX_BACKUP_TOTAL_BYTES;
+
+const STORED_TOO_LARGE_MESSAGE = 'فایل ذخیره‌شده بزرگ‌تر از حد مجاز است.';
+const STORED_SIZE_CHANGED_MESSAGE = 'اندازهٔ فایل ذخیره‌شده تغییر کرد.';
+const TRANSFER_INCOMPLETE_MESSAGE = 'انتقال فایل کامل نرسید.';
 
 let libraryRootUri: string | null = null;
 let migratingLibrary = false;
+let activeLibraryFileOperations = 0;
 
 /** Whether a library migration is currently running in this module. */
 export function isMigratingLibrary(): boolean {
   return migratingLibrary;
+}
+
+/**
+ * Counted gate for long file operations in this module. While any
+ * operation is active (or a migration is running), the orphan sweep
+ * deletes nothing and a migration refuses to start, so in-flight
+ * partial files are never swept and a root switch never races a copy.
+ */
+export function isLibraryFileOperationActive(): boolean {
+  return migratingLibrary || activeLibraryFileOperations > 0;
+}
+
+/**
+ * Begin a long file operation. Returns false when a migration is
+ * running; concurrent operations are counted, not refused.
+ */
+export function beginLibraryFileOperation(): boolean {
+  if (migratingLibrary) return false;
+  activeLibraryFileOperations += 1;
+  return true;
+}
+
+/** End one operation begun with `beginLibraryFileOperation`. */
+export function endLibraryFileOperation(): void {
+  if (activeLibraryFileOperations > 0) activeLibraryFileOperations -= 1;
+}
+
+function beginLibraryFileOperationOrThrow(): void {
+  if (!beginLibraryFileOperation()) {
+    throw new Error('انتقال کتابخانه در حال انجام است.');
+  }
+}
+
+function saneMaxBytes(maxBytes: number): number {
+  if (typeof maxBytes !== 'number' || !Number.isFinite(maxBytes) || maxBytes < 0) {
+    throw new Error(STORED_TOO_LARGE_MESSAGE);
+  }
+  return Math.trunc(maxBytes);
+}
+
+function saneExpectedBytes(expectedBytes: number | undefined): number | undefined {
+  if (expectedBytes === undefined) return undefined;
+  if (!Number.isSafeInteger(expectedBytes) || expectedBytes < 0) {
+    throw new Error(TRANSFER_INCOMPLETE_MESSAGE);
+  }
+  return expectedBytes;
+}
+
+/** Backup-stream cancellation surfaces as the import cancellation marker. */
+function normalizeCancelError(e: unknown): unknown {
+  return e instanceof Error && e.message === BACKUP_CANCELLED ? new Error(IMPORT_CANCELLED) : e;
 }
 
 /** SAF folder URI of the current library root, or null for the internal default. */
@@ -173,10 +238,11 @@ export async function raceWithCancellation<T>(
  * token between chunks; the caller decides what happens to a partial
  * destination.
  */
-async function copyOntoExistingFile(source: File, dest: File, token?: CancelToken): Promise<void> {
+async function copyOntoExistingFile(source: File, dest: File, token?: CancelToken): Promise<number> {
   const sourceHandle = source.open(FileMode.ReadOnly);
   const destHandle = dest.open(FileMode.WriteOnly);
   let aborted = false;
+  let written = 0;
   try {
     for (;;) {
       if (token?.cancelled) {
@@ -186,6 +252,7 @@ async function copyOntoExistingFile(source: File, dest: File, token?: CancelToke
       const chunk = await sourceHandle.readBytes(1024 * 1024);
       if (chunk.length === 0) break;
       await destHandle.writeBytes(chunk);
+      written += chunk.length;
     }
   } finally {
     try {
@@ -202,6 +269,7 @@ async function copyOntoExistingFile(source: File, dest: File, token?: CancelToke
   if (aborted) {
     throw new Error(IMPORT_CANCELLED);
   }
+  return written;
 }
 
 /**
@@ -248,27 +316,34 @@ export async function copyIntoLibrary(
   storedName: string,
   token?: CancelToken,
 ): Promise<File> {
-  ensureDirs();
-  const source = new File(sourceUri);
-  const tmp = new File(libraryDir(), partialNameFor(storedName));
-  const dest = new File(libraryDir(), storedName);
+  beginLibraryFileOperationOrThrow();
   try {
-    eraseQuiet(tmp);
-    await copyFileRobust(source, tmp, token);
-    if (!tmp.exists) {
-      throw new Error('کپی فایل در کتابخانه ذخیره نشد.');
+    ensureDirs();
+    const source = new File(sourceUri);
+    const sourceSize = source.size;
+    const tmp = new File(libraryDir(), partialNameFor(storedName));
+    const dest = new File(libraryDir(), storedName);
+    try {
+      eraseQuiet(tmp);
+      await copyFileRobust(source, tmp, token);
+      if (!tmp.exists) {
+        throw new Error('کپی فایل در کتابخانه ذخیره نشد.');
+      }
+      // The copy is published only when its size agrees with the
+      // source size captured before copying began.
+      if (sourceSize > 0 && tmp.size !== sourceSize) {
+        throw new Error('کپی فایل در کتابخانه ذخیره نشد.');
+      }
+      await publishPartialFile(tmp, dest, libraryDir());
+    } catch (e) {
+      // A failed copy must not leave a partial stored file behind.
+      eraseQuiet(tmp);
+      throw e;
     }
-    if (source.size > 0 && tmp.size !== source.size) {
-      throw new Error('کپی فایل در کتابخانه ذخیره نشد.');
-    }
-    if (dest.exists) dest.delete();
-    await tmp.move(dest);
-  } catch (e) {
-    // A failed copy must not leave a partial stored file behind.
-    eraseQuiet(tmp);
-    throw e;
+    return dest;
+  } finally {
+    endLibraryFileOperation();
   }
-  return dest;
 }
 
 // --- chunked file streaming ---------------------------------------------------
@@ -342,13 +417,73 @@ function partialNameFor(name: string): string {
   return `${name}${PARTIAL_SUFFIX}-${Date.now().toString(36)}-${partialCounter}`;
 }
 
+/**
+ * Publish a finished partial file over its destination. The move is
+ * tried first (overwrite semantics); when the platform refuses to
+ * move onto an existing destination, the old destination is set
+ * aside under a unique sibling name, the partial is moved in, and
+ * the set-aside copy is removed — restoring it when the second move
+ * fails, so a failed publish never loses the previous destination.
+ */
+async function publishPartialFile(tmp: File, dest: File, dir: Directory): Promise<void> {
+  try {
+    await tmp.move(dest);
+    return;
+  } catch (directError) {
+    if (!dest.exists) {
+      eraseQuiet(tmp);
+      throw directError;
+    }
+    let backup: File | null = null;
+    for (let attempt = 0; attempt < 100 && !backup; attempt += 1) {
+      const candidate = new File(dir, partialNameFor(dest.name));
+      if (!candidate.exists) backup = candidate;
+    }
+    if (!backup) {
+      eraseQuiet(tmp);
+      throw directError;
+    }
+    try {
+      await dest.move(backup);
+    } catch {
+      eraseQuiet(tmp);
+      throw directError;
+    }
+    try {
+      await tmp.move(dest);
+    } catch (secondError) {
+      try {
+        await backup.move(dest);
+      } catch {
+        // The previous copy stays under its backup name rather than
+        // being deleted; the publish error is the one that matters.
+        throw secondError;
+      }
+      eraseQuiet(tmp);
+      throw secondError;
+    }
+    eraseQuiet(backup);
+  }
+}
+
+interface TempWriterOptions {
+  /** Exact byte count the finished file must hold before publishing. */
+  expectedBytes?: number;
+  dir: Directory;
+  /** Called once when the writer settles (finish or abort). */
+  onSettled?: () => void;
+}
+
 function writerOverTempFile(
   tmp: File,
   dest: File,
   token?: CancelToken,
+  opts?: TempWriterOptions,
 ): ChunkFileWriter {
   const handle = tmp.open(FileMode.WriteOnly) as OpenFileHandle;
   let settled = false;
+  let gateReleased = false;
+  let writtenBytes = 0;
   const closeHandle = (): void => {
     try {
       handle.close();
@@ -356,10 +491,20 @@ function writerOverTempFile(
       // Closing is best-effort; the result is already decided.
     }
   };
+  const releaseGateOnce = (): void => {
+    if (gateReleased) return;
+    gateReleased = true;
+    opts?.onSettled?.();
+  };
   return {
     async write(chunk: Uint8Array): Promise<void> {
       if (settled) throw new Error('فایل بسته شده است.');
       if (token?.cancelled) throw new Error(IMPORT_CANCELLED);
+      // A declared size is enforced before the bytes are written at
+      // all, so an oversized stream never reaches the partial file.
+      if (opts?.expectedBytes !== undefined && writtenBytes + chunk.length > opts.expectedBytes) {
+        throw new Error(TRANSFER_INCOMPLETE_MESSAGE);
+      }
       // Normalize views: a slice of a larger buffer must not rely on
       // the native writer honoring byteOffset.
       const data =
@@ -367,46 +512,91 @@ function writerOverTempFile(
           ? chunk
           : chunk.slice();
       await handle.writeBytes(data);
+      writtenBytes += data.length;
     },
     async finish(): Promise<File> {
       if (settled) throw new Error('فایل بسته شده است.');
       settled = true;
-      closeHandle();
       try {
-        if (dest.exists) dest.delete();
-        await tmp.move(dest);
+        closeHandle();
+        // The destination is published only when what actually
+        // arrived matches the declared size (when one was given)
+        // and the bytes counted on the way in.
+        if (opts?.expectedBytes !== undefined && writtenBytes !== opts.expectedBytes) {
+          throw new Error(TRANSFER_INCOMPLETE_MESSAGE);
+        }
+        const onDisk = tmp.size;
+        if (onDisk > 0 && onDisk !== writtenBytes) {
+          throw new Error(TRANSFER_INCOMPLETE_MESSAGE);
+        }
+        if (opts?.dir) {
+          await publishPartialFile(tmp, dest, opts.dir);
+        } else {
+          await tmp.move(dest);
+        }
+        return dest;
       } catch (e) {
         eraseQuiet(tmp);
         throw e;
+      } finally {
+        releaseGateOnce();
       }
-      return dest;
     },
     async abort(): Promise<void> {
-      if (settled) return;
+      if (settled) {
+        releaseGateOnce();
+        return;
+      }
       settled = true;
       closeHandle();
       eraseQuiet(tmp);
+      releaseGateOnce();
     },
   };
+}
+
+export interface StoredFileWriterOptions {
+  /**
+   * Exact byte count the finished file must hold. Enforced while
+   * writing and again before publishing, so a file whose actual
+   * size contradicts the declared size is never published.
+   */
+  expectedBytes?: number;
 }
 
 /**
  * Writer for a stored file: chunks land in a partial sibling file and
  * are published with a move on `finish()`, so a failed or cancelled
  * transfer never replaces the destination with partial bytes (and
- * `abort()` removes the partial file).
+ * `abort()` removes the partial file). Opening the writer holds the
+ * file-operation gate until it settles, so the sweep never removes
+ * its partial file underneath it.
  */
 export async function openStoredFileWriter(
   storedName: string,
   toTrash: boolean,
   token?: CancelToken,
+  opts?: StoredFileWriterOptions,
 ): Promise<ChunkFileWriter> {
-  ensureDirs();
-  const dir = toTrash ? trashDir() : libraryDir();
-  const tmp = new File(dir, partialNameFor(storedName));
-  eraseQuiet(tmp);
-  tmp.create();
-  return writerOverTempFile(tmp, new File(dir, storedName), token);
+  const expectedBytes = saneExpectedBytes(opts?.expectedBytes);
+  beginLibraryFileOperationOrThrow();
+  let tmp: File | undefined;
+  try {
+    ensureDirs();
+    const dir = toTrash ? trashDir() : libraryDir();
+    tmp = new File(dir, partialNameFor(storedName));
+    eraseQuiet(tmp);
+    tmp.create();
+    return writerOverTempFile(tmp, new File(dir, storedName), token, {
+      expectedBytes,
+      dir,
+      onSettled: endLibraryFileOperation,
+    });
+  } catch (e) {
+    if (tmp) eraseQuiet(tmp);
+    endLibraryFileOperation();
+    throw e;
+  }
 }
 
 /**
@@ -419,23 +609,37 @@ export async function openDirectoryFileWriter(
   name: string,
   mimeType: string,
   token?: CancelToken,
+  opts?: StoredFileWriterOptions,
 ): Promise<ChunkFileWriter> {
-  const dir = new Directory(dirUri);
-  const tmpName = partialNameFor(name);
-  let tmp: File;
+  const expectedBytes = saneExpectedBytes(opts?.expectedBytes);
+  beginLibraryFileOperationOrThrow();
+  let tmp: File | undefined;
   try {
-    tmp = dir.createFile(tmpName, mimeType);
-  } catch {
-    tmp = new File(dir, tmpName);
-    eraseQuiet(tmp);
-    tmp.create();
+    const dir = new Directory(dirUri);
+    const tmpName = partialNameFor(name);
+    try {
+      tmp = dir.createFile(tmpName, mimeType);
+    } catch {
+      tmp = new File(dir, tmpName);
+      eraseQuiet(tmp);
+      tmp.create();
+    }
+    return writerOverTempFile(tmp, new File(dir, name), token, {
+      expectedBytes,
+      dir,
+      onSettled: endLibraryFileOperation,
+    });
+  } catch (e) {
+    if (tmp) eraseQuiet(tmp);
+    endLibraryFileOperation();
+    throw e;
   }
-  return writerOverTempFile(tmp, new File(dir, name), token);
 }
 
 /**
  * Move the whole library to a new root (a user-picked folder URI, or
- * null for the internal default). Only one migration runs at a time.
+ * null for the internal default). Only one migration runs at a time,
+ * and it refuses to start while any file operation is active.
  * Every destination is checked before anything is copied, each copy
  * is verified by size and hash, and `persistNewRoot` (when given) is
  * awaited before the in-memory root switches. On any failure only
@@ -447,7 +651,10 @@ export async function migrateLibrary(
   newRootUri: string | null,
   opts?: { persistNewRoot?: () => Promise<void> | void },
 ): Promise<void> {
-  if (migratingLibrary) {
+  if (migratingLibrary || activeLibraryFileOperations > 0) {
+    throw new Error('انتقال کتابخانه در حال انجام است.');
+  }
+  if (!beginLibraryFileOperation()) {
     throw new Error('انتقال کتابخانه در حال انجام است.');
   }
   migratingLibrary = true;
@@ -495,6 +702,7 @@ export async function migrateLibrary(
     for (const { src } of planned) eraseQuiet(src);
   } finally {
     migratingLibrary = false;
+    endLibraryFileOperation();
   }
 }
 
@@ -597,15 +805,20 @@ export interface OrphanSweepReport {
  * subfolders and anything outside are never entered, and a name any
  * record references (active or trashed) is always kept.
  *
- * Run this when no import/restore/download is in flight: an in-flight
- * writer's partial file is unreferenced by definition. Per-file
- * failures are reported in `failed`, never thrown, so startup cleanup
- * cannot mask the error that prompted it.
+ * While a file operation (or a migration) is active in this module
+ * the sweep is a no-op that removes nothing: an in-flight writer's
+ * partial file is unreferenced by definition and must never be
+ * deleted underneath it. Per-file failures are reported in
+ * `failed`, never thrown, so startup cleanup cannot mask the error
+ * that prompted it.
  */
 export async function sweepOrphanedStoredFiles(
   records: readonly LibraryFile[],
   token?: CancelToken,
 ): Promise<OrphanSweepReport> {
+  if (isLibraryFileOperationActive()) {
+    return { removed: [], failed: [], kept: 0 };
+  }
   const referenced = new Set<string>();
   for (const record of records) referenced.add(storedNameOf(record));
   const removed: string[] = [];
@@ -617,6 +830,7 @@ export async function sweepOrphanedStoredFiles(
     // The per-folder listing below reports the failure instead.
   }
   for (const dir of [libraryDir(), trashDir()]) {
+    if (isLibraryFileOperationActive()) return { removed, failed, kept };
     let items: Array<File | Directory>;
     try {
       items = dir.list();
@@ -625,7 +839,7 @@ export async function sweepOrphanedStoredFiles(
       continue;
     }
     for (const item of items) {
-      if (token?.cancelled) return { removed, failed, kept };
+      if (isLibraryFileOperationActive() || token?.cancelled) return { removed, failed, kept };
       if (!(item instanceof File)) continue;
       if (referenced.has(item.name)) {
         kept += 1;
@@ -653,12 +867,75 @@ export function storedFileFor(record: LibraryFile): File {
  * being silently truncated or skipped.
  */
 export async function readStoredBytes(record: LibraryFile): Promise<Uint8Array | null> {
+  return readStoredBytesBounded(record, MAX_STORED_BYTES);
+}
+
+/**
+ * Read a record's stored bytes whole, bounded by the actual on-disk
+ * size: the size checked here comes from the file itself, never from
+ * the record, and a file over `maxBytes` (or one whose size changed
+ * under the read) throws instead of being truncated or trusted.
+ * Null when the copy is missing.
+ */
+export async function readStoredBytesBounded(
+  record: LibraryFile,
+  maxBytes: number,
+  token?: CancelToken,
+): Promise<Uint8Array | null> {
+  const cap = saneMaxBytes(maxBytes);
   const target = recordFile(record);
   if (!target.exists) return null;
-  if (target.size > MAX_STORED_BYTES) {
-    throw new Error('فایل ذخیره‌شده بزرگ‌تر از حد مجاز است.');
+  const actual = target.size;
+  if (Number.isFinite(actual) && actual > cap) {
+    throw new Error(STORED_TOO_LARGE_MESSAGE);
   }
-  return readFileBytes(target, MAX_STORED_BYTES);
+  let bytes: Uint8Array;
+  if (actual > 0) {
+    bytes = await readFileBytes(target, cap, token);
+    if (bytes.length !== actual) throw new Error(STORED_SIZE_CHANGED_MESSAGE);
+  } else {
+    // Size unknown (reported as 0): read one byte past the cap so an
+    // oversized file is detected instead of silently truncated.
+    bytes = await readFileBytes(target, cap + 1, token);
+    if (bytes.length > cap) throw new Error(STORED_TOO_LARGE_MESSAGE);
+  }
+  return bytes;
+}
+
+/**
+ * Read a record's stored file as base64 text, streamed chunk by
+ * chunk and bounded by the actual on-disk size (never the record's
+ * cached size). Null when the copy is missing; a file over
+ * `maxBytes` throws before its bytes are encoded.
+ */
+export async function readStoredFileBase64(
+  record: LibraryFile,
+  maxBytes: number,
+  token?: CancelToken,
+): Promise<string | null> {
+  const cap = saneMaxBytes(maxBytes);
+  const target = recordFile(record);
+  if (!target.exists) return null;
+  const actual = target.size;
+  if (Number.isFinite(actual) && actual > cap) {
+    throw new Error(STORED_TOO_LARGE_MESSAGE);
+  }
+  const pull = chunkPullForFile(target, token);
+  let streamed = 0;
+  const countingPull: ChunkPull = async () => {
+    const chunk = await pull();
+    if (chunk) streamed += chunk.length;
+    return chunk;
+  };
+  let encoded: string;
+  try {
+    encoded = await encodeChunkPullBase64(countingPull, cap, token);
+  } catch (e) {
+    if (isChunkStreamTooLarge(e)) throw new Error(STORED_TOO_LARGE_MESSAGE);
+    throw e;
+  }
+  if (actual > 0 && streamed !== actual) throw new Error(STORED_SIZE_CHANGED_MESSAGE);
+  return encoded;
 }
 
 /**
@@ -672,16 +949,23 @@ export async function writeStoredFile(
   bytes: Uint8Array,
   token?: CancelToken,
 ): Promise<File> {
-  const writer = await openStoredFileWriter(storedName, toTrash, token);
+  beginLibraryFileOperationOrThrow();
   try {
-    for (let offset = 0; offset < bytes.length; offset += FILE_CHUNK_BYTES) {
-      if (token?.cancelled) throw new Error(IMPORT_CANCELLED);
-      await writer.write(bytes.subarray(offset, Math.min(bytes.length, offset + FILE_CHUNK_BYTES)));
+    const writer = await openStoredFileWriter(storedName, toTrash, token, {
+      expectedBytes: bytes.length,
+    });
+    try {
+      for (let offset = 0; offset < bytes.length; offset += FILE_CHUNK_BYTES) {
+        if (token?.cancelled) throw new Error(IMPORT_CANCELLED);
+        await writer.write(bytes.subarray(offset, Math.min(bytes.length, offset + FILE_CHUNK_BYTES)));
+      }
+      return await writer.finish();
+    } catch (e) {
+      await writer.abort();
+      throw e;
     }
-    return await writer.finish();
-  } catch (e) {
-    await writer.abort();
-    throw e;
+  } finally {
+    endLibraryFileOperation();
   }
 }
 
@@ -697,35 +981,43 @@ export async function writeStoredFileFromSource(
   pull: ChunkPull,
   opts?: { token?: CancelToken; expectedBytes?: number },
 ): Promise<File> {
-  const writer = await openStoredFileWriter(storedName, toTrash, opts?.token);
+  // The declared size is validated before anything is written.
+  const expectedBytes = saneExpectedBytes(opts?.expectedBytes);
+  beginLibraryFileOperationOrThrow();
   try {
-    let total = 0;
-    for (;;) {
-      if (opts?.token?.cancelled) throw new Error(IMPORT_CANCELLED);
-      const chunk = await pull();
-      if (chunk === null) break;
-      total += chunk.length;
-      if (opts?.expectedBytes !== undefined && total > opts.expectedBytes) {
-        throw new Error('انتقال فایل کامل نرسید.');
+    const writer = await openStoredFileWriter(storedName, toTrash, opts?.token, { expectedBytes });
+    try {
+      let total = 0;
+      for (;;) {
+        if (opts?.token?.cancelled) throw new Error(IMPORT_CANCELLED);
+        const chunk = await pull();
+        if (chunk === null) break;
+        if (chunk.length === 0) continue;
+        if (expectedBytes !== undefined && total + chunk.length > expectedBytes) {
+          throw new Error(TRANSFER_INCOMPLETE_MESSAGE);
+        }
+        total += chunk.length;
+        await writer.write(chunk);
       }
-      await writer.write(chunk);
+      if (expectedBytes !== undefined && total !== expectedBytes) {
+        throw new Error(TRANSFER_INCOMPLETE_MESSAGE);
+      }
+      return await writer.finish();
+    } catch (e) {
+      await writer.abort();
+      throw normalizeCancelError(e);
     }
-    if (opts?.expectedBytes !== undefined && total !== opts.expectedBytes) {
-      throw new Error('انتقال فایل کامل نرسید.');
-    }
-    return await writer.finish();
-  } catch (e) {
-    await writer.abort();
-    throw e;
+  } finally {
+    endLibraryFileOperation();
   }
 }
 
 /**
  * Re-openable chunk source over a record's stored bytes for backup
- * export (the writer streams each entry twice, so every `open()`
- * starts a fresh read); null when the copy is missing. A stored file
- * larger than MAX_STORED_BYTES throws instead of being silently
- * truncated.
+ * export (every `open()` starts a fresh read); null when the copy
+ * is missing. A stored file larger than MAX_STORED_BYTES throws
+ * instead of being silently truncated. The reported size is the
+ * actual on-disk size, never the record's cached size.
  */
 export async function openStoredFileChunks(
   record: LibraryFile,
@@ -734,7 +1026,7 @@ export async function openStoredFileChunks(
   const target = recordFile(record);
   if (!target.exists) return null;
   if (target.size > MAX_STORED_BYTES) {
-    throw new Error('فایل ذخیره‌شده بزرگ‌تر از حد مجاز است.');
+    throw new Error(STORED_TOO_LARGE_MESSAGE);
   }
   return {
     size: target.size,
@@ -749,32 +1041,68 @@ export async function openStoredFileChunks(
   };
 }
 
-/** Random-access range reader over a File (a backup archive on disk). */
-export function fileRangeReader(file: File): BackupRangeReader {
+/**
+ * A chunked upload source over a record's stored copy: the size is
+ * the actual on-disk size and the pull streams the file in bounded
+ * chunks, so callers never need the record's cached size or the
+ * whole file in memory. Null when the copy is missing.
+ */
+export async function storedFileChunkSource(
+  record: LibraryFile,
+  token?: CancelToken,
+): Promise<{ size: number; pull: ChunkPull } | null> {
+  const source = await openStoredFileChunks(record, token);
+  if (!source) return null;
   return {
-    size: file.size,
-    async read(offset: number, length: number): Promise<Uint8Array> {
-      if (length <= 0 || offset < 0 || offset >= file.size) return new Uint8Array(0);
-      const wanted = Math.min(length, file.size - offset);
-      const handle = file.open(FileMode.ReadOnly) as OpenFileHandle;
-      try {
-        handle.offset = offset;
-        const chunks: Uint8Array[] = [];
-        let total = 0;
-        while (total < wanted) {
-          const chunk = await handle.readBytes(Math.min(FILE_CHUNK_BYTES, wanted - total));
-          if (chunk.length === 0) break;
-          chunks.push(chunk);
-          total += chunk.length;
-        }
-        return concatChunks(chunks);
-      } finally {
-        try {
-          handle.close();
-        } catch {
-          // Closing is best-effort; the read result is already decided.
-        }
+    size: source.size ?? 0,
+    pull: pullFromAsyncIterable(source.open(), token),
+  };
+}
+
+/**
+ * Random-access range reader over a File (a backup archive on disk).
+ * One handle is reused for every read; reads are serialized through
+ * a promise chain so concurrent callers cannot move each other's
+ * offset. A failed read closes the handle and the next read reopens.
+ */
+export function fileRangeReader(file: File): BackupRangeReader {
+  const readerSize = file.size;
+  let handle: OpenFileHandle | null = null;
+  let chain: Promise<void> = Promise.resolve();
+  const doRead = async (offset: number, length: number): Promise<Uint8Array> => {
+    if (length <= 0 || offset < 0 || offset >= readerSize) return new Uint8Array(0);
+    const wanted = Math.min(length, readerSize - offset);
+    if (!handle) handle = file.open(FileMode.ReadOnly) as OpenFileHandle;
+    try {
+      handle.offset = offset;
+      const out = new Uint8Array(wanted);
+      let total = 0;
+      while (total < wanted) {
+        const chunk = await handle.readBytes(Math.min(FILE_CHUNK_BYTES, wanted - total));
+        if (chunk.length === 0) break;
+        out.set(chunk, total);
+        total += chunk.length;
       }
+      return total === wanted ? out : out.slice(0, total);
+    } catch (e) {
+      try {
+        handle?.close();
+      } catch {
+        // Closing is best-effort; the read result is already decided.
+      }
+      handle = null;
+      throw e;
+    }
+  };
+  return {
+    size: readerSize,
+    read(offset: number, length: number): Promise<Uint8Array> {
+      const run = chain.then(() => doRead(offset, length));
+      chain = run.then(
+        () => undefined,
+        () => undefined,
+      );
+      return run;
     },
   };
 }
@@ -792,20 +1120,35 @@ export async function restoreBackupEntryToStored(
   toTrash: boolean,
   token?: CancelToken,
 ): Promise<File> {
-  const writer = await openStoredFileWriter(destStoredName, toTrash, token);
+  beginLibraryFileOperationOrThrow();
   try {
-    const written = await opened.extractStoredFile(
-      storedName,
-      { write: (chunk) => writer.write(chunk) },
-      token,
-    );
-    if (written === null) {
-      throw new Error('این فایل یک پشتیبان خوانا نیست.');
+    // The entry's declared size travels into the writer, so the
+    // restored copy is published only when the extracted byte count
+    // (already CRC-checked by the extractor) matches it exactly.
+    // The returned File's size is the authoritative restored size.
+    const entry = opened.entries.find((candidate) => candidate.name === `files/${storedName}`);
+    const writer = await openStoredFileWriter(destStoredName, toTrash, token, {
+      expectedBytes: entry?.uncompressedSize,
+    });
+    try {
+      const written = await opened.extractStoredFile(
+        storedName,
+        { write: (chunk) => writer.write(chunk) },
+        token,
+      );
+      if (written === null) {
+        throw new Error('این فایل یک پشتیبان خوانا نیست.');
+      }
+      if (entry && written !== entry.uncompressedSize) {
+        throw new Error('این فایل یک پشتیبان خوانا نیست.');
+      }
+      return await writer.finish();
+    } catch (e) {
+      await writer.abort();
+      throw normalizeCancelError(e);
     }
-    return await writer.finish();
-  } catch (e) {
-    await writer.abort();
-    throw e;
+  } finally {
+    endLibraryFileOperation();
   }
 }
 
@@ -979,33 +1322,43 @@ export async function findDownloadsDirectory(): Promise<Directory | null> {
  * streaming.
  */
 export async function saveRecordToDirectory(file: LibraryFile, dirUri: string): Promise<File> {
-  const source = recordFile(file);
-  if (!source.exists) {
-    throw new Error('فایل روی گوشی پیدا نشد.');
-  }
-  const dir = new Directory(dirUri);
-  let destName = uniqueNameInDirectory(dir, exportFileName(file));
-  const mime = mimeTypeOf(destName) || mimeForRecord(file, source) || null;
-  let dest: File;
+  beginLibraryFileOperationOrThrow();
   try {
-    dest = dir.createFile(destName, mime);
-  } catch {
-    destName = uniqueNameInDirectory(dir, destName);
-    dest = new File(dir, destName);
-    dest.create();
+    const source = recordFile(file);
+    if (!source.exists) {
+      throw new Error('فایل روی گوشی پیدا نشد.');
+    }
+    const sourceSize = source.size;
+    const dir = new Directory(dirUri);
+    let destName = uniqueNameInDirectory(dir, exportFileName(file));
+    const mime = mimeTypeOf(destName) || mimeForRecord(file, source) || null;
+    let dest: File;
+    try {
+      dest = dir.createFile(destName, mime);
+    } catch {
+      destName = uniqueNameInDirectory(dir, destName);
+      dest = new File(dir, destName);
+      dest.create();
+    }
+    let written: number;
+    try {
+      written = await copyOntoExistingFile(source, dest);
+    } catch (e) {
+      // A failed save must not leave a partial file in the user's folder.
+      eraseQuiet(dest);
+      throw e;
+    }
+    if (
+      (sourceSize > 0 && written !== sourceSize) ||
+      (source.size > 0 && dest.size > 0 && dest.size !== source.size)
+    ) {
+      eraseQuiet(dest);
+      throw new Error('کپی فایل کامل نشد؛ فضای کافی یا مجوز پوشه را بررسی کنید.');
+    }
+    return dest;
+  } finally {
+    endLibraryFileOperation();
   }
-  try {
-    await copyOntoExistingFile(source, dest);
-  } catch (e) {
-    // A failed save must not leave a partial file in the user's folder.
-    eraseQuiet(dest);
-    throw e;
-  }
-  if (source.size > 0 && dest.size > 0 && dest.size !== source.size) {
-    eraseQuiet(dest);
-    throw new Error('کپی فایل کامل نشد؛ فضای کافی یا مجوز پوشه را بررسی کنید.');
-  }
-  return dest;
 }
 
 /**
@@ -1022,16 +1375,23 @@ export async function writeBytesToDirectory(
   mimeType: string,
   token?: CancelToken,
 ): Promise<File> {
-  const writer = await openDirectoryFileWriter(dirUri, name, mimeType, token);
+  beginLibraryFileOperationOrThrow();
   try {
-    for (let offset = 0; offset < bytes.length; offset += FILE_CHUNK_BYTES) {
-      if (token?.cancelled) throw new Error(IMPORT_CANCELLED);
-      await writer.write(bytes.subarray(offset, Math.min(bytes.length, offset + FILE_CHUNK_BYTES)));
+    const writer = await openDirectoryFileWriter(dirUri, name, mimeType, token, {
+      expectedBytes: bytes.length,
+    });
+    try {
+      for (let offset = 0; offset < bytes.length; offset += FILE_CHUNK_BYTES) {
+        if (token?.cancelled) throw new Error(IMPORT_CANCELLED);
+        await writer.write(bytes.subarray(offset, Math.min(bytes.length, offset + FILE_CHUNK_BYTES)));
+      }
+      return await writer.finish();
+    } catch (e) {
+      await writer.abort();
+      throw e;
     }
-    return await writer.finish();
-  } catch (e) {
-    await writer.abort();
-    throw e;
+  } finally {
+    endLibraryFileOperation();
   }
 }
 
@@ -1047,6 +1407,16 @@ export interface BackupExportResult {
  * when taken): stored files stream from disk through the archive
  * writer, and a failed export removes its partial file instead of
  * leaving a corrupt backup under the final name.
+ *
+ * The final name is reserved by creating its placeholder file in the
+ * same synchronous pass that picks it, rechecking existence at
+ * create time, so two exports in the same second can never settle
+ * on the same destination. The reservation is removed again when
+ * the export fails; on success the writer's publish replaces it.
+ * The archive writer enforces the restore size limit (headers and
+ * descriptors included), so an oversized library fails the export
+ * and cleans up its partial instead of producing a backup that
+ * restore would reject.
  */
 export async function exportBackupToDirectory(
   dirUri: string,
@@ -1054,27 +1424,93 @@ export async function exportBackupToDirectory(
   tasks?: TaskStore,
   opts?: { token?: CancelToken; now?: Date },
 ): Promise<BackupExportResult> {
-  const dir = new Directory(dirUri);
-  let takenNames: string[] = [];
+  beginLibraryFileOperationOrThrow();
+  let writer: ChunkFileWriter | undefined;
+  let reservedFile: File | null = null;
   try {
-    takenNames = dir.list().map((item) => item.name);
-  } catch {
-    // Without a listing the timestamped name still stands on its own.
-  }
-  const name = uniqueBackupFileName(opts?.now ?? new Date(), { taken: takenNames });
-  const writer = await openDirectoryFileWriter(dirUri, name, 'application/zip', opts?.token);
-  try {
+    const dir = new Directory(dirUri);
+    let takenNames: string[] = [];
+    const refreshTakenNames = (): void => {
+      try {
+        takenNames = [...new Set([...takenNames, ...dir.list().map((item) => item.name)])];
+      } catch {
+        // Without a listing the per-candidate probe below still applies.
+      }
+    };
+    refreshTakenNames();
+    const now = opts?.now ?? new Date();
+    let name = '';
+    for (let attempt = 0; attempt < 1000 && !name; attempt += 1) {
+      const candidate = uniqueBackupFileName(now, { taken: takenNames });
+      let exists = takenNames.includes(candidate);
+      if (!exists) {
+        try {
+          exists = new File(dir, candidate).exists;
+        } catch {
+          exists = false;
+        }
+      }
+      if (exists) {
+        takenNames.push(candidate);
+        continue;
+      }
+      let created: File;
+      try {
+        created = dir.createFile(candidate, 'application/zip');
+      } catch {
+        const manual = new File(dir, candidate);
+        let manualCreated = false;
+        try {
+          if (!manual.exists) {
+            manual.create();
+            manualCreated = true;
+          }
+        } catch {
+          manualCreated = false;
+        }
+        if (!manualCreated) {
+          takenNames.push(candidate);
+          refreshTakenNames();
+          continue;
+        }
+        created = manual;
+      }
+      if (created.name && created.name !== candidate) {
+        // The provider created the file under a different display
+        // name; that name is taken for our purposes.
+        eraseQuiet(created);
+        takenNames.push(candidate);
+        refreshTakenNames();
+        continue;
+      }
+      reservedFile = created;
+      name = candidate;
+    }
+    if (!name) {
+      throw new Error('نام یکتای پشتیبان پیدا نشد.');
+    }
+    writer = await openDirectoryFileWriter(dirUri, name, 'application/zip', opts?.token);
+    const activeWriter = writer;
     const { included, missing } = await writeBackupZip(
       catalog,
       (record) => openStoredFileChunks(record, opts?.token),
-      { write: (chunk) => writer.write(chunk) },
+      { write: (chunk) => activeWriter.write(chunk) },
       { tasks, token: opts?.token },
     );
     const file = await writer.finish();
     return { file, included, missing };
   } catch (e) {
-    await writer.abort();
-    throw e;
+    if (writer) {
+      try {
+        await writer.abort();
+      } catch {
+        // The export error below is the one that matters.
+      }
+    }
+    if (reservedFile) eraseQuiet(reservedFile);
+    throw normalizeCancelError(e);
+  } finally {
+    endLibraryFileOperation();
   }
 }
 
@@ -1092,69 +1528,139 @@ export async function pickFiles(): Promise<PickedSource[] | null> {
   return picked.map((file) => ({ uri: file.uri, name: pickedFileName(file.name, file.uri) }));
 }
 
-/**
- * Collect files under a picked directory, depth-first, capped.
- * `truncated` is set only when a candidate was actually skipped:
- * a file beyond the count cap (`reason: 'count'`) or a file below
- * a folder past the depth cap (`reason: 'depth'`, the first reason
- * encountered wins).
- */
-export function collectFilesWithReport(dir: Directory): {
+export interface FolderFilesReport {
   files: File[];
   truncated: boolean;
+  /** Why candidates were skipped: 'count', 'depth', or 'size'. */
   reason: string | null;
-} {
+}
+
+/**
+ * Collect files under a picked directory, breadth-first by depth and
+ * capped in count, depth, per-file size, summed size, directories
+ * visited, and entries scanned — a huge or deep tree is reported as
+ * truncated instead of stalling the picker. Breadth-first order
+ * collects shallow files before deep ones, so a deep branch full of
+ * files can never starve the files sitting next to it.
+ * `truncated` is set when a candidate was actually skipped: a file
+ * beyond the count cap (`reason: 'count'`), a file below a folder
+ * past the depth cap (`reason: 'depth'`), a file past a size cap
+ * (`reason: 'size'`), or unvisited folders left over when a scan
+ * budget ran out (`reason: 'count'`). The first reason encountered
+ * wins. Skipped files are never dropped silently.
+ */
+export function collectFilesWithReport(dir: Directory): FolderFilesReport {
   const out: File[] = [];
   let reason: string | null = null;
+  let totalBytes = 0;
+  let visitedDirectories = 0;
+  let scannedEntries = 0;
   let stopped = false;
-  const hasFileBelow = (candidate: Directory, levels: number): boolean => {
-    if (levels > 32) return true;
+
+  const queue: Array<{ dir: Directory; depth: number }> = [{ dir, depth: 0 }];
+  let queueHead = 0;
+  const tooDeep: Directory[] = [];
+
+  while (queueHead < queue.length && !stopped) {
+    const current = queue[queueHead] as { dir: Directory; depth: number };
+    queueHead += 1;
+    if (visitedDirectories >= MAX_FOLDER_DIRECTORIES) {
+      reason ??= 'count';
+      stopped = true;
+      break;
+    }
+    visitedDirectories += 1;
     let items: (File | Directory)[];
     try {
-      items = candidate.list();
+      items = current.dir.list();
     } catch {
-      return false;
+      continue;
     }
     for (const item of items) {
-      if (item instanceof File) return true;
-      if (item instanceof Directory && hasFileBelow(item, levels + 1)) return true;
-    }
-    return false;
-  };
-  const walk = (current: Directory, depth: number): void => {
-    if (stopped) return;
-    let items: (File | Directory)[];
-    try {
-      items = current.list();
-    } catch {
-      return;
-    }
-    for (const item of items) {
-      if (stopped) return;
+      scannedEntries += 1;
+      if (scannedEntries > MAX_FOLDER_ENTRIES) {
+        reason ??= 'count';
+        stopped = true;
+        break;
+      }
       if (item instanceof Directory) {
-        if (depth < MAX_FOLDER_DEPTH) {
-          walk(item, depth + 1);
-        } else if (hasFileBelow(item, 0)) {
-          reason ??= 'depth';
-          stopped = true;
-          return;
+        if (current.depth < MAX_FOLDER_DEPTH) {
+          queue.push({ dir: item, depth: current.depth + 1 });
+        } else {
+          tooDeep.push(item);
         }
       } else if (item instanceof File) {
+        const knownSize =
+          Number.isFinite(item.size) && item.size > 0 ? Math.trunc(item.size) : 0;
+        if (knownSize > MAX_FOLDER_FILE_BYTES) {
+          reason ??= 'size';
+          continue;
+        }
+        if (knownSize > 0 && totalBytes + knownSize > MAX_FOLDER_TOTAL_BYTES) {
+          reason ??= 'size';
+          continue;
+        }
         if (out.length < MAX_FOLDER_FILES) {
           out.push(item);
+          totalBytes += knownSize;
         } else {
           reason ??= 'count';
           stopped = true;
-          return;
+          break;
         }
       }
     }
-  };
-  walk(dir, 0);
+  }
+
+  // Folders past the depth cap are probed for files with their own
+  // bounded scan, so reporting depth truncation cannot stall on a
+  // huge deep tree either. An inconclusive probe (budget spent)
+  // reports depth truncation rather than claiming completeness.
+  if (!stopped && tooDeep.length > 0) {
+    let probeDirectories = 0;
+    let probeEntries = 0;
+    let probeExhausted = false;
+    const hasFileBelow = (root: Directory): boolean => {
+      const stack: Directory[] = [root];
+      while (stack.length > 0) {
+        if (probeDirectories >= MAX_FOLDER_DIRECTORIES) {
+          probeExhausted = true;
+          return false;
+        }
+        probeDirectories += 1;
+        const candidate = stack.pop() as Directory;
+        let items: (File | Directory)[];
+        try {
+          items = candidate.list();
+        } catch {
+          continue;
+        }
+        for (const item of items) {
+          probeEntries += 1;
+          if (probeEntries > MAX_FOLDER_ENTRIES) {
+            probeExhausted = true;
+            return false;
+          }
+          if (item instanceof File) return true;
+          if (item instanceof Directory) stack.push(item);
+        }
+      }
+      return false;
+    };
+    for (const candidate of tooDeep) {
+      if (hasFileBelow(candidate)) {
+        reason ??= 'depth';
+        break;
+      }
+      if (probeExhausted) break;
+    }
+    if (reason === null && probeExhausted) reason = 'depth';
+  }
+
   return { files: out, truncated: reason !== null, reason };
 }
 
-/** Collect files under a picked directory, depth-first, capped. */
+/** Collect files under a picked directory, breadth-first, capped. */
 export function collectFiles(dir: Directory): File[] {
   return collectFilesWithReport(dir).files;
 }
@@ -1171,7 +1677,7 @@ export async function pickBackupFile(): Promise<PickedSource | null> {
 /**
  * System folder picker with collection details: every file inside
  * the picked folder (capped), plus whether candidates were skipped
- * and why (`'count'` / `'depth'`). Null when cancelled.
+ * and why (`'count'` / `'depth'` / `'size'`). Null when cancelled.
  */
 export async function pickFolderFilesDetailed(): Promise<{
   sources: PickedSource[];
@@ -1345,8 +1851,13 @@ async function readOfficeParts(file: File, ext: string, token?: CancelToken): Pr
     if (!eocd || eocd.cdSize > MAX_ZIP_CENTRAL_BYTES) return entries;
     handle.offset = eocd.cdOffset;
     const central = await handle.readBytes(eocd.cdSize);
+    const seen = new Set<string>();
     for (const info of parseZipCentralDirectory(central)) {
       if (!wanted.has(info.name) || info.compressedSize > MAX_ZIP_ENTRY_COMPRESSED) continue;
+      // First occurrence of a part wins; later duplicates of the
+      // same part are not read again.
+      if (seen.has(info.name)) continue;
+      seen.add(info.name);
       const part = await readOfficePart(handle, info, OFFICE_PART_SAMPLE_BYTES, token);
       if (part) entries.set(info.name, part);
     }

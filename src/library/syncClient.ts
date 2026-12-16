@@ -274,7 +274,26 @@ function hostCandidate(input: string): string {
 const LOCAL_HOST_RE =
   /^[a-z0-9_](?:[a-z0-9_-]*[a-z0-9_])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*$/;
 
-/** Whether a host is private, loopback, link-local, or a single label. */
+/**
+ * Dotted name suffixes that only resolve on a local network (mDNS and
+ * router-assigned LAN names). Single-label names are not accepted:
+ * resolver search domains can expand them to public names, and plain
+ * dotted public names (example.com) are not local either.
+ */
+const LAN_HOST_SUFFIXES: readonly string[] = [
+  '.local',
+  '.lan',
+  '.internal',
+  '.localhost',
+  '.home.arpa',
+  '.home',
+];
+
+/**
+ * Whether a host is a private/loopback/link-local IP literal,
+ * `localhost`, or a dotted LAN name. Resolution is never consulted:
+ * only literal addresses and known LAN suffixes count as local.
+ */
 export function isPrivateOrLocalHost(host: string): boolean {
   if (typeof host !== 'string') return false;
   const candidate = hostCandidate(host);
@@ -284,42 +303,72 @@ export function isPrivateOrLocalHost(host: string): boolean {
   }
   if (candidate.length > 253 || !LOCAL_HOST_RE.test(candidate)) return false;
   if (candidate === 'localhost') return true;
-  if (candidate.endsWith('.local')) return true;
   const octets = ipv4Octets(candidate);
   if (octets) return isPrivateIpv4(octets);
   if (/^\d+(\.\d+)+$/.test(candidate)) return false;
-  return !candidate.includes('.');
+  return LAN_HOST_SUFFIXES.some(
+    (suffix) => candidate.endsWith(suffix) && candidate.length > suffix.length,
+  );
 }
 
-/** Whether a sync address targets a private or local host. */
+/**
+ * Lowest port a local sync peer may listen on. The desktop share
+ * server binds a high/ephemeral port (its QR address uses one, e.g.
+ * 65014, and the manual-entry placeholder is 8765), so privileged
+ * ports — other services such as SSH or a router admin page — are
+ * never treated as the desktop peer.
+ */
+export const MIN_LOCAL_SYNC_PORT = 1024;
+
+function localSyncPortAllowed(port: number): boolean {
+  return Number.isFinite(port) && port >= MIN_LOCAL_SYNC_PORT && port <= 65535;
+}
+
+/**
+ * Whether a sync address targets a private or local host on an
+ * allowed local port (see `MIN_LOCAL_SYNC_PORT`). Addresses that
+ * `parseSyncAddress` accepts but that are public, single-label, or on
+ * a privileged port are not local peers.
+ */
 export function isLocalSyncAddress(address: string): boolean {
   if (typeof address !== 'string') return false;
   const parsed = parseSyncAddress(address);
   if (parsed) {
     const authority = parsed.slice(parsed.indexOf('://') + 3);
-    const host = authority.split(':')[0] ?? '';
-    return isPrivateOrLocalHost(host);
+    const parts = authority.split(':');
+    const host = parts[0] ?? '';
+    const port = Number(parts[1] ?? '');
+    return localSyncPortAllowed(port) && isPrivateOrLocalHost(host);
   }
   let rest = latinDigits(address)
     .replace(/[\u200B-\u200D\uFEFF]/g, '')
     .trim()
     .replace(/\s+/g, '');
+  let scheme = 'http';
   const schemeMatch = /^([a-zA-Z][a-zA-Z0-9+.-]*):\/\//.exec(rest);
   if (schemeMatch) {
     const name = (schemeMatch[1] ?? '').toLowerCase();
     if (name !== 'http' && name !== 'https') return false;
+    scheme = name;
     rest = rest.slice(schemeMatch[0].length);
   }
   rest = rest.split(/[/?#]/)[0] ?? '';
   rest = rest.slice(rest.lastIndexOf('@') + 1);
-  if (!rest.startsWith('[')) {
-    const firstColon = rest.indexOf(':');
-    if (firstColon >= 0 && rest.indexOf(':', firstColon + 1) < 0) {
-      const portText = rest.slice(firstColon + 1);
-      if (!/^\d+$/.test(portText)) return false;
-      const port = Number(portText);
-      if (port < 1 || port > 65535) return false;
-    }
+  if (rest.startsWith('[')) {
+    const end = rest.indexOf(']');
+    if (end < 0) return false;
+    const tail = rest.slice(end + 1);
+    if (!tail.startsWith(':')) return false; // no port: the scheme default is privileged
+    const portText = tail.slice(1);
+    if (!/^\d+$/.test(portText) || !localSyncPortAllowed(Number(portText))) return false;
+    return isPrivateOrLocalHost(rest);
+  }
+  const firstColon = rest.indexOf(':');
+  if (firstColon >= 0 && rest.indexOf(':', firstColon + 1) < 0) {
+    const portText = rest.slice(firstColon + 1);
+    if (!/^\d+$/.test(portText) || !localSyncPortAllowed(Number(portText))) return false;
+  } else {
+    if (!localSyncPortAllowed(scheme === 'https' ? 443 : 80)) return false;
   }
   return isPrivateOrLocalHost(rest);
 }
@@ -473,7 +522,132 @@ function resolveFetch(opts?: SyncRequestOptions): SyncFetch {
 }
 
 function isAbortError(e: unknown): boolean {
-  return e instanceof Error && e.name === 'AbortError';
+  if (e instanceof Error) return e.name === 'AbortError';
+  return (
+    typeof e === 'object' &&
+    e !== null &&
+    (e as { name?: unknown }).name === 'AbortError'
+  );
+}
+
+/**
+ * Deadline/abort guard spanning one whole request including its
+ * response body: the timer stays armed after headers arrive (and can
+ * be reset after each downloaded chunk, making it an inactivity
+ * deadline for transfers), and `guard` races body reads against
+ * caller aborts and timeouts even when a read ignores the signal.
+ */
+interface SyncGuard {
+  readonly signal: AbortSignal;
+  timedOut: () => boolean;
+  guard: <T>(promise: Promise<T>) => Promise<T>;
+  reset: () => void;
+  finish: () => void;
+}
+
+function createSyncGuard(opts: SyncRequestOptions | undefined, timeoutMs: number): SyncGuard {
+  const callerSignal = opts?.signal;
+  const controller = new AbortController();
+  let timedOut = false;
+  let callerAborted = false;
+  let finished = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let rejectAbort: (error: unknown) => void = () => undefined;
+  const abortPromise = new Promise<never>((_resolve, reject) => {
+    rejectAbort = reject;
+  });
+  abortPromise.catch(() => undefined);
+  const onControllerAbort = (): void => {
+    const err = new Error('aborted');
+    err.name = 'AbortError';
+    rejectAbort(err);
+  };
+  try {
+    controller.signal.addEventListener('abort', onControllerAbort);
+  } catch {
+    // Guard checks below still apply.
+  }
+  const onCallerAbort = (): void => {
+    callerAborted = true;
+    try {
+      controller.abort();
+    } catch {
+      // The guard race still settles through abortPromise.
+    }
+  };
+  const callerLike = callerSignal as unknown as SyncSignalLike | undefined;
+  let subscribed = false;
+  if (callerSignal?.aborted) {
+    onCallerAbort();
+  } else if (callerLike && typeof callerLike.addEventListener === 'function') {
+    try {
+      callerLike.addEventListener('abort', onCallerAbort, { once: true });
+      subscribed = true;
+    } catch {
+      // A signal without usable listener support is polled in guard.
+    }
+  }
+  const schedule = (): void => {
+    if (timer !== undefined) clearTimeout(timer);
+    timer = undefined;
+    if (finished || !Number.isFinite(timeoutMs)) return;
+    timer = setTimeout(() => {
+      timedOut = true;
+      try {
+        controller.abort();
+      } catch {
+        // The guard race still settles through abortPromise.
+      }
+    }, Math.max(0, timeoutMs));
+    const maybeUnref = timer as unknown as { unref?: () => void };
+    if (typeof maybeUnref.unref === 'function') {
+      try {
+        maybeUnref.unref();
+      } catch {
+        // Timer cleanup is handled by finish below.
+      }
+    }
+  };
+  schedule();
+  const guard = async <T>(promise: Promise<T>): Promise<T> => {
+    if (timedOut) throw new SyncError('timeout');
+    if (callerAborted || callerSignal?.aborted) throw new SyncError('cancelled');
+    try {
+      return await Promise.race([promise, abortPromise]);
+    } catch (e) {
+      if (e instanceof SyncError) throw e;
+      if (timedOut) throw new SyncError('timeout');
+      if (callerAborted || callerSignal?.aborted || controller.signal.aborted) {
+        throw new SyncError('cancelled');
+      }
+      throw e;
+    }
+  };
+  return {
+    signal: controller.signal,
+    timedOut: () => timedOut,
+    guard,
+    reset: () => {
+      if (!finished && !timedOut && !callerAborted) schedule();
+    },
+    finish: () => {
+      finished = true;
+      if (timer !== undefined) clearTimeout(timer);
+      timer = undefined;
+      try {
+        controller.signal.removeEventListener?.('abort', onControllerAbort);
+      } catch {
+        // Listener cleanup is best effort.
+      }
+      if (subscribed && callerLike && typeof callerLike.removeEventListener === 'function') {
+        try {
+          callerLike.removeEventListener('abort', onCallerAbort);
+        } catch {
+          // Listener cleanup is best effort.
+        }
+      }
+    },
+  };
 }
 
 function networkError(e: unknown): SyncError {
@@ -488,25 +662,32 @@ async function readJsonBody(res: SyncFetchResponse): Promise<unknown> {
   throw new SyncError('bad-response', res.status);
 }
 
-async function errorField(res: SyncFetchResponse): Promise<string | null> {
+async function guardedJson(res: SyncFetchResponse, guard?: SyncGuard): Promise<unknown> {
+  const promise = readJsonBody(res);
+  return guard ? guard.guard(promise) : promise;
+}
+
+async function errorField(res: SyncFetchResponse, guard?: SyncGuard): Promise<string | null> {
   try {
-    const body = await readJsonBody(res);
+    const body = await guardedJson(res, guard);
     if (isRecord(body) && typeof body.error === 'string') return body.error;
-  } catch {
+  } catch (e) {
+    // A deadline/cancellation during the error body is the real error.
+    if (e instanceof SyncError && (e.code === 'timeout' || e.code === 'cancelled')) throw e;
     // A non-JSON error body still maps from the status alone.
   }
   return null;
 }
 
 /** Throw the SyncError a non-200 answer stands for. */
-async function throwForStatus(res: SyncFetchResponse): Promise<never> {
+async function throwForStatus(res: SyncFetchResponse, guard?: SyncGuard): Promise<never> {
   const { status } = res;
   if (status === 403) {
-    const err = await errorField(res);
+    const err = await errorField(res, guard);
     throw new SyncError(err === 'lockout' ? 'lockout' : 'wrong-pin', status);
   }
   if (status === 400) {
-    const err = await errorField(res);
+    const err = await errorField(res, guard);
     if (err === 'sha mismatch') throw new SyncError('sha-mismatch', status);
     if (err === 'sha') throw new SyncError('bad-sha', status);
     if (err === 'incomplete') throw new SyncError('incomplete', status);
@@ -525,8 +706,24 @@ async function callFetch(
   init: SyncFetchInit,
   opts?: SyncRequestOptions,
   defaultTimeoutMs: number = SYNC_TRANSFER_TIMEOUT_MS,
+  guard?: SyncGuard,
 ): Promise<SyncFetchResponse> {
   const fetchFn = resolveFetch(opts);
+  if (guard) {
+    // The caller owns the guard (timer and listeners stay alive for
+    // the response body); this branch only races the fetch itself.
+    try {
+      const res = await guard.guard(fetchFn(url, { ...init, signal: guard.signal }));
+      if (opts?.signal?.aborted) throw new SyncError('cancelled');
+      if (guard.timedOut()) throw new SyncError('timeout');
+      return res;
+    } catch (e) {
+      if (e instanceof SyncError) throw e;
+      if (opts?.signal?.aborted) throw new SyncError('cancelled');
+      if (guard.timedOut()) throw new SyncError('timeout');
+      throw networkError(e);
+    }
+  }
   const callerSignal = opts?.signal;
   const timeoutMs = opts?.timeoutMs ?? defaultTimeoutMs;
   let timedOut = false;
@@ -614,9 +811,83 @@ function pinQuery(pin: string): string {
   return `pin=${encodeURIComponent(pin)}`;
 }
 
-// The query param stays for the current desktop protocol; the header is sent alongside it.
 function pinHeaders(pin: string): Record<string, string> {
   return { 'X-Darspack-Pin': pin };
+}
+
+/**
+ * PIN transport per desktop host. Protocol v1 desktops read the PIN
+ * from the query string, where it lands in request logs; newer
+ * desktops read the `X-Darspack-Pin` header instead. Requests go
+ * header-first (no PIN in the URL); a 403 answer retries once with
+ * the v1 query form so older desktops keep working, and the
+ * transport that succeeded is remembered for that host for the rest
+ * of the session. A wrong PIN therefore costs one extra rejected
+ * attempt against an older desktop on first contact only.
+ */
+type PinTransport = 'header' | 'query';
+const pinTransportByBaseUrl = new Map<string, PinTransport>();
+
+/** Forget remembered per-host PIN transports (tests / reconnects). */
+export function clearSyncPinTransportCache(): void {
+  pinTransportByBaseUrl.clear();
+}
+
+function isSuccessResponse(res: SyncFetchResponse): boolean {
+  if (typeof res.ok === 'boolean') return res.ok;
+  return res.status >= 200 && res.status < 300;
+}
+
+interface PinAttempt {
+  res: SyncFetchResponse;
+  guard: SyncGuard;
+  transport: PinTransport;
+}
+
+async function callWithPinTransport(args: {
+  baseUrl: string;
+  pin: string;
+  opts?: SyncRequestOptions;
+  defaultTimeoutMs: number;
+  headerUrl: string;
+  queryUrl: string;
+  headerInit: SyncFetchInit;
+  queryInit?: SyncFetchInit;
+  fallbackStatuses?: readonly number[];
+  canRetry?: boolean;
+}): Promise<PinAttempt> {
+  const attempt = async (transport: PinTransport): Promise<PinAttempt> => {
+    const guard = createSyncGuard(args.opts, args.opts?.timeoutMs ?? args.defaultTimeoutMs);
+    try {
+      const res = await callFetch(
+        transport === 'header' ? args.headerUrl : args.queryUrl,
+        transport === 'header' ? args.headerInit : (args.queryInit ?? args.headerInit),
+        args.opts,
+        args.defaultTimeoutMs,
+        guard,
+      );
+      return { res, guard, transport };
+    } catch (e) {
+      guard.finish();
+      throw e;
+    }
+  };
+  const preferred = pinTransportByBaseUrl.get(args.baseUrl) ?? 'header';
+  const first = await attempt(preferred);
+  if (isSuccessResponse(first.res)) {
+    pinTransportByBaseUrl.set(args.baseUrl, preferred);
+    return first;
+  }
+  const fallbackStatuses = args.fallbackStatuses ?? [403];
+  if (preferred !== 'header' || args.canRetry === false || !fallbackStatuses.includes(first.res.status)) {
+    return first;
+  }
+  first.guard.finish();
+  const second = await attempt('query');
+  if (isSuccessResponse(second.res)) {
+    pinTransportByBaseUrl.set(args.baseUrl, 'query');
+  }
+  return second;
 }
 
 /** GET /api/sync-manifest — 404 means an old desktop without sync. */
@@ -625,23 +896,30 @@ export async function fetchManifest(
   pin: string,
   opts?: SyncRequestOptions,
 ): Promise<RemoteManifest> {
-  const url = `${baseUrl}/api/sync-manifest?${pinQuery(pin)}`;
-  const res = await callFetch(
-    url,
-    { method: 'GET', headers: pinHeaders(pin) },
+  const attempt = await callWithPinTransport({
+    baseUrl,
+    pin,
     opts,
-    SYNC_MANIFEST_TIMEOUT_MS,
-  );
-  if (res.status === 404) throw new SyncError('old-desktop', res.status);
-  if (res.status !== 200) await throwForStatus(res);
-  let raw: unknown;
+    defaultTimeoutMs: SYNC_MANIFEST_TIMEOUT_MS,
+    headerUrl: `${baseUrl}/api/sync-manifest`,
+    queryUrl: `${baseUrl}/api/sync-manifest?${pinQuery(pin)}`,
+    headerInit: { method: 'GET', headers: pinHeaders(pin) },
+  });
+  const { res, guard } = attempt;
   try {
-    raw = await readJsonBody(res);
-  } catch (e) {
-    if (e instanceof SyncError) throw e;
-    throw new SyncError('bad-response', res.status);
+    if (res.status === 404) throw new SyncError('old-desktop', res.status);
+    if (res.status !== 200) await throwForStatus(res, guard);
+    let raw: unknown;
+    try {
+      raw = await guardedJson(res, guard);
+    } catch (e) {
+      if (e instanceof SyncError) throw e;
+      throw new SyncError('bad-response', res.status);
+    }
+    return parseManifest(raw);
+  } finally {
+    guard.finish();
   }
-  return parseManifest(raw);
 }
 
 function downloadLimit(opts?: SyncRequestOptions): number {
@@ -679,28 +957,37 @@ function contentLengthOf(res: SyncFetchResponse): number | null {
 
 /**
  * GET /api/file/<id>?download=1 with the status and declared-size
- * checks applied before any body bytes move.
+ * checks applied before any body bytes move. The returned guard
+ * stays armed for the body reads and must be finished by the caller.
  */
-async function fetchDownloadResponse(
+async function fetchDownloadAttempt(
   baseUrl: string,
   pin: string,
   remoteId: number,
   opts?: SyncRequestOptions,
-): Promise<SyncFetchResponse> {
-  const url = `${baseUrl}/api/file/${remoteId}?${pinQuery(pin)}&download=1`;
-  const res = await callFetch(
-    url,
-    { method: 'GET', headers: pinHeaders(pin) },
+): Promise<PinAttempt> {
+  const attempt = await callWithPinTransport({
+    baseUrl,
+    pin,
     opts,
-    SYNC_TRANSFER_TIMEOUT_MS,
-  );
-  if (res.status !== 200) await throwForStatus(res);
-  const limit = downloadLimit(opts);
-  const declared = contentLengthOf(res);
-  if (declared !== null && declared > limit) {
-    throw new SyncError('too-large', res.status);
+    defaultTimeoutMs: SYNC_TRANSFER_TIMEOUT_MS,
+    headerUrl: `${baseUrl}/api/file/${remoteId}?download=1`,
+    queryUrl: `${baseUrl}/api/file/${remoteId}?${pinQuery(pin)}&download=1`,
+    headerInit: { method: 'GET', headers: pinHeaders(pin) },
+  });
+  const { res, guard } = attempt;
+  try {
+    if (res.status !== 200) await throwForStatus(res, guard);
+    const limit = downloadLimit(opts);
+    const declared = contentLengthOf(res);
+    if (declared !== null && declared > limit) {
+      throw new SyncError('too-large', res.status);
+    }
+    return attempt;
+  } catch (e) {
+    guard.finish();
+    throw e;
   }
-  return res;
 }
 
 /**
@@ -716,6 +1003,7 @@ async function forEachResponseChunk(
   res: SyncFetchResponse,
   sink: ChunkSink,
   opts?: SyncRequestOptions,
+  guard?: SyncGuard,
 ): Promise<number> {
   const limit = downloadLimit(opts);
   let total = 0;
@@ -725,6 +1013,7 @@ async function forEachResponseChunk(
   };
   const emit = async (chunk: Uint8Array): Promise<void> => {
     throwIfAborted();
+    if (guard?.timedOut()) throw new SyncError('timeout');
     if (chunk.length === 0) return;
     total += chunk.length;
     if (total > limit) throw new SyncError('too-large', res.status);
@@ -736,6 +1025,9 @@ async function forEachResponseChunk(
       sinkError = e;
       throw e;
     }
+    // Progress arrived: restart the inactivity deadline for the
+    // next chunk instead of bounding the whole transfer.
+    guard?.reset();
   };
   const bodyError = (e: unknown): SyncError => {
     if (e instanceof SyncError) return e;
@@ -755,7 +1047,8 @@ async function forEachResponseChunk(
       try {
         for (;;) {
           throwIfAborted();
-          const step = await reader.read();
+          const readPromise = reader.read();
+          const step = guard ? await guard.guard(readPromise) : await readPromise;
           if (step.done) break;
           if (step.value) await emit(step.value);
         }
@@ -777,7 +1070,8 @@ async function forEachResponseChunk(
     try {
       for (;;) {
         throwIfAborted();
-        const step = await iterator.next();
+        const nextPromise = iterator.next();
+        const step = guard ? await guard.guard(nextPromise) : await nextPromise;
         if (step.done) break;
         if (step.value) await emit(step.value);
       }
@@ -794,13 +1088,16 @@ async function forEachResponseChunk(
 
   let bytes: Uint8Array;
   try {
-    if (typeof res.arrayBuffer === 'function') {
-      bytes = new Uint8Array(await res.arrayBuffer());
-    } else if (typeof res.text === 'function') {
-      bytes = new TextEncoder().encode(await res.text());
-    } else {
+    const readAll = async (): Promise<Uint8Array> => {
+      if (typeof res.arrayBuffer === 'function') {
+        return new Uint8Array(await res.arrayBuffer());
+      }
+      if (typeof res.text === 'function') {
+        return new TextEncoder().encode(await res.text());
+      }
       throw new SyncError('bad-response', res.status);
-    }
+    };
+    bytes = guard ? await guard.guard(readAll()) : await readAll();
   } catch (e) {
     throw bodyError(e);
   }
@@ -817,16 +1114,21 @@ export async function downloadRemoteFile(
   remoteId: number,
   opts?: SyncRequestOptions,
 ): Promise<Uint8Array> {
-  const res = await fetchDownloadResponse(baseUrl, pin, remoteId, opts);
-  const chunks: Uint8Array[] = [];
-  await forEachResponseChunk(
-    res,
-    async (chunk) => {
-      chunks.push(chunk);
-    },
-    opts,
-  );
-  return concatChunks(chunks);
+  const attempt = await fetchDownloadAttempt(baseUrl, pin, remoteId, opts);
+  try {
+    const chunks: Uint8Array[] = [];
+    await forEachResponseChunk(
+      attempt.res,
+      async (chunk) => {
+        chunks.push(chunk);
+      },
+      opts,
+      attempt.guard,
+    );
+    return concatChunks(chunks);
+  } finally {
+    attempt.guard.finish();
+  }
 }
 
 /**
@@ -842,8 +1144,12 @@ export async function downloadRemoteFileToSink(
   sink: ChunkSink,
   opts?: SyncRequestOptions,
 ): Promise<number> {
-  const res = await fetchDownloadResponse(baseUrl, pin, remoteId, opts);
-  return forEachResponseChunk(res, sink, opts);
+  const attempt = await fetchDownloadAttempt(baseUrl, pin, remoteId, opts);
+  try {
+    return await forEachResponseChunk(attempt.res, sink, opts, attempt.guard);
+  } finally {
+    attempt.guard.finish();
+  }
 }
 
 export interface UploadLocalArgs {
@@ -866,9 +1172,9 @@ function stringList(value: unknown): string[] {
   return value.filter((v): v is string => typeof v === 'string');
 }
 
-function uploadUrl(baseUrl: string, pin: string, args: UploadLocalArgs): string {
+function uploadUrl(baseUrl: string, pin: string | null, args: UploadLocalArgs): string {
   const params = new URLSearchParams();
-  params.set('pin', pin);
+  if (pin !== null) params.set('pin', pin);
   params.set('name', args.name);
   params.set('sha256', args.sha256);
   const meta = args.meta;
@@ -882,10 +1188,14 @@ function uploadUrl(baseUrl: string, pin: string, args: UploadLocalArgs): string 
   return `${baseUrl}/api/sync-upload?${params.toString()}`;
 }
 
-async function parseUploadResult(res: SyncFetchResponse, args: UploadLocalArgs): Promise<UploadLocalResult> {
+async function parseUploadResult(
+  res: SyncFetchResponse,
+  args: UploadLocalArgs,
+  guard?: SyncGuard,
+): Promise<UploadLocalResult> {
   let raw: unknown;
   try {
-    raw = await readJsonBody(res);
+    raw = await guardedJson(res, guard);
   } catch (e) {
     if (e instanceof SyncError) throw e;
     throw new SyncError('bad-response', res.status);
@@ -911,19 +1221,30 @@ async function postUploadBody(
   args: UploadLocalArgs,
   body: unknown,
   opts?: SyncRequestOptions,
+  canRetry = true,
 ): Promise<UploadLocalResult> {
-  const res = await callFetch(
-    uploadUrl(baseUrl, pin, args),
-    {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/octet-stream', ...pinHeaders(pin) },
-      body,
-    },
+  const init: SyncFetchInit = {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/octet-stream', ...pinHeaders(pin) },
+    body,
+  };
+  const attempt = await callWithPinTransport({
+    baseUrl,
+    pin,
     opts,
-    SYNC_TRANSFER_TIMEOUT_MS,
-  );
-  if (res.status !== 200) await throwForStatus(res);
-  return parseUploadResult(res, args);
+    defaultTimeoutMs: SYNC_TRANSFER_TIMEOUT_MS,
+    headerUrl: uploadUrl(baseUrl, null, args),
+    queryUrl: uploadUrl(baseUrl, pin, args),
+    headerInit: init,
+    canRetry,
+  });
+  const { res, guard } = attempt;
+  try {
+    if (res.status !== 200) await throwForStatus(res, guard);
+    return await parseUploadResult(res, args, guard);
+  } finally {
+    guard.finish();
+  }
 }
 
 /**
@@ -1000,7 +1321,9 @@ export async function uploadLocalFileFromSource(
         },
       }),
     };
-    return postUploadBody(baseUrl, pin, args, body, opts);
+    // A streamed body is single-use: it cannot be replayed for the
+    // query-PIN fallback, so this attempt never retries.
+    return postUploadBody(baseUrl, pin, args, body, opts, false);
   }
 
   const chunks: Uint8Array[] = [];
@@ -1034,38 +1357,47 @@ export async function postSyncMeta(
   meta: SyncMetaRecord,
   opts?: SyncRequestOptions,
 ): Promise<SyncMetaResult> {
-  const res = await callFetch(
-    `${baseUrl}/api/sync-meta?${pinQuery(pin)}`,
-    {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', ...pinHeaders(pin) },
-      body: JSON.stringify({
-        sha256: meta.sha256,
-        subject: meta.subject,
-        chapter: meta.chapter,
-        lesson: meta.lesson,
-        kind: meta.kind,
-        school_year: meta.schoolYear,
-        note: meta.note,
-        tags: meta.tags,
-      }),
-    },
-    opts,
-    SYNC_TRANSFER_TIMEOUT_MS,
-  );
-  if (res.status !== 200) await throwForStatus(res);
-  let raw: unknown;
-  try {
-    raw = await readJsonBody(res);
-  } catch (e) {
-    if (e instanceof SyncError) throw e;
-    throw new SyncError('bad-response', res.status);
-  }
-  if (!isRecord(raw)) throw new SyncError('bad-response', res.status);
-  return {
-    sha256: typeof raw.sha256 === 'string' ? raw.sha256 : meta.sha256,
-    rows: intOrNull(raw.rows) ?? 0,
-    applied: stringList(raw.applied),
-    conflicts: stringList(raw.conflicts),
+  const init: SyncFetchInit = {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...pinHeaders(pin) },
+    body: JSON.stringify({
+      sha256: meta.sha256,
+      subject: meta.subject,
+      chapter: meta.chapter,
+      lesson: meta.lesson,
+      kind: meta.kind,
+      school_year: meta.schoolYear,
+      note: meta.note,
+      tags: meta.tags,
+    }),
   };
+  const attempt = await callWithPinTransport({
+    baseUrl,
+    pin,
+    opts,
+    defaultTimeoutMs: SYNC_TRANSFER_TIMEOUT_MS,
+    headerUrl: `${baseUrl}/api/sync-meta`,
+    queryUrl: `${baseUrl}/api/sync-meta?${pinQuery(pin)}`,
+    headerInit: init,
+  });
+  const { res, guard } = attempt;
+  try {
+    if (res.status !== 200) await throwForStatus(res, guard);
+    let raw: unknown;
+    try {
+      raw = await guardedJson(res, guard);
+    } catch (e) {
+      if (e instanceof SyncError) throw e;
+      throw new SyncError('bad-response', res.status);
+    }
+    if (!isRecord(raw)) throw new SyncError('bad-response', res.status);
+    return {
+      sha256: typeof raw.sha256 === 'string' ? raw.sha256 : meta.sha256,
+      rows: intOrNull(raw.rows) ?? 0,
+      applied: stringList(raw.applied),
+      conflicts: stringList(raw.conflicts),
+    };
+  } finally {
+    guard.finish();
+  }
 }

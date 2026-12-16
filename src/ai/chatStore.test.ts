@@ -275,6 +275,11 @@ describe('autoTitle', () => {
     const title = autoTitle('ا'.repeat(80));
     expect(Array.from(title).length).toBeLessThanOrEqual(49);
   });
+
+  it('strips bidi and control characters from the title', () => {
+    expect(autoTitle('سلام\u202E دنیا\u200F')).toBe('سلام دنیا');
+    expect(autoTitle('\u202E\u200F')).toBe('گفتگوی تازه');
+  });
 });
 
 describe('trimMessagesToTurnBoundary', () => {

@@ -3,13 +3,23 @@
  * first, with rename and delete. Reached from the history button
  * inside a chat; the Library AI button always opens a fresh chat.
  */
-import { useCallback, useMemo, useState } from 'react';
-import type { JSX } from 'react';
-import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { ComponentRef, JSX } from 'react';
+import {
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TextInput,
+  View,
+  type NativeScrollEvent,
+  type NativeSyntheticEvent,
+} from 'react-native';
 import { Check, MessageSquare, Pencil, Plus, Trash2, X } from 'lucide-react-native';
 import { persianDigits } from '../core/normalize';
 import type { AiChat } from '../ai/types';
 import { BackBar } from './BackBar';
+import { clampedScrollOffset } from './scrollRestore';
 import { AnimatedPressable, FadeRise } from './motion';
 import { useTheme } from './ThemeContext';
 import type { ThemeTokens } from './theme';
@@ -22,6 +32,22 @@ export interface AiChatListScreenProps {
   onNew: () => void;
   onRename: (id: string, title: string) => void;
   onDelete: (id: string) => void;
+  /**
+   * Screen-local state to restore on mount (held by the app shell
+   * while this screen is unmounted). All optional; omitted in previews.
+   */
+  initialScrollOffset?: number;
+  initialEditingId?: string | null;
+  initialDraftTitle?: string;
+  onScrollOffsetChange?: (offset: number) => void;
+  onEditingChange?: (editingId: string | null, draftTitle: string) => void;
+}
+
+/** Screen-local UI state the app shell can hold across unmounts. */
+export interface AiChatListScreenUiState {
+  scrollOffset: number;
+  editingId: string | null;
+  draftTitle: string;
 }
 
 /** First letter of the title, used as the row's monogram tile. */
@@ -45,8 +71,54 @@ function faDate(ts: number): string {
 export function AiChatListScreen(props: AiChatListScreenProps): JSX.Element {
   const { theme } = useTheme();
   const styles = useMemo(() => createStyles(theme), [theme]);
-  const [editingId, setEditingId] = useState<string | null>(null);
-  const [draftTitle, setDraftTitle] = useState('');
+  const [editingId, setEditingId] = useState<string | null>(props.initialEditingId ?? null);
+  const [draftTitle, setDraftTitle] = useState(props.initialDraftTitle ?? '');
+
+  const notifyRef = useRef({ onScrollOffsetChange: props.onScrollOffsetChange, onEditingChange: props.onEditingChange });
+  notifyRef.current.onScrollOffsetChange = props.onScrollOffsetChange;
+  notifyRef.current.onEditingChange = props.onEditingChange;
+  const setEditing = useCallback((id: string | null, draft: string): void => {
+    setEditingId(id);
+    setDraftTitle(draft);
+    notifyRef.current.onEditingChange?.(id, draft);
+  }, []);
+  const changeDraftTitle = useCallback(
+    (text: string): void => {
+      setDraftTitle(text);
+      notifyRef.current.onEditingChange?.(editingId, text);
+    },
+    [editingId],
+  );
+
+  // Scroll restore: jump once layout and content sizes are both
+  // known, clamped to the rendered content; a user drag before the
+  // jump cancels the restore instead of fighting it.
+  const scrollRef = useRef<ComponentRef<typeof ScrollView>>(null);
+  const scrollOffsetRef = useRef(props.initialScrollOffset ?? 0);
+  const restoreTargetRef = useRef(props.initialScrollOffset ?? 0);
+  const pendingRestoreRef = useRef((props.initialScrollOffset ?? 0) > 0);
+  const layoutHeightRef = useRef(0);
+  const contentHeightRef = useRef(0);
+  const tryRestoreScroll = useCallback((): void => {
+    if (!pendingRestoreRef.current) return;
+    if (layoutHeightRef.current <= 0 || contentHeightRef.current <= 0) return;
+    pendingRestoreRef.current = false;
+    scrollRef.current?.scrollTo({
+      y: clampedScrollOffset(restoreTargetRef.current, contentHeightRef.current, layoutHeightRef.current),
+      animated: false,
+    });
+  }, []);
+  const handleScroll = useCallback((event: NativeSyntheticEvent<NativeScrollEvent>): void => {
+    if (pendingRestoreRef.current) return;
+    scrollOffsetRef.current = event.nativeEvent.contentOffset.y;
+    notifyRef.current.onScrollOffsetChange?.(scrollOffsetRef.current);
+  }, []);
+  useEffect(
+    () => () => {
+      notifyRef.current.onScrollOffsetChange?.(scrollOffsetRef.current);
+    },
+    [],
+  );
   const [deletingId, setDeletingId] = useState<string | null>(null);
 
   const { onRename } = props;
@@ -54,9 +126,9 @@ export function AiChatListScreen(props: AiChatListScreenProps): JSX.Element {
     (id: string): void => {
       const title = draftTitle.trim();
       if (title) onRename(id, title);
-      setEditingId(null);
+      setEditing(null, '');
     },
-    [draftTitle, onRename],
+    [draftTitle, onRename, setEditing],
   );
 
   // Per-row display strings, computed once per chats change instead of
@@ -76,7 +148,24 @@ export function AiChatListScreen(props: AiChatListScreenProps): JSX.Element {
   return (
     <View style={styles.root}>
       <BackBar title="گفتگوهای دستیار" onBack={props.onBack} />
-      <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
+      <ScrollView
+        ref={scrollRef}
+        contentContainerStyle={styles.content}
+        showsVerticalScrollIndicator={false}
+        scrollEventThrottle={16}
+        onScroll={handleScroll}
+        onScrollBeginDrag={() => {
+          pendingRestoreRef.current = false;
+        }}
+        onLayout={(event) => {
+          layoutHeightRef.current = event.nativeEvent.layout.height;
+          tryRestoreScroll();
+        }}
+        onContentSizeChange={(_width, height) => {
+          contentHeightRef.current = height;
+          tryRestoreScroll();
+        }}
+      >
         <FadeRise>
           <AnimatedPressable onPress={props.onNew} style={styles.newButton} innerStyle={styles.newButtonInner}>
             <Plus size={18} color={theme.onAccent} strokeWidth={2.4} />
@@ -105,7 +194,7 @@ export function AiChatListScreen(props: AiChatListScreenProps): JSX.Element {
                 <View style={styles.renameRow}>
                   <TextInput
                     value={draftTitle}
-                    onChangeText={setDraftTitle}
+                    onChangeText={changeDraftTitle}
                     autoFocus
                     textAlign="right"
                     style={styles.renameInput}
@@ -114,7 +203,7 @@ export function AiChatListScreen(props: AiChatListScreenProps): JSX.Element {
                   <Pressable accessibilityLabel="ثبت نام" onPress={() => commitRename(chat.id)} style={styles.smallIconButton}>
                     <Check size={18} color={theme.success} strokeWidth={2.2} />
                   </Pressable>
-                  <Pressable accessibilityLabel="لغو" onPress={() => setEditingId(null)} style={styles.smallIconButton}>
+                  <Pressable accessibilityLabel="لغو" onPress={() => setEditing(null, '')} style={styles.smallIconButton}>
                     <X size={18} color={theme.muted} strokeWidth={2.2} />
                   </Pressable>
                 </View>
@@ -170,8 +259,7 @@ export function AiChatListScreen(props: AiChatListScreenProps): JSX.Element {
                     accessibilityLabel="تغییر نام"
                     onPress={() => {
                       setDeletingId(null);
-                      setDraftTitle(chat.title);
-                      setEditingId(chat.id);
+                      setEditing(chat.id, chat.title);
                     }}
                     style={styles.smallIconButton}
                   >
@@ -180,7 +268,7 @@ export function AiChatListScreen(props: AiChatListScreenProps): JSX.Element {
                   <Pressable
                     accessibilityLabel="حذف گفتگو"
                     onPress={() => {
-                      setEditingId(null);
+                      setEditing(null, '');
                       setDeletingId(chat.id);
                     }}
                     style={styles.smallIconButton}

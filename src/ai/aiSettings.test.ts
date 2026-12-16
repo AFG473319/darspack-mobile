@@ -148,6 +148,21 @@ describe('ai setting saves', () => {
     expect(store.get(AI_GOOGLE_MODEL_KEY)).toBe('gemini-example');
   });
 
+  it('saveAiModel cleans and caps model ids', async () => {
+    await expect(saveAiModel('openrouter', `\u202E${'m'.repeat(400)}`)).resolves.toBe(true);
+    const stored = store.get(AI_OPENROUTER_MODEL_KEY) ?? '';
+    expect(Array.from(stored).length).toBeLessThanOrEqual(300);
+    expect(stored).not.toContain('\u202E');
+    await expect(saveAiTitleModel('  title/model  ')).resolves.toBe(true);
+    expect(store.get(AI_TITLE_MODEL_KEY)).toBe('title/model');
+  });
+
+  it('loads stored model ids cleaned of control and bidi characters', async () => {
+    store.set(AI_OPENROUTER_MODEL_KEY, 'openai/ex\u202Eample');
+    const loaded = await loadAiSettings();
+    expect(loaded.openrouterModel).toBe('openai/example');
+  });
+
   it('saveAiModel removes the key for a null model and reports failure', async () => {
     store.set(AI_GOOGLE_MODEL_KEY, 'gemini-example');
     await expect(saveAiModel('google', null)).resolves.toBe(true);
