@@ -8,6 +8,50 @@
 
 const ILLEGAL_RE = /[/\\:*?"<>|\u0000-\u001F\u007F]/g;
 const MAX_STORED_NAME = 140;
+/** Largest stored file name in UTF-8 bytes (the common 255-byte file name limit). */
+export const MAX_STORED_NAME_BYTES = 255;
+
+/** UTF-8 byte length of `text`, counted per code point. */
+export function utf8ByteLength(text: string): number {
+  let bytes = 0;
+  for (const ch of text) {
+    const code = ch.codePointAt(0) ?? 0;
+    bytes += code < 0x80 ? 1 : code < 0x800 ? 2 : code < 0x10000 ? 3 : 4;
+  }
+  return bytes;
+}
+
+/**
+ * The longest prefix of `text` fitting `maxBytes` UTF-8 bytes, cut on a
+ * whole-character boundary so no multi-byte character is split.
+ */
+function truncateToUtf8Bytes(text: string, maxBytes: number): string {
+  if (maxBytes <= 0) return '';
+  let bytes = 0;
+  let end = 0;
+  for (const ch of text) {
+    const code = ch.codePointAt(0) ?? 0;
+    const size = code < 0x80 ? 1 : code < 0x800 ? 2 : code < 0x10000 ? 3 : 4;
+    if (bytes + size > maxBytes) break;
+    bytes += size;
+    end += ch.length;
+  }
+  return text.slice(0, end);
+}
+
+/**
+ * Cap a file name so the whole name fits `maxBytes` UTF-8 bytes while
+ * keeping its extension when the extension itself fits.
+ */
+function capFileNameBytes(name: string, maxBytes: number): string {
+  if (utf8ByteLength(name) <= maxBytes) return name;
+  const dot = name.lastIndexOf('.');
+  const ext = dot > 0 ? name.slice(dot) : '';
+  const extBytes = utf8ByteLength(ext);
+  if (!ext || extBytes >= maxBytes) return truncateToUtf8Bytes(name, maxBytes);
+  const stem = truncateToUtf8Bytes(name.slice(0, dot), maxBytes - extBytes).replace(/[\s.]+$/, '');
+  return stem ? `${stem}${ext}` : truncateToUtf8Bytes(name, maxBytes);
+}
 
 /** Last path component of a picker/URI name, without trailing slashes. */
 export function baseName(name: string): string {
@@ -144,12 +188,20 @@ export function sanitizeFileName(name: string): string {
     const room = Math.max(1, MAX_STORED_NAME - ext.length);
     clean = `${stem.slice(0, room)}${ext}`;
   }
-  return clean;
+  // The character cap above is not enough on its own: multi-byte
+  // characters (Persian letters are two UTF-8 bytes each) can push a
+  // 140-character name past the 255-byte file name limit.
+  return capFileNameBytes(clean, MAX_STORED_NAME_BYTES);
 }
 
-/** Generated on-disk name for record `id`: unique by construction. */
+/**
+ * Generated on-disk name for record `id`: unique by construction. The
+ * whole name, id prefix included, stays within the byte limit.
+ */
 export function storedNameFor(id: number, originalName: string): string {
-  return `${id}-${sanitizeFileName(originalName)}`;
+  const prefix = `${id}-`;
+  const sanitized = sanitizeFileName(originalName);
+  return capFileNameBytes(`${prefix}${sanitized}`, MAX_STORED_NAME_BYTES);
 }
 
 /** File name without its extension (the part suggestions are read from). */
@@ -295,5 +347,5 @@ export function exportFileName(record: {
     extensionOf(original) ||
     extensionOf(record.name) ||
     extensionOf(record.storedName ?? '');
-  return ensureExtension(sanitizeFileName(original), ext);
+  return capFileNameBytes(ensureExtension(sanitizeFileName(original), ext), MAX_STORED_NAME_BYTES);
 }
