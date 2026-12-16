@@ -79,9 +79,15 @@ vi.mock('expo-file-system', () => {
     }
 
     async move(dest: File): Promise<void> {
-      if (this.moveFails) throw new Error('move failed');
       const entry = registry.get(this.uri);
+      // A live-entry flag lets a test arm a failure on a writer's
+      // partial file after the writer has opened it.
+      if (this.moveFails || entry?.moveFails) throw new Error('move failed');
       if (!entry?.exists) throw new Error('move source missing');
+      // The platform move this fake models refuses an existing
+      // destination, which is what sends publishPartialFile down its
+      // set-aside path.
+      if (registry.get(dest.uri)?.exists) throw new Error('move destination exists');
       registry.delete(this.uri);
       registry.set(dest.uri, entry);
       this.exists = false;
@@ -185,6 +191,10 @@ vi.mock('expo-file-system', () => {
     createFile(name: string): File {
       const file = new File(this, name);
       this.children.push(file);
+      const entry = registry.get(file.uri) ?? { exists: false, size: 0 };
+      entry.exists = true;
+      registry.set(file.uri, entry);
+      file.exists = true;
       return file;
     }
 
@@ -208,34 +218,47 @@ import { Directory, File } from 'expo-file-system';
 import type { LibraryFile } from '../core/types';
 import {
   IMPORT_CANCELLED,
+  MAX_FOLDER_DIRECTORIES,
+  MAX_FOLDER_ENTRIES,
+  MAX_FOLDER_FILE_BYTES,
+  MAX_FOLDER_TOTAL_BYTES,
   MAX_STORED_BYTES,
+  beginLibraryFileOperation,
   clampReadChars,
   collectFiles,
   collectFilesWithReport,
   copyIntoLibrary,
+  endLibraryFileOperation,
   eraseRecordFile,
   exportBackupToDirectory,
   extractTextDeep,
   getLibraryRootUri,
+  isLibraryFileOperationActive,
   isMigratingLibrary,
   migrateLibrary,
+  openDirectoryFileWriter,
   openStoredFileChunks,
+  openStoredFileWriter,
   pdfExtractReadBytes,
   pickFolderFiles,
   pickFolderFilesDetailed,
   raceWithCancellation,
   readFileBytes,
   readStoredBytes,
+  readStoredBytesBounded,
+  readStoredFileBase64,
   reconcileLibraryFiles,
   restoreBackupEntryToStored,
   sampleTextFor,
   setLibraryRoot,
+  storedFileChunkSource,
   sweepOrphanedStoredFiles,
   textExtractReadBytes,
   writeBytesToDirectory,
   writeStoredFile,
   writeStoredFileFromSource,
 } from './files';
+import { OPERATION_CANCELLED } from './streaming';
 import { buildBackupZip, memoryBackupRangeReader, openBackup } from './backup';
 import { strToU8, zipSync } from 'fflate';
 
@@ -353,6 +376,11 @@ function makeRecord(overrides: Partial<LibraryFile> = {}): LibraryFile {
 beforeEach(() => {
   fileRegistry.clear();
   setLibraryRoot(null);
+  // Drain a gate leaked by a failed test so one failure cannot
+  // silently poison every later case.
+  for (let i = 0; i < 50 && isLibraryFileOperationActive() && !isMigratingLibrary(); i += 1) {
+    endLibraryFileOperation();
+  }
 });
 
 describe('readStoredBytes', () => {
@@ -367,6 +395,76 @@ describe('readStoredBytes', () => {
   it('throws for a stored file over the cap instead of truncating', async () => {
     setStored(`${DEFAULT_LIBRARY}/1-a.txt`, { size: MAX_STORED_BYTES + 1 });
     await expect(readStoredBytes(makeRecord())).rejects.toThrow();
+  });
+});
+
+describe('readStoredBytesBounded', () => {
+  const enc = (s: string): Uint8Array => new TextEncoder().encode(s);
+
+  it('returns the actual bytes regardless of the size cached on the record', async () => {
+    setStored(`${DEFAULT_LIBRARY}/1-a.txt`, { bytes: enc('hello') });
+    await expect(readStoredBytesBounded(makeRecord({ size: 999 }), 10)).resolves.toEqual(enc('hello'));
+    await expect(readStoredBytesBounded(makeRecord({ size: 1 }), 10)).resolves.toEqual(enc('hello'));
+  });
+
+  it('throws when the actual size is over the caller cap', async () => {
+    setStored(`${DEFAULT_LIBRARY}/1-a.txt`, { bytes: enc('hello') });
+    await expect(readStoredBytesBounded(makeRecord(), 4)).rejects.toThrow();
+  });
+
+  it('throws when the size changed under the read instead of trusting a prefix', async () => {
+    setStored(`${DEFAULT_LIBRARY}/1-a.txt`, { size: 10, bytes: enc('short') });
+    await expect(readStoredBytesBounded(makeRecord(), 20)).rejects.toThrow();
+  });
+
+  it('detects an oversized file whose size is reported as zero', async () => {
+    setStored(`${DEFAULT_LIBRARY}/1-a.txt`, { size: 0, bytes: enc('hello') });
+    await expect(readStoredBytesBounded(makeRecord(), 4)).rejects.toThrow();
+    await expect(readStoredBytesBounded(makeRecord(), 10)).resolves.toEqual(enc('hello'));
+  });
+
+  it('returns null for a missing copy and rejects an invalid cap', async () => {
+    await expect(readStoredBytesBounded(makeRecord(), 10)).resolves.toBeNull();
+    setStored(`${DEFAULT_LIBRARY}/1-a.txt`, { bytes: enc('hello') });
+    await expect(readStoredBytesBounded(makeRecord(), -1)).rejects.toThrow();
+    await expect(readStoredBytesBounded(makeRecord(), Number.NaN)).rejects.toThrow();
+  });
+});
+
+describe('readStoredFileBase64', () => {
+  const enc = (s: string): Uint8Array => new TextEncoder().encode(s);
+
+  it('encodes the actual stored bytes, ignoring the cached record size', async () => {
+    setStored(`${DEFAULT_LIBRARY}/1-a.txt`, { bytes: enc('hello') });
+    await expect(readStoredFileBase64(makeRecord({ size: 999 }), 10)).resolves.toBe('aGVsbG8=');
+  });
+
+  it('returns null for a missing copy', async () => {
+    await expect(readStoredFileBase64(makeRecord(), 10)).resolves.toBeNull();
+  });
+
+  it('throws when the actual size is over the cap before encoding', async () => {
+    setStored(`${DEFAULT_LIBRARY}/1-a.txt`, { size: 11, bytes: enc('hello') });
+    await expect(readStoredFileBase64(makeRecord(), 10)).rejects.toThrow();
+  });
+
+  it('throws when an unknown-size stream crosses the cap while encoding', async () => {
+    setStored(`${DEFAULT_LIBRARY}/1-a.txt`, { size: 0, bytes: enc('0123456789') });
+    await expect(readStoredFileBase64(makeRecord(), 4)).rejects.toThrow();
+  });
+
+  it('throws when the size changed under the read', async () => {
+    setStored(`${DEFAULT_LIBRARY}/1-a.txt`, { size: 10, bytes: enc('short') });
+    await expect(readStoredFileBase64(makeRecord(), 20)).rejects.toThrow();
+  });
+
+  it('rejects an invalid cap and propagates cancellation', async () => {
+    setStored(`${DEFAULT_LIBRARY}/1-a.txt`, { bytes: enc('hello') });
+    await expect(readStoredFileBase64(makeRecord(), -1)).rejects.toThrow();
+    await expect(readStoredFileBase64(makeRecord(), Number.NaN)).rejects.toThrow();
+    await expect(readStoredFileBase64(makeRecord(), 10, { cancelled: true })).rejects.toThrow(
+      OPERATION_CANCELLED,
+    );
   });
 });
 
@@ -459,6 +557,99 @@ describe('migrateLibrary', () => {
   });
 });
 
+describe('library file operation gate', () => {
+  const enc = (s: string): Uint8Array => new TextEncoder().encode(s);
+
+  it('counts begin/end pairs and never drops below zero', () => {
+    expect(isLibraryFileOperationActive()).toBe(false);
+    expect(beginLibraryFileOperation()).toBe(true);
+    expect(isLibraryFileOperationActive()).toBe(true);
+    expect(beginLibraryFileOperation()).toBe(true);
+    endLibraryFileOperation();
+    expect(isLibraryFileOperationActive()).toBe(true);
+    endLibraryFileOperation();
+    expect(isLibraryFileOperationActive()).toBe(false);
+    endLibraryFileOperation();
+    expect(isLibraryFileOperationActive()).toBe(false);
+  });
+
+  it('makes the orphan sweep a no-op while a writer holds the gate', async () => {
+    setStored(`${DEFAULT_LIBRARY}/99-orphan.txt`, { size: 3 });
+    const writer = await openStoredFileWriter('1-a.txt', false);
+    expect(isLibraryFileOperationActive()).toBe(true);
+    const during = await sweepOrphanedStoredFiles([makeRecord()]);
+    expect(during).toEqual({ removed: [], failed: [], kept: 0 });
+    expect(hasStored(`${DEFAULT_LIBRARY}/99-orphan.txt`)).toBe(true);
+    expect(partialUris()).toHaveLength(1);
+    await writer.abort();
+    expect(isLibraryFileOperationActive()).toBe(false);
+    const after = await sweepOrphanedStoredFiles([makeRecord()]);
+    expect(after.removed).toEqual(['99-orphan.txt']);
+    expect(hasStored(`${DEFAULT_LIBRARY}/99-orphan.txt`)).toBe(false);
+    expect(partialUris()).toEqual([]);
+  });
+
+  it('releases the gate exactly once on finish and on double abort', async () => {
+    const finished = await openStoredFileWriter('1-a.txt', false);
+    await finished.write(enc('x'));
+    expect(isLibraryFileOperationActive()).toBe(true);
+    await finished.finish();
+    expect(isLibraryFileOperationActive()).toBe(false);
+
+    const aborted = await openStoredFileWriter('2-b.txt', false);
+    await aborted.abort();
+    await aborted.abort();
+    expect(isLibraryFileOperationActive()).toBe(false);
+    // A stray extra end after balanced writers must not mask a later op.
+    expect(beginLibraryFileOperation()).toBe(true);
+    expect(isLibraryFileOperationActive()).toBe(true);
+    endLibraryFileOperation();
+    expect(isLibraryFileOperationActive()).toBe(false);
+  });
+
+  it('refuses migration while a writer is active, then lets the writer finish', async () => {
+    setLibraryRoot('file:///old');
+    setStored(`${OLD_LIBRARY}/1-a.txt`, { size: 3, hash: 'abc' });
+    const writer = await openStoredFileWriter('1-a.txt', false);
+    await expect(migrateLibrary([makeRecord()], 'file:///new')).rejects.toThrow();
+    expect(getLibraryRootUri()).toBe('file:///old');
+    expect(isLibraryFileOperationActive()).toBe(true);
+    await writer.write(enc('abc'));
+    const dest = await writer.finish();
+    expect(dest.name).toBe('1-a.txt');
+    expect(storedBytes(`${OLD_LIBRARY}/1-a.txt`)).toEqual(enc('abc'));
+    expect(isLibraryFileOperationActive()).toBe(false);
+    expect(isMigratingLibrary()).toBe(false);
+  });
+
+  it('refuses new operations and the sweep while a migration is running', async () => {
+    setLibraryRoot('file:///old');
+    setStored(`${OLD_LIBRARY}/1-a.txt`, { size: 3, hash: 'abc' });
+    setStored(`${OLD_LIBRARY}/99-orphan.txt`, { size: 3 });
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const pending = migrateLibrary([makeRecord()], 'file:///new', {
+      persistNewRoot: () => gate,
+    });
+    expect(isMigratingLibrary()).toBe(true);
+    expect(isLibraryFileOperationActive()).toBe(true);
+    expect(beginLibraryFileOperation()).toBe(false);
+    await expect(openStoredFileWriter('2-b.txt', false)).rejects.toThrow();
+    await expect(writeStoredFile('2-b.txt', false, enc('x'))).rejects.toThrow();
+    await expect(copyIntoLibrary('file:///picked/source.txt', '2-b.txt')).rejects.toThrow();
+    const sweep = await sweepOrphanedStoredFiles([makeRecord()]);
+    expect(sweep).toEqual({ removed: [], failed: [], kept: 0 });
+    expect(hasStored(`${OLD_LIBRARY}/99-orphan.txt`)).toBe(true);
+    release();
+    await pending;
+    expect(isMigratingLibrary()).toBe(false);
+    expect(isLibraryFileOperationActive()).toBe(false);
+    expect(getLibraryRootUri()).toBe('file:///new');
+  });
+});
+
 describe('reconcileLibraryFiles', () => {
   it('marks a record available when the file sits in its expected folder', async () => {
     setStored(`${DEFAULT_LIBRARY}/1-a.txt`, { size: 3 });
@@ -503,6 +694,11 @@ function fakeFile(name: string): File {
   return new File(`file:///picked/${name}`);
 }
 
+function sizedFakeFile(name: string, size: number): File {
+  setStored(`file:///picked/${name}`, { size });
+  return fakeFile(name);
+}
+
 describe('collectFilesWithReport', () => {
   it('collects a small tree without truncation', () => {
     const dir = fakeDirectory([fakeFile('a.txt'), fakeDirectory([fakeFile('b.txt')])]);
@@ -540,6 +736,76 @@ describe('collectFilesWithReport', () => {
     expect(withEmpty.files.map((f) => f.name)).toEqual(['top.txt']);
     expect(withEmpty.truncated).toBe(false);
     expect(withEmpty.reason).toBeNull();
+  });
+
+  it('collects shallow files before deep ones regardless of child order', () => {
+    const deep = fakeDirectory([fakeFile('deep.txt')]);
+    // Depth-first order would visit the deep branch first.
+    const report = collectFilesWithReport(fakeDirectory([deep, fakeFile('shallow.txt')]));
+    expect(report.files.map((f) => f.name)).toEqual(['shallow.txt', 'deep.txt']);
+    expect(report.truncated).toBe(false);
+  });
+
+  it('lets a shallow sibling in before a deep branch fills the count cap', () => {
+    const deepKids = Array.from({ length: 600 }, (_, i) => fakeFile(`d${i}.txt`));
+    const dir = fakeDirectory([fakeDirectory(deepKids), fakeFile('shallow.txt')]);
+    const report = collectFilesWithReport(dir);
+    expect(report.files).toHaveLength(500);
+    expect(report.files[0]?.name).toBe('shallow.txt');
+    expect(report.truncated).toBe(true);
+    expect(report.reason).toBe('count');
+  });
+
+  it('skips a file over the per-file size cap with a size reason and keeps going', () => {
+    const dir = fakeDirectory([
+      sizedFakeFile('big.bin', MAX_FOLDER_FILE_BYTES + 1),
+      fakeFile('small.txt'),
+    ]);
+    const report = collectFilesWithReport(dir);
+    expect(report.files.map((f) => f.name)).toEqual(['small.txt']);
+    expect(report.truncated).toBe(true);
+    expect(report.reason).toBe('size');
+  });
+
+  it('skips a file that would exceed the summed size budget with a size reason', () => {
+    const half = Math.floor(MAX_FOLDER_TOTAL_BYTES / 2) + 1;
+    const dir = fakeDirectory([
+      sizedFakeFile('a.bin', half),
+      sizedFakeFile('b.bin', half),
+      sizedFakeFile('c.txt', 1),
+    ]);
+    const report = collectFilesWithReport(dir);
+    expect(report.files.map((f) => f.name)).toEqual(['a.bin', 'c.txt']);
+    expect(report.truncated).toBe(true);
+    expect(report.reason).toBe('size');
+  });
+
+  it('reports count truncation when the scanned-entries budget runs out', () => {
+    const dirs = Array.from({ length: MAX_FOLDER_ENTRIES + 1 }, () => fakeDirectory([]));
+    const report = collectFilesWithReport(fakeDirectory(dirs));
+    expect(report.files).toHaveLength(0);
+    expect(report.truncated).toBe(true);
+    expect(report.reason).toBe('count');
+  });
+
+  it('reports count truncation when the visited-directories budget runs out', () => {
+    const dirs = Array.from({ length: MAX_FOLDER_DIRECTORIES + 1 }, () => fakeDirectory([]));
+    const report = collectFilesWithReport(fakeDirectory(dirs));
+    expect(report.files).toHaveLength(0);
+    expect(report.truncated).toBe(true);
+    expect(report.reason).toBe('count');
+  });
+
+  it('reports depth when the too-deep probe exhausts its scan budget', () => {
+    const wide = fakeDirectory(
+      Array.from({ length: MAX_FOLDER_ENTRIES + 1 }, () => fakeDirectory([])),
+    );
+    let deep: FakeDirectory = wide;
+    for (let i = 0; i < 5; i += 1) deep = fakeDirectory([deep]);
+    const report = collectFilesWithReport(deep);
+    expect(report.files).toHaveLength(0);
+    expect(report.truncated).toBe(true);
+    expect(report.reason).toBe('depth');
   });
 });
 
@@ -616,6 +882,120 @@ describe('writeStoredFileFromSource', () => {
   });
 });
 
+describe('writer expected-size enforcement', () => {
+  const enc = (s: string): Uint8Array => new TextEncoder().encode(s);
+
+  it('finish rejects an under-written file and preserves the previous destination', async () => {
+    setStored(`${DEFAULT_LIBRARY}/1-a.txt`, { bytes: enc('old-bytes') });
+    const writer = await openStoredFileWriter('1-a.txt', false, undefined, { expectedBytes: 5 });
+    expect(isLibraryFileOperationActive()).toBe(true);
+    await writer.write(enc('abc'));
+    await expect(writer.finish()).rejects.toThrow();
+    expect(storedBytes(`${DEFAULT_LIBRARY}/1-a.txt`)).toEqual(enc('old-bytes'));
+    expect(partialUris()).toEqual([]);
+    expect(isLibraryFileOperationActive()).toBe(false);
+  });
+
+  it('write rejects a chunk that would pass the expected size without settling the writer', async () => {
+    setStored(`${DEFAULT_LIBRARY}/1-a.txt`, { bytes: enc('old-bytes') });
+    const writer = await openStoredFileWriter('1-a.txt', false, undefined, { expectedBytes: 3 });
+    await writer.write(enc('ab'));
+    await expect(writer.write(enc('cd'))).rejects.toThrow();
+    // The overshooting chunk was refused before writing, and the
+    // writer still owns its partial file until it is settled.
+    expect(isLibraryFileOperationActive()).toBe(true);
+    expect(partialUris()).toHaveLength(1);
+    await writer.abort();
+    expect(isLibraryFileOperationActive()).toBe(false);
+    expect(storedBytes(`${DEFAULT_LIBRARY}/1-a.txt`)).toEqual(enc('old-bytes'));
+    expect(partialUris()).toEqual([]);
+  });
+
+  it('rejects invalid expected sizes without taking the gate or creating a file', async () => {
+    for (const bad of [-1, 1.5, Number.NaN]) {
+      await expect(
+        openStoredFileWriter('1-a.txt', false, undefined, { expectedBytes: bad }),
+      ).rejects.toThrow();
+    }
+    const pull = vi.fn(async (): Promise<Uint8Array | null> => enc('x'));
+    await expect(
+      writeStoredFileFromSource('2-b.txt', false, pull, { expectedBytes: -1 }),
+    ).rejects.toThrow();
+    expect(pull).not.toHaveBeenCalled();
+    expect(isLibraryFileOperationActive()).toBe(false);
+    expect(hasStored(`${DEFAULT_LIBRARY}/1-a.txt`)).toBe(false);
+    expect(hasStored(`${DEFAULT_LIBRARY}/2-b.txt`)).toBe(false);
+    expect(partialUris()).toEqual([]);
+  });
+
+  it('directory writer enforces the expected size and preserves an existing destination', async () => {
+    const DIR = 'file:///picked';
+    setStored(`${DIR}/note.txt`, { bytes: enc('keep-me') });
+    const writer = await openDirectoryFileWriter(DIR, 'note.txt', 'text/plain', undefined, {
+      expectedBytes: 4,
+    });
+    await writer.write(enc('ab'));
+    await expect(writer.finish()).rejects.toThrow();
+    expect(storedBytes(`${DIR}/note.txt`)).toEqual(enc('keep-me'));
+    expect(partialUris()).toEqual([]);
+    expect(isLibraryFileOperationActive()).toBe(false);
+  });
+
+  it('streaming source that overshoots the expected size preserves the previous destination', async () => {
+    setStored(`${DEFAULT_LIBRARY}/5-e.txt`, { bytes: enc('old-bytes') });
+    const parts = [enc('abcd'), enc('ef')];
+    let index = 0;
+    await expect(
+      writeStoredFileFromSource('5-e.txt', false, async () => parts[index++] ?? null, {
+        expectedBytes: 5,
+      }),
+    ).rejects.toThrow();
+    expect(storedBytes(`${DEFAULT_LIBRARY}/5-e.txt`)).toEqual(enc('old-bytes'));
+    expect(partialUris()).toEqual([]);
+    expect(isLibraryFileOperationActive()).toBe(false);
+  });
+});
+
+describe('publishPartialFile through writers', () => {
+  const enc = (s: string): Uint8Array => new TextEncoder().encode(s);
+
+  it('replaces an existing destination through the set-aside move', async () => {
+    // The fake move refuses an existing destination, so a successful
+    // replace here can only come from the set-aside publish path.
+    setStored(`${DEFAULT_LIBRARY}/1-a.txt`, { bytes: enc('old-bytes') });
+    await writeStoredFile('1-a.txt', false, enc('new-bytes'));
+    expect(storedBytes(`${DEFAULT_LIBRARY}/1-a.txt`)).toEqual(enc('new-bytes'));
+    expect(partialUris()).toEqual([]);
+    expect(isLibraryFileOperationActive()).toBe(false);
+  });
+
+  it('restores the previous destination when the publish move after set-aside fails', async () => {
+    setStored(`${DEFAULT_LIBRARY}/1-a.txt`, { bytes: enc('old-bytes') });
+    const writer = await openStoredFileWriter('1-a.txt', false);
+    await writer.write(enc('new-bytes'));
+    const partialUri = partialUris()[0];
+    expect(partialUri).toContain('.darspack-partial-');
+    const partialEntry = partialUri ? fileRegistry.get(partialUri) : undefined;
+    if (partialEntry) partialEntry.moveFails = true;
+    await expect(writer.finish()).rejects.toThrow();
+    expect(storedBytes(`${DEFAULT_LIBRARY}/1-a.txt`)).toEqual(enc('old-bytes'));
+    expect(partialUris()).toEqual([]);
+    expect(isLibraryFileOperationActive()).toBe(false);
+  });
+
+  it('creates no destination when the move fails and none existed before', async () => {
+    const writer = await openStoredFileWriter('1-a.txt', false);
+    await writer.write(enc('new-bytes'));
+    const partialUri = partialUris()[0];
+    const partialEntry = partialUri ? fileRegistry.get(partialUri) : undefined;
+    if (partialEntry) partialEntry.moveFails = true;
+    await expect(writer.finish()).rejects.toThrow();
+    expect(hasStored(`${DEFAULT_LIBRARY}/1-a.txt`)).toBe(false);
+    expect(partialUris()).toEqual([]);
+    expect(isLibraryFileOperationActive()).toBe(false);
+  });
+});
+
 describe('writeBytesToDirectory', () => {
   const enc = (s: string): Uint8Array => new TextEncoder().encode(s);
   const DIR = 'file:///picked';
@@ -662,6 +1042,21 @@ describe('openStoredFileChunks', () => {
   it('throws for a stored file over the cap', async () => {
     setStored(`${DEFAULT_LIBRARY}/1-a.txt`, { size: MAX_STORED_BYTES + 1 });
     await expect(openStoredFileChunks(makeRecord())).rejects.toThrow();
+  });
+
+  it('storedFileChunkSource reports the actual size and streams the copy', async () => {
+    await expect(storedFileChunkSource(makeRecord())).resolves.toBeNull();
+    setStored(`${DEFAULT_LIBRARY}/1-a.txt`, { bytes: new TextEncoder().encode('stream-me') });
+    const source = await storedFileChunkSource(makeRecord({ size: 999 }));
+    expect(source?.size).toBe(9);
+    const chunks: Uint8Array[] = [];
+    for (;;) {
+      const chunk = await source?.pull();
+      if (!chunk) break;
+      chunks.push(chunk);
+    }
+    expect(chunks).toEqual([new TextEncoder().encode('stream-me')]);
+    await expect(source?.pull()).resolves.toBeNull();
   });
 });
 
@@ -739,6 +1134,33 @@ describe('exportBackupToDirectory / restoreBackupEntryToStored', () => {
     expect(second.file.name).toBe('darspack-backup-2026-12-15-143022 (2).zip');
     expect(hasStored(`${DIR}/${first.file.name}`)).toBe(true);
     expect(hasStored(`${DIR}/${second.file.name}`)).toBe(true);
+  });
+
+  it('removes the reserved name and the partial file when the export is cancelled', async () => {
+    setStored(`${DEFAULT_LIBRARY}/1-a.txt`, { bytes: enc('x') });
+    const catalog = { nextId: 2, files: [makeRecord({ size: 1 })] };
+    await expect(
+      exportBackupToDirectory(DIR, catalog, undefined, { now: WHEN, token: { cancelled: true } }),
+    ).rejects.toThrow(IMPORT_CANCELLED);
+    expect(hasStored(`${DIR}/darspack-backup-2026-12-15-143022.zip`)).toBe(false);
+    expect(partialUris()).toEqual([]);
+    expect(isLibraryFileOperationActive()).toBe(false);
+
+    // The reservation was released, so the same timestamp name is
+    // available again instead of leaving a gap at the base name.
+    const retry = await exportBackupToDirectory(DIR, catalog, undefined, { now: WHEN });
+    expect(retry.file.name).toBe('darspack-backup-2026-12-15-143022.zip');
+    expect(hasStored(`${DIR}/darspack-backup-2026-12-15-143022.zip`)).toBe(true);
+    expect(isLibraryFileOperationActive()).toBe(false);
+  });
+
+  it('fails the export on an oversize entry and cleans up reservation and partial', async () => {
+    setStored(`${DEFAULT_LIBRARY}/1-a.txt`, { size: MAX_STORED_BYTES + 1 });
+    const catalog = { nextId: 2, files: [makeRecord({ size: MAX_STORED_BYTES + 1 })] };
+    await expect(exportBackupToDirectory(DIR, catalog, undefined, { now: WHEN })).rejects.toThrow();
+    expect(hasStored(`${DIR}/darspack-backup-2026-12-15-143022.zip`)).toBe(false);
+    expect(partialUris()).toEqual([]);
+    expect(isLibraryFileOperationActive()).toBe(false);
   });
 
   it('restores an entry into its stored file and cleans up on a missing entry', async () => {
