@@ -544,15 +544,16 @@ export function SyncScreen(props: SyncScreenProps): JSX.Element {
       selectedDownloads.length + selectedUploads.length > 0
         ? `همگام‌سازی (${fa(selectedDownloads.length + selectedUploads.length)} فایل)`
         : 'تکمیل اطلاعات';
+    const connectedLabel = connectedBaseUrl || normalizedAddress;
 
     return (
       <View style={styles.root}>
         <BackBar title="پیش‌نمایش همگام‌سازی" onBack={onBack} />
         <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
           <FadeRise>
-            {connectedBaseUrl || normalizedAddress ? (
+            {connectedLabel ? (
               <Text selectable style={styles.connectedAddress}>
-                رایانه: {ltr(connectedBaseUrl || normalizedAddress)}
+                رایانه: {ltr(connectedLabel)}
               </Text>
             ) : null}
             <Text style={styles.intro}>

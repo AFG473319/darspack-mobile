@@ -169,12 +169,13 @@ export function parseCatalogRaw(raw: unknown): ParseCatalogResult {
       file = { ...file, id: freshId };
       freshId += 1;
     }
-    if (file.storedName) {
-      if (seenStoredNames.has(file.storedName)) {
+    const storedName = file.storedName;
+    if (storedName) {
+      if (seenStoredNames.has(storedName)) {
         file = { ...file, storedName: regeneratedStoredName(file, seenStoredNames), available: false };
         repaired = true;
       }
-      seenStoredNames.add(file.storedName);
+      seenStoredNames.add(storedName);
     }
     byId.set(file.id, file);
     files.push(file);

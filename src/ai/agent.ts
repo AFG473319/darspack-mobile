@@ -398,14 +398,17 @@ export async function runAgentTurn(
     const signal = deps.signal;
     if (!signal) return deps.authorize(call).catch(() => false);
     if (signal.aborted) return false;
-    let onAbort: (() => void) | null = null;
+    let resolveAbort: (allowed: boolean) => void = () => undefined;
     const abortRace = new Promise<boolean>((resolve) => {
-      onAbort = () => resolve(false);
+      resolveAbort = resolve;
     });
+    const onAbort = (): void => resolveAbort(false);
+    let listening = false;
     try {
       signal.addEventListener?.('abort', onAbort, { once: true });
+      listening = true;
     } catch {
-      onAbort = null;
+      listening = false;
     }
     try {
       return await Promise.race([
@@ -413,7 +416,7 @@ export async function runAgentTurn(
         abortRace,
       ]);
     } finally {
-      if (onAbort) {
+      if (listening) {
         try {
           signal.removeEventListener?.('abort', onAbort);
         } catch {
@@ -431,7 +434,7 @@ export async function runAgentTurn(
         if (filePartCache.has(fileId)) return filePartCache.get(fileId) ?? null;
         let resolved: ResolvedFilePart | null = null;
         try {
-          resolved = await deps.resolveFilePart?.(fileId);
+          resolved = (await deps.resolveFilePart?.(fileId)) ?? null;
         } catch {
           resolved = null;
         }

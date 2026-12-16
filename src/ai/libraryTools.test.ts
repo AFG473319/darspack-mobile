@@ -385,7 +385,7 @@ describe('direct file parts', () => {
     const svgBytes = new TextEncoder().encode('<svg xmlns="http://www.w3.org/2000/svg"></svg>');
     const head = decodeBase64Head(bytesToBase64(svgBytes), 1024);
     expect(head).not.toBeNull();
-    expect(new TextDecoder().decode(head)).toBe('<svg xmlns="http://www.w3.org/2000/svg"></svg>');
+    expect(new TextDecoder().decode(head ?? new Uint8Array())).toBe('<svg xmlns="http://www.w3.org/2000/svg"></svg>');
   });
 
   it('refuses SVG by mime, by name, and by sniffed head bytes', () => {

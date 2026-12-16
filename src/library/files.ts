@@ -1490,10 +1490,11 @@ export async function exportBackupToDirectory(
       throw new Error('نام یکتای پشتیبان پیدا نشد.');
     }
     writer = await openDirectoryFileWriter(dirUri, name, 'application/zip', opts?.token);
+    const activeWriter = writer;
     const { included, missing } = await writeBackupZip(
       catalog,
       (record) => openStoredFileChunks(record, opts?.token),
-      { write: (chunk) => writer.write(chunk) },
+      { write: (chunk) => activeWriter.write(chunk) },
       { tasks, token: opts?.token },
     );
     const file = await writer.finish();
