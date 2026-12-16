@@ -1856,7 +1856,7 @@ function AppShell(): JSX.Element {
             continue;
           }
         }
-        const restoredRecord = { ...record, id: newId, storedName, available: true };
+        const restoredRecord = { ...record, id: newId, storedName, size: dest.size, available: true };
         restored.push(restoredRecord);
         catalogStore.appendFiles([restoredRecord]);
       } catch {
