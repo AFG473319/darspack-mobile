@@ -722,6 +722,7 @@ export function AiChatScreen(props: AiChatScreenProps): JSX.Element {
                             {TIER_META[tier].label}
                           </Text>
                           <Text style={styles.tierMenuHint} numberOfLines={2}>{TIER_META[tier].hint}</Text>
+                          <Text style={styles.tierMenuHint} numberOfLines={3}>{TIER_META[tier].riskLabel}</Text>
                         </View>
                         {active ? <Check size={16} color={theme.accent} strokeWidth={2.4} /> : null}
                       </Pressable>

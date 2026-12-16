@@ -17,7 +17,7 @@ import type { AiAccessTier, AiProviderId, AiSettings } from '../ai/types';
 import { ltr } from './bidi';
 import { AnimatedPressable, FadeRise } from './motion';
 import { useModelCatalog } from './useModelCatalog';
-import { TIER_META } from './tierMeta';
+import { OPENROUTER_ROUTING_NOTICE_FA, TIER_META, TITLE_MODEL_NOTICE_FA } from './tierMeta';
 import { useTheme } from './ThemeContext';
 import type { ThemeTokens } from './theme';
 
@@ -355,6 +355,11 @@ export function AiSettingsSection(props: AiSettingsSectionProps): JSX.Element {
           })}
         </View>
         <Text style={styles.rowHint}>{TIER_LABELS[settings.defaultTier].hint}</Text>
+        <Text style={styles.rowHint}>{TIER_LABELS[settings.defaultTier].riskLabel}</Text>
+        {settings.provider === 'openrouter' ? (
+          <Text style={styles.rowHint}>{OPENROUTER_ROUTING_NOTICE_FA}</Text>
+        ) : null}
+        {settings.titleModel ? <Text style={styles.rowHint}>{TITLE_MODEL_NOTICE_FA}</Text> : null}
         <Text style={styles.rowHint}>
           این سطح را می‌شود برای هر گفتگو از نوار نوشتن در صفحهٔ گفتگو عوض کرد. خواندن و جست‌وجو همیشه خودکار است؛ پنجره‌های خود اندروید (انتخاب فایل و اشتراک‌گذاری) هم همیشه از کاربر می‌پرسند.
         </Text>
