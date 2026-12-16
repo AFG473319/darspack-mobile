@@ -224,8 +224,8 @@ describe('writeBackupZip', () => {
     );
     expect(result).toMatchObject({ included: 2, missing: 1 });
     expect(result.archiveBytes).toBe(collected.total());
-    // Each file entry is opened twice: measure, then write.
-    expect(counter.opens).toBe(4);
+    // Each file entry is opened once: header, bytes, descriptor.
+    expect(counter.opens).toBe(2);
 
     const parsed = parseBackupZip(collected.bytes());
     expect(parsed.files.get('1-a.txt')).toEqual(strToU8('aabb'));
@@ -277,18 +277,60 @@ describe('writeBackupZip', () => {
     );
   });
 
-  it('rejects an entry whose bytes change between measure and write', async () => {
+  it('rejects an entry whose bytes contradict its declared size', async () => {
     const catalog: Catalog = { nextId: 2, files: [record(1)] };
-    let opens = 0;
-    const source: BackupEntrySource = {
+    const lying: BackupEntrySource = {
+      size: 3,
       async *open(): AsyncIterable<Uint8Array> {
-        opens += 1;
-        yield strToU8(opens === 1 ? 'abc' : 'ab');
+        yield strToU8('ab');
       },
     };
     await expect(
-      writeBackupZip(catalog, async () => source, collectingSink().sink),
+      writeBackupZip(catalog, async () => lying, collectingSink().sink),
     ).rejects.toThrow();
+
+    const growing: BackupEntrySource = {
+      size: 2,
+      async *open(): AsyncIterable<Uint8Array> {
+        yield strToU8('abcde');
+      },
+    };
+    await expect(
+      writeBackupZip(catalog, async () => growing, collectingSink().sink),
+    ).rejects.toThrow();
+  });
+
+  it('fails instead of exceeding the finished-archive budget, overhead included', async () => {
+    const catalog: Catalog = { nextId: 2, files: [record(1)] };
+    const collected = collectingSink();
+    // The payload fits easily; headers, descriptor, central
+    // directory and the metadata entries around it do not.
+    await expect(
+      writeBackupZip(
+        catalog,
+        async () => countedSource([strToU8('data')], { opens: 0 }),
+        collected.sink,
+        { maxArchiveBytes: 64 },
+      ),
+    ).rejects.toThrow();
+    expect(collected.total()).toBeLessThanOrEqual(64);
+  });
+
+  it('writes a crc-free local header and a data descriptor per entry', async () => {
+    const catalog: Catalog = { nextId: 2, files: [record(1, { storedName: '1-a.txt' })] };
+    const built = await buildBackupZip(catalog, async () => strToU8('hello'));
+    const view = new DataView(built.bytes.buffer, built.bytes.byteOffset, built.bytes.byteLength);
+    // Local header: data-descriptor flag set, CRC/sizes zero by design.
+    expect(view.getUint16(6, true) & 0x0008).toBe(0x0008);
+    expect(view.getUint32(14, true)).toBe(0);
+    expect(view.getUint32(18, true)).toBe(0);
+    // Descriptor right after the 5 data bytes at offset 30 + name length.
+    const descriptorAt = 30 + 'files/1-a.txt'.length + 5;
+    expect(view.getUint32(descriptorAt, true)).toBe(0x08074b50);
+    expect(view.getUint32(descriptorAt + 4, true)).toBe(crc32(strToU8('hello')));
+    expect(view.getUint32(descriptorAt + 8, true)).toBe(5);
+    // And the archive still round-trips through the central directory.
+    expect(parseBackupZip(built.bytes).files.get('1-a.txt')).toEqual(strToU8('hello'));
   });
 });
 
@@ -402,8 +444,9 @@ describe('openBackup', () => {
     expect(nameIndex).toBeGreaterThan(eocd.cdOffset);
     zip[nameIndex - 30] = (zip[nameIndex - 30] ?? 0) ^ 0xff;
 
-    const opened = await openBackup(memoryBackupRangeReader(zip));
-    await expect(opened.extractStoredFile('1-a.txt', collectingSink().sink)).rejects.toThrow();
+    // The central CRC no longer agrees with the local header, so
+    // the archive is rejected before any entry is extracted.
+    await expect(openBackup(memoryBackupRangeReader(zip))).rejects.toThrow();
   });
 
   it('stops extraction at the cancel token', async () => {
@@ -416,5 +459,133 @@ describe('openBackup', () => {
       },
     };
     await expect(opened.extractStoredFile('1-a.txt', sink, token)).rejects.toThrow(BACKUP_CANCELLED);
+  });
+});
+
+describe('backup integrity validation', () => {
+  function replaceAllBytes(haystack: Uint8Array, from: string, to: string): Uint8Array {
+    const needle = strToU8(from);
+    const replacement = strToU8(to);
+    expect(replacement.length).toBe(needle.length);
+    const out = new Uint8Array(haystack);
+    for (let i = 0; i + needle.length <= out.length; i += 1) {
+      let match = true;
+      for (let j = 0; j < needle.length; j += 1) {
+        if (out[i + j] !== needle[j]) {
+          match = false;
+          break;
+        }
+      }
+      if (match) out.set(replacement, i);
+    }
+    return out;
+  }
+
+  async function twoFileZip(): Promise<Uint8Array> {
+    const catalog: Catalog = {
+      nextId: 3,
+      files: [record(1, { storedName: '1-a.txt' }), record(2, { storedName: '2-b.txt' })],
+    };
+    const built = await buildBackupZip(catalog, async (r) => strToU8(r.id === 1 ? 'aaaa' : 'bbbb'));
+    return built.bytes;
+  }
+
+  it('rejects duplicate entry names instead of letting the last one win', async () => {
+    const bytes = replaceAllBytes(await twoFileZip(), 'files/2-b.txt', 'files/1-a.txt');
+    expect(() => parseBackupZip(bytes)).toThrow();
+    await expect(openBackup(memoryBackupRangeReader(bytes))).rejects.toThrow();
+  });
+
+  it('rejects an archive whose local header name disagrees with the central directory', async () => {
+    const bytes = await twoFileZip();
+    const patched = new Uint8Array(bytes);
+    // First occurrence of the name is the local header copy.
+    const needle = strToU8('files/1-a.txt');
+    outer: for (let i = 0; i + needle.length <= patched.length; i += 1) {
+      for (let j = 0; j < needle.length; j += 1) {
+        if (patched[i + j] !== needle[j]) continue outer;
+      }
+      patched[i + 6] = '9'.charCodeAt(0);
+      break;
+    }
+    expect(() => parseBackupZip(patched)).toThrow();
+    await expect(openBackup(memoryBackupRangeReader(patched))).rejects.toThrow();
+  });
+
+  it('rejects trailing bytes after the end record', async () => {
+    const built = await twoFileZip();
+    const padded = new Uint8Array(built.length + 3);
+    padded.set(built, 0);
+    expect(() => parseBackupZip(padded)).toThrow();
+    await expect(openBackup(memoryBackupRangeReader(padded))).rejects.toThrow();
+  });
+
+  it('rejects an unsupported manifest version', async () => {
+    const catalog: Catalog = { nextId: 2, files: [record(1, { storedName: '1-a.txt' })] };
+    const zip = zipSync({
+      'manifest.json': strToU8(JSON.stringify({ format: BACKUP_FORMAT, version: 2, createdAt: '', files: [] })),
+      'catalog.json': strToU8(serializeCatalog(catalog)),
+      'files/1-a.txt': strToU8('data'),
+    });
+    expect(() => parseBackupZip(zip)).toThrow();
+    await expect(openBackup(memoryBackupRangeReader(zip))).rejects.toThrow();
+  });
+
+  it('rejects a manifest listing the same stored file twice', async () => {
+    const catalog: Catalog = { nextId: 2, files: [record(1, { storedName: '1-a.txt' })] };
+    const zip = zipSync({
+      'manifest.json': strToU8(
+        JSON.stringify({
+          format: BACKUP_FORMAT,
+          version: 1,
+          createdAt: '',
+          files: [
+            { storedName: '1-a.txt', trashed: false },
+            { storedName: '1-a.txt', trashed: false },
+          ],
+        }),
+      ),
+      'catalog.json': strToU8(serializeCatalog(catalog)),
+      'files/1-a.txt': strToU8('data'),
+    });
+    expect(() => parseBackupZip(zip)).toThrow();
+    await expect(openBackup(memoryBackupRangeReader(zip))).rejects.toThrow();
+  });
+
+  it('rejects a corrupt catalog.json instead of reading it as an empty library', async () => {
+    const zip = zipSync({
+      'manifest.json': strToU8(
+        JSON.stringify({ format: BACKUP_FORMAT, version: 1, createdAt: '', files: [] }),
+      ),
+      'catalog.json': strToU8('this is not json {'),
+      'files/1-a.txt': strToU8('data'),
+    });
+    expect(() => parseBackupZip(zip)).toThrow();
+    await expect(openBackup(memoryBackupRangeReader(zip))).rejects.toThrow();
+  });
+
+  it('rejects a corrupt tasks.json instead of reading it as an empty store', async () => {
+    const catalog: Catalog = { nextId: 2, files: [record(1, { storedName: '1-a.txt' })] };
+    const zip = zipSync({
+      'manifest.json': strToU8(
+        JSON.stringify({ format: BACKUP_FORMAT, version: 1, createdAt: '', files: [] }),
+      ),
+      'catalog.json': strToU8(serializeCatalog(catalog)),
+      'tasks.json': strToU8('{"tasks": "nope"}'),
+      'files/1-a.txt': strToU8('data'),
+    });
+    expect(() => parseBackupZip(zip)).toThrow();
+    await expect(openBackup(memoryBackupRangeReader(zip))).rejects.toThrow();
+  });
+
+  it('rejects a truncated central directory at the claimed entry count', async () => {
+    const bytes = new Uint8Array(await twoFileZip());
+    const eocd = findZipEocd(bytes, 0);
+    expect(eocd).not.toBeNull();
+    if (!eocd) return;
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    // Claim only ten directory bytes fit the declared directory size.
+    view.setUint32(eocd.eocdOffset! - 10, 10, true);
+    expect(() => parseBackupZip(bytes)).toThrow();
   });
 });
