@@ -1,16 +1,22 @@
 // Cleartext is enabled for user-entered local-network desktop
 // addresses (desktop sync over plain HTTP at an address typed by
-// the user). Android network-security config cannot express CIDR
-// or private-range scoping for arbitrary user-entered hosts, so
-// usesCleartextTraffic is set to true. The app restricts sync
-// peers to local addresses in code.
+// the user). A network security config can only allow exact hosts
+// or subdomain suffixes, so it cannot express the private,
+// loopback, link-local, and single-label host ranges LAN sync
+// accepts; usesCleartextTraffic therefore stays enabled and the
+// app restricts sync peers to local addresses before connecting.
 const { withAndroidManifest } = require('expo/config-plugins');
 
 module.exports = function withCleartextTraffic(config) {
   return withAndroidManifest(config, (cfg) => {
-    const application = cfg.modResults.manifest.application[0];
-    if (application) {
-      application.$['android:usesCleartextTraffic'] = 'true';
+    const application = cfg.modResults?.manifest?.application?.[0];
+    if (!application) {
+      throw new Error('Android manifest has no application element for cleartext traffic');
+    }
+    application.$ = application.$ ?? {};
+    application.$['android:usesCleartextTraffic'] = 'true';
+    if (application.$['android:usesCleartextTraffic'] !== 'true') {
+      throw new Error('Failed to enable cleartext traffic in the Android manifest');
     }
     return cfg;
   });
