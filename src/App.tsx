@@ -47,8 +47,7 @@ import type { PlannerTask, TaskStore, TaskValues } from './planner/tasks';
 import { canonicalSubject, subjectChoices, hintTokensFor } from './library/classify';
 import type { BulkApplyValues, ClassifyValues } from './library/classify';
 import { openBackup } from './library/backup';
-import { bytesToBase64 } from './ai/base64';
-import { extensionForMime, sniffMimeType } from './ai/mimeSniff';
+import { extensionForMime, isSupportedDirectFileMime, isSvgHead, sniffMimeType } from './ai/mimeSniff';
 import {
   ensureExtension,
   extensionOf,
@@ -62,7 +61,6 @@ import {
 import type { PickedSource } from './library/files';
 import {
   IMPORT_CANCELLED,
-  chunkPullForFile,
   copyIntoLibrary,
   eraseRecordFile,
   exportBackupToDirectory,
@@ -77,10 +75,11 @@ import {
   isDarsPackDownloadsUri,
   pickDownloadsDirectory,
   openRecordFile,
-  openStoredFileChunks,
   openStoredFileWriter,
   pickFiles,
   pickFolderFilesDetailed,
+  readStoredFileBase64,
+  storedFileChunkSource,
   isLibraryFileOperationActive,
   isMigratingLibrary,
   reconcileLibraryFiles,
@@ -88,7 +87,6 @@ import {
   removeStoredCopy,
   restoreBackupEntryToStored,
   readFileBytes,
-  readStoredBytes,
   recordExists,
   sampleTextFor,
   saveRecordToDirectory,
@@ -116,6 +114,7 @@ import {
   postSyncMeta,
   syncErrorFa,
   uploadLocalFileFromSource,
+  validPin,
 } from './library/syncClient';
 import {
   loadAppSettingsDetailed,
@@ -148,16 +147,17 @@ import {
 } from './ai/chatStore';
 import { loadApiKey, saveApiKey } from './ai/keyStore';
 import { invalidateModelCatalog } from './ai/modelCatalog';
-import { assertNotAborted, createLibraryToolExecutor, describeToolAction, type AiToolContext } from './ai/libraryTools';
-import { generateChatTitle } from './ai/providers';
+import { assertNotAborted, createLibraryToolExecutor, describeToolAction, MAX_DIRECT_FILE_BYTES, type AiToolContext } from './ai/libraryTools';
+import { delimitedFileNameForModel, generateChatTitle } from './ai/providers';
 import { TOOL_MAP } from './ai/tools';
 import type { AiAccessTier, AiChat, AiChatMessage, AiProviderId, AiSettings, ToolCall } from './ai/types';
-import { DEFAULT_AI_SETTINGS, newAiId } from './ai/types';
+import { DEFAULT_AI_SETTINGS, cleanSingleLineField, newAiId } from './ai/types';
 import type { OpenBackup } from './library/backup';
 import { AiChatListScreen, type AiChatListScreenUiState } from './ui/AiChatListScreen';
 import { AiChatScreen, type AiChatScreenUiState, type AiLiveTool } from './ui/AiChatScreen';
 import { AiConfirmCard, AiPinCard, confirmFallbackText } from './ui/AiConfirmCard';
 import { appendStorageError, removeStorageError } from './ui/storageErrors';
+import { OPENROUTER_ROUTING_NOTICE_FA, TIER_META, TITLE_MODEL_NOTICE_FA, tierRiskLabel } from './ui/tierMeta';
 import { acceptShareSources, partitionShareOutcome } from './ui/shareIntake';
 import type { ShareImportOutcome } from './ui/shareIntake';
 import { ltr, ltrRun } from './ui/bidi';
@@ -348,6 +348,8 @@ function AppShell(): JSX.Element {
   const [backupUri, setBackupUriState] = useState<string | null>(null);
   const [syncAddress, setSyncAddress] = useState<string | null>(null);
   const [aiSettings, setAiSettings] = useState<AiSettings>({ ...DEFAULT_AI_SETTINGS });
+  const aiSettingsRef = useRef<AiSettings>(aiSettings);
+  aiSettingsRef.current = aiSettings;
   const [aiKeyPresent, setAiKeyPresent] = useState<Record<AiProviderId, boolean>>({
     openrouter: false,
     google: false,
@@ -403,13 +405,35 @@ function AppShell(): JSX.Element {
     chatId: string;
     call: ToolCall;
     lines: string[] | null;
+    contextLines: string[] | null;
+    riskLabel: string | null;
+    egressNotice: string | null;
   } | null>(null);
   const aiConfirmQueueRef = useRef<
-    Array<{ chatId: string; call: ToolCall; lines: string[] | null; resolve: (allowed: boolean) => void }>
+    Array<{
+      chatId: string;
+      call: ToolCall;
+      lines: string[] | null;
+      contextLines: string[] | null;
+      riskLabel: string | null;
+      egressNotice: string | null;
+      resolve: (allowed: boolean) => void;
+    }>
   >([]);
   const pumpAiConfirmQueue = (): void => {
     const head = aiConfirmQueueRef.current[0];
-    setPendingAiConfirm(head ? { chatId: head.chatId, call: head.call, lines: head.lines } : null);
+    setPendingAiConfirm(
+      head
+        ? {
+            chatId: head.chatId,
+            call: head.call,
+            lines: head.lines,
+            contextLines: head.contextLines,
+            riskLabel: head.riskLabel,
+            egressNotice: head.egressNotice,
+          }
+        : null,
+    );
   };
   const [aiPinOpen, setAiPinOpen] = useState(false);
   const [aiPinAddress, setAiPinAddress] = useState<string | null>(null);
@@ -457,12 +481,44 @@ function AppShell(): JSX.Element {
   const [aiNotice, setAiNotice] = useState<{ chatId: string } | null>(null);
   const screenRef = useRef<Screen>({ name: 'home' });
   screenRef.current = screen;
-  const pendingSyncRef = useRef<{
+  // Prepared sync plans are scoped to the chat that prepared them and
+  // expire: the PIN and plan are held only until use, failure or expiry.
+  const AI_SYNC_PLAN_TTL_MS = 10 * 60 * 1000;
+  const pendingSyncRef = useRef<
+    Map<
+      string,
+      { planId: string; plan: SyncPlan; address: string; pin: string; chatId: string; expiresAt: number }
+    >
+  >(new Map());
+  const prunePendingSyncPlans = (): void => {
+    const now = Date.now();
+    pendingSyncRef.current.forEach((entry, planId) => {
+      if (entry.expiresAt <= now) pendingSyncRef.current.delete(planId);
+    });
+  };
+  const clearPendingSyncForChat = (chatId: string): void => {
+    pendingSyncRef.current.forEach((entry, planId) => {
+      if (entry.chatId === chatId) pendingSyncRef.current.delete(planId);
+    });
+  };
+  const getPendingSyncPlan = (chatId: string, planId: string) => {
+    prunePendingSyncPlans();
+    const entry = pendingSyncRef.current.get(planId);
+    if (!entry || entry.chatId !== chatId) return null;
+    return entry;
+  };
+  const storePendingSyncPlan = (entry: {
     planId: string;
     plan: SyncPlan;
     address: string;
     pin: string;
-  } | null>(null);
+    chatId: string;
+    expiresAt: number;
+  }): void => {
+    clearPendingSyncForChat(entry.chatId);
+    prunePendingSyncPlans();
+    pendingSyncRef.current.set(entry.planId, entry);
+  };
   const pendingBackupRef = useRef<Map<string, { opened: OpenBackup; chatId: string }>>(new Map());
   const [noticeQueue, setNoticeQueue] = useState<NoticeRequest[]>([]);
   const noticeIdRef = useRef(0);
@@ -2086,9 +2142,10 @@ function AppShell(): JSX.Element {
     baseUrl: string,
     pin: string,
     token?: { cancelled: boolean },
+    signal?: AbortSignal,
   ): Promise<SyncPlan> => {
     await backfillLocalHashes(token);
-    const remote = await fetchManifest(baseUrl, pin);
+    const remote = await fetchManifest(baseUrl, pin, signal ? { signal } : undefined);
     return planSync(catalogRef.current.files, remote);
   };
 
@@ -2169,7 +2226,12 @@ function AppShell(): JSX.Element {
           // display and original name; the stored name stays internal.
           const recordName = recordNameFrom(candidate.remote.name);
           const storedName = storedNameFor(id, recordName);
-          const writer = await openStoredFileWriter(storedName, false, token);
+          const writer = await openStoredFileWriter(
+            storedName,
+            false,
+            token,
+            candidate.size > 0 ? { expectedBytes: candidate.size } : undefined,
+          );
           let dest: File;
           try {
             await downloadRemoteFileToSink(
@@ -2247,12 +2309,15 @@ function AppShell(): JSX.Element {
               result.failed.push({ name: candidate.name, reason: 'شناسهٔ محتوای فایل با برنامهٔ همگام‌سازی نمی‌خواند یا پس از برنامه‌ریزی تغییر کرده است.' });
             } else if (!recordExists(file)) {
               result.failed.push({ name: candidate.name, reason: 'فایل روی گوشی پیدا نشد.' });
-            } else if (file.size > MAX_SYNC_UPLOAD_BYTES) {
-              result.failed.push({ name: candidate.name, reason: syncErrorFa('too-large') });
             } else {
-              const source = await openStoredFileChunks(file, token);
+              // The chunk source reports the actual on-disk size and
+              // streams the stored copy; neither the record size nor a
+              // whole-file buffer is trusted for the upload.
+              const source = await storedFileChunkSource(file, token);
               if (!source) {
                 result.failed.push({ name: candidate.name, reason: 'فایل روی گوشی پیدا نشد.' });
+              } else if (source.size > MAX_SYNC_UPLOAD_BYTES) {
+                result.failed.push({ name: candidate.name, reason: syncErrorFa('too-large') });
               } else {
                 await uploadLocalFileFromSource(
                   selection.baseUrl,
@@ -2264,7 +2329,7 @@ function AppShell(): JSX.Element {
                     sha256: candidate.sha256,
                     meta: metaValuesOfFile(file),
                   },
-                  { size: source.size ?? file.size, pull: chunkPullForFile(storedFileFor(file), token) },
+                  source,
                   { signal },
                 );
                 result.uploaded += 1;
@@ -2416,6 +2481,7 @@ function AppShell(): JSX.Element {
 
   const handleDeleteAiChat = (id: string): void => {
     stopAiRun(id);
+    clearPendingSyncForChat(id);
     aiRunsRef.current.delete(id);
     aiChatUiStateRef.current.delete(id);
     aiChatBoundRef.current.delete(id);
@@ -2511,7 +2577,7 @@ function AppShell(): JSX.Element {
     const head = aiPinQueueRef.current.shift();
     setAiPinOpen(false);
     setAiPinAddress(null);
-    head?.resolve(pin && pin.trim() ? pin.trim() : null);
+    head?.resolve(pin ? validPin(pin) : null);
     pumpAiPinQueue();
   };
 
@@ -2526,6 +2592,7 @@ function AppShell(): JSX.Element {
     flushAiStreaming(chatId);
     aiRunsRef.current.get(chatId)?.controller.abort();
     dropQueuedAiPromptsForChat(chatId);
+    clearPendingSyncForChat(chatId);
   };
 
   /**
@@ -2564,16 +2631,18 @@ function AppShell(): JSX.Element {
       if (!loadedKey) throw new Error('کلید API وارد نشده است. از تنظیمات کلید ارائه‌دهنده را وارد کنید.');
       apiKey = loadedKey;
 
+      assertNotAborted(controller.signal);
       let importedNote = '';
       if (attachments.length > 0) {
-        const imported = await importSourcesForAi(attachments);
+        const imported = await importSourcesForAi(attachments, controller.signal);
         if (imported.length === 0) {
           throw new Error('هیچ‌کدام از فایل‌های پیوست‌شده به کتابخانه افزوده نشدند.');
         }
         importedNote = `فایل‌های پیوست‌شده که به کتابخانه افزوده شدند: ${imported
-          .map((f) => `«${f.name}» (شناسهٔ ${f.id})`)
+          .map((f) => `${delimitedFileNameForModel(f.name)} (شناسهٔ ${f.id})`)
           .join('، ')}`;
       }
+      assertNotAborted(controller.signal);
       const content = [text, importedNote].filter(Boolean).join('\n\n');
       if (!content.trim()) throw new Error('پیام خالی است.');
       const chatNow = aiChatsRef.current.find((c) => c.id === chatId);
@@ -2595,11 +2664,13 @@ function AppShell(): JSX.Element {
             try {
               const key = await loadApiKey(titleProvider);
               if (!key) return;
+              if (controller.signal.aborted) return;
               const title = await generateChatTitle({
                 provider: titleProvider,
                 model: titleModel,
                 apiKey: key,
                 text: content,
+                signal: controller.signal,
               });
               if (!title) return;
               const current = aiChatsRef.current.find((c) => c.id === titleChatId);
@@ -2622,6 +2693,9 @@ function AppShell(): JSX.Element {
       setAiLiveByChat((prev) => ({ ...prev, [chatId]: [] }));
       setAiStreamingByChat((prev) => ({ ...prev, [chatId]: '' }));
       dropQueuedAiPromptsForChat(chatId);
+      // A stop during setup (attachment import, key load) is the
+      // user's own cancel, not a send failure to report or undo.
+      if (controller.signal.aborted) return;
       throw e;
     }
 
@@ -2633,6 +2707,8 @@ function AppShell(): JSX.Element {
         model,
         apiKey,
         tier,
+        getTier: () =>
+          aiChatsRef.current.find((c) => c.id === chatId)?.tier ?? aiSettingsRef.current.defaultTier,
         signal: controller.signal,
         executeTool: (call, signal) => createLibraryToolExecutor(ctxOf())(call, signal),
         resolveFilePart: async (fileId) => {
@@ -2652,7 +2728,25 @@ function AppShell(): JSX.Element {
             } catch {
               lines = null;
             }
-            aiConfirmQueueRef.current.push({ chatId, call, lines, resolve });
+            const currentChat = aiChatsRef.current.find((c) => c.id === chatId);
+            const currentTier = currentChat?.tier ?? aiSettingsRef.current.defaultTier;
+            const providerLabel = provider === 'openrouter' ? 'OpenRouter' : 'Google AI';
+            const contextLines = [
+              currentChat?.title ? cleanSingleLineField(currentChat.title, 120) : null,
+              `${providerLabel} · ${cleanSingleLineField(model, 120)} · ${TIER_META[currentTier].label}`,
+            ].filter((line): line is string => Boolean(line));
+            const egressParts: string[] = [];
+            if (provider === 'openrouter') egressParts.push(OPENROUTER_ROUTING_NOTICE_FA);
+            if (aiSettingsRef.current.titleModel) egressParts.push(TITLE_MODEL_NOTICE_FA);
+            aiConfirmQueueRef.current.push({
+              chatId,
+              call,
+              lines,
+              contextLines,
+              riskLabel: tierRiskLabel(currentTier),
+              egressNotice: egressParts.length > 0 ? egressParts.join(' ') : null,
+              resolve,
+            });
             pumpAiConfirmQueue();
           }),
         onTextDelta: (delta) => {
@@ -2709,6 +2803,7 @@ function AppShell(): JSX.Element {
     } finally {
       flushAiStreaming(chatId);
       discardAiStreaming(chatId);
+      if (stopReason === 'cancelled' || stopReason === 'error') clearPendingSyncForChat(chatId);
       aiRunsRef.current.delete(chatId);
       setAiRunningByChat((prev) => ({ ...prev, [chatId]: false }));
       setAiLiveByChat((prev) => ({ ...prev, [chatId]: [] }));
@@ -2859,31 +2954,55 @@ function AppShell(): JSX.Element {
       const entry = pendingBackupRef.current.get(backupId);
       if (!entry) return null;
       const opened = entry.opened;
-      return [
+      const lines = [
         `${persianDigits(String(opened.catalog.files.length))} رکورد در پشتیبان`,
         `${persianDigits(String(opened.missing))} فایل ناقص یا گمشده`,
-        ...opened.catalog.files.slice(0, 5).map((f) => `«${ltrRun(f.name)}»`),
+        ...opened.catalog.files
+          .slice(0, 10)
+          .map((f) => `«${ltrRun(cleanSingleLineField(f.name, 240))}»`),
       ];
+      if (opened.catalog.files.length > 10) {
+        lines.push(
+          `و ${persianDigits(String(opened.catalog.files.length - 10))} رکورد دیگر`,
+        );
+      }
+      return lines;
     },
     prepareSync: async (address, signal) => {
       assertNotAborted(signal);
-      const normalized = address ? parseSyncAddress(address) : null;
-      const target = normalized ?? (syncAddress ? parseSyncAddress(syncAddress) : null);
-      if (!target) throw new Error('نشانی رایانه ثبت نشده است؛ از کاربر نشانی desktop را بپرسید یا تنظیمات همگام‌سازی را باز کند.');
+      // A supplied address must be usable as given: silently falling
+      // back to the remembered one would aim the sync (and the PIN
+      // prompt) at a different computer than the model named. The
+      // remembered address is only read here, never written, so a
+      // prepared-but-unexecuted plan cannot poison later manual syncs.
+      let target: string | null;
+      if (address && address.trim()) {
+        target = parseSyncAddress(address);
+        if (!target) {
+          throw new Error('نشانی رایانه درست نیست؛ نشانی‌ای را بفرستید که کاربر داده است.');
+        }
+      } else {
+        target = syncAddress ? parseSyncAddress(syncAddress) : null;
+        if (!target) throw new Error('نشانی رایانه ثبت نشده است؛ از کاربر نشانی desktop را بپرسید یا تنظیمات همگام‌سازی را باز کند.');
+      }
       if (!isLocalSyncAddress(target)) {
         throw new Error('نشانی رایانه باید یک نشانی شبکهٔ محلی باشد.');
       }
-      const pin = await requestAiPin(target, chatId);
+      const pinInput = await requestAiPin(target, chatId);
       assertNotAborted(signal);
+      const pin = pinInput ? validPin(pinInput) : null;
       if (!pin) throw new Error('همگام‌سازی لغو شد؛ پین وارد نشد.');
-      const plan = await handleSyncConnect(target, pin, tokenFromSignal(signal));
+      const plan = await handleSyncConnect(target, pin, tokenFromSignal(signal), signal);
       assertNotAborted(signal);
       const planId = newAiId('sync');
-      pendingSyncRef.current = { planId, plan, address: target, pin };
-      if (target !== syncAddress) {
-        setSyncAddress(target);
-        reportFailedSave(saveSyncAddress(target), SETTINGS_SAVE_ERROR);
-      }
+      storePendingSyncPlan({
+        planId,
+        plan,
+        address: target,
+        pin,
+        chatId,
+        expiresAt: Date.now() + AI_SYNC_PLAN_TTL_MS,
+      });
       return {
         planId,
         address: target,
@@ -2898,8 +3017,8 @@ function AppShell(): JSX.Element {
       };
     },
     executeSync: async (planId, signal) => {
-      const pending = pendingSyncRef.current;
-      if (!pending || pending.planId !== planId) {
+      const pending = getPendingSyncPlan(chatId, planId);
+      if (!pending) {
         throw new Error('برنامهٔ همگام‌سازی آماده نیست یا منقضی شده است؛ prepare_sync را دوباره صدا بزنید.');
       }
       assertNotAborted(signal);
@@ -2924,21 +3043,34 @@ function AppShell(): JSX.Element {
           cancelled: result.cancelled,
         };
       } finally {
-        pendingSyncRef.current = null;
+        pendingSyncRef.current.delete(planId);
       }
     },
     describeSyncPlan: (planId) => {
-      const pending = pendingSyncRef.current;
-      if (!pending || pending.planId !== planId) return null;
+      const pending = getPendingSyncPlan(chatId, planId);
+      if (!pending) return null;
       const plan = pending.plan;
-      return [
+      const displayName = (name: string): string => ltrRun(cleanSingleLineField(name, 240));
+      const lines = [
         `نشانی رایانه: ${ltr(pending.address)}`,
         `دانلود: ${persianDigits(String(plan.downloads.length))} فایل`,
-        ...plan.downloads.slice(0, 5).map((d) => `«${ltrRun(d.name)}»`),
-        `ارسال: ${persianDigits(String(plan.uploads.length))} فایل`,
-        ...plan.uploads.slice(0, 5).map((u) => `«${ltrRun(u.name)}»`),
-        `تکمیل اطلاعات: ${persianDigits(String(plan.metaToLocalCount + plan.metaToRemoteCount))} مورد`,
+        ...plan.downloads.slice(0, 10).map((d) => `«${displayName(d.name)}»`),
       ];
+      if (plan.downloads.length > 10) {
+        lines.push(`و ${persianDigits(String(plan.downloads.length - 10))} دانلود دیگر`);
+      }
+      lines.push(`ارسال: ${persianDigits(String(plan.uploads.length))} فایل`);
+      lines.push(...plan.uploads.slice(0, 10).map((u) => `«${displayName(u.name)}»`));
+      if (plan.uploads.length > 10) {
+        lines.push(`و ${persianDigits(String(plan.uploads.length - 10))} ارسال دیگر`);
+      }
+      lines.push(
+        `حجم دانلود: ${persianDigits(String(plan.downloadBytes))} بایت`,
+        `حجم ارسال: ${persianDigits(String(plan.uploadBytes))} بایت`,
+        `تکمیل اطلاعات: ${persianDigits(String(plan.metaToLocalCount + plan.metaToRemoteCount))} مورد`,
+        `تعارض اطلاعات: ${persianDigits(String(plan.conflicts.length))} مورد`,
+      );
+      return lines;
     },
     moveLibrary: async (destination, signal) => {
       assertNotAborted(signal);
@@ -3016,27 +3148,32 @@ function AppShell(): JSX.Element {
     },
     readStoredFilePart: async (file, signal) => {
       assertNotAborted(signal);
-      if (file.size > 18 * 1024 * 1024) {
-        throw new Error('فایل برای ارسال مستقیم بزرگ است (بیش از ۱۸ مگابایت).');
-      }
-      const bytes = await readStoredBytes(file);
+      if (!recordExists(file)) throw new Error('فایل روی گوشی پیدا نشد.');
+      const token = tokenFromSignal(signal);
+      // The head bytes decide support: picker-supplied names often
+      // carry no extension (MediaStore gives e.g. «image:1000027361»),
+      // and SVG markup must never pass as an image through a name.
+      const head = await readFileBytes(storedFileFor(file), 1024, token);
       assertNotAborted(signal);
-      if (!bytes) throw new Error('فایل روی گوشی پیدا نشد.');
-      // Picker-supplied names often carry no extension (MediaStore
-      // gives e.g. «image:1000027361»), so sniffed magic bytes win
-      // over name-based guessing — this is what decides support.
-      const mime =
-        sniffMimeType(bytes) ||
+      if (isSvgHead(head)) {
+        throw new Error('این فایل SVG است و به‌صورت تصویر برای مدل ارسال نمی‌شود؛ از read_file_text استفاده کنید.');
+      }
+      const mime = (
+        sniffMimeType(head) ||
         mimeTypeOf(file.name) ||
         mimeTypeOf(file.originalName ?? '') ||
         mimeTypeOf(file.storedName ?? '') ||
         storedFileFor(file).type ||
-        '';
-      const supported = mime === 'application/pdf' || mime.startsWith('image/');
-      if (!supported) {
+        ''
+      ).trim().toLowerCase();
+      if (!isSupportedDirectFileMime(mime)) {
         throw new Error('این نوع فایل برای ارسال مستقیم به مدل پشتیبانی نمی‌شود؛ از read_file_text استفاده کنید.');
       }
-      return { name: file.name, mimeType: mime, dataBase64: bytesToBase64(bytes) };
+      // Bounded by the actual on-disk size, never the record size.
+      const dataBase64 = await readStoredFileBase64(file, MAX_DIRECT_FILE_BYTES, token);
+      assertNotAborted(signal);
+      if (dataBase64 === null) throw new Error('فایل روی گوشی پیدا نشد.');
+      return { name: file.name, mimeType: mime, dataBase64 };
     },
   });
 
@@ -3598,6 +3735,9 @@ function AppShell(): JSX.Element {
               title={`تأیید: ${TOOL_MAP.get(pendingAiConfirm.call.name)?.labelFa ?? ltrRun(pendingAiConfirm.call.name)}`}
               lines={pendingAiConfirm.lines}
               fallbackText={confirmFallbackText(pendingAiConfirm.call)}
+              contextLines={pendingAiConfirm.contextLines}
+              riskLabel={pendingAiConfirm.riskLabel}
+              egressNotice={pendingAiConfirm.egressNotice}
               onAccept={() => answerAiConfirm(true)}
               onDecline={() => answerAiConfirm(false)}
             />
