@@ -34,6 +34,9 @@ jobs:
             npm install --no-audit --no-fund
           fi
 
+      - name: Audit dependencies
+        run: npm audit --audit-level=high
+
       - name: Typecheck
         run: npm run typecheck
 
@@ -87,7 +90,7 @@ jobs:
           SDKMANAGER="$(command -v sdkmanager || find "${ANDROID_HOME:-/usr/local/lib/android/sdk}/cmdline-tools" -name sdkmanager -type f | head -n 1)"
           echo "Using $SDKMANAGER"
           yes | "$SDKMANAGER" --licenses > /dev/null || true
-          "$SDKMANAGER" "platform-tools" "platforms;android-36" "build-tools;36.0.0"
+          "$SDKMANAGER" "platform-tools;35.0.2" "platforms;android-36" "build-tools;36.0.0"
           # API 37 packages may still be preview-channel only; try without
           # failing the job — Gradle auto-downloads missing SDK packages
           # during the build when licenses are accepted.
