@@ -772,7 +772,19 @@ function AppShell(): JSX.Element {
           sweepOrphansIfIdle();
         },
       )
-      .catch(() => undefined)
+      .catch((error: unknown) => {
+        if (cancelled) return;
+        const message = error instanceof Error ? error.message : String(error);
+        setStorageError(
+          `بارگذاری اطلاعات ذخیره‌شده ناموفق بود؛ برای جلوگیری از رونویسی داده‌های قبلی، ذخیره‌سازی در این جلسه محدود است.\n\n${message.slice(0, 200)}`,
+        );
+        // A failed load must not let later saves overwrite stores
+        // that may still hold the only readable copies.
+        catalogCorruptBlockedRef.current = true;
+        setCatalogCorruptOpen(true);
+        taskPersistenceBlockedRef.current = true;
+        chatPersistenceBlockedRef.current = true;
+      })
       .finally(() => {
         if (!cancelled) setLoaded(true);
       });
