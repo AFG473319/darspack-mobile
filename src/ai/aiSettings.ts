@@ -11,7 +11,7 @@
  * whether the value was actually stored.
  */
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import type { AiAccessTier, AiProviderId, AiSettings } from './types';
+import { cleanSingleLineField, type AiAccessTier, type AiProviderId, type AiSettings } from './types';
 
 export const AI_PROVIDER_KEY = 'darspack.aiProvider';
 export const AI_OPENROUTER_MODEL_KEY = 'darspack.aiOpenRouterModel';
@@ -99,8 +99,17 @@ export async function loadAiSettingsDetailed(): Promise<LoadedAiSettings> {
   };
 }
 
+/** Model ids are single tokens: no bidi/control characters, capped. */
+export const MAX_AI_MODEL_ID_CHARS = 300;
+
 function trimmedOrNull(text: string | null): string | null {
-  return text && text.trim() ? text.trim() : null;
+  if (!text) return null;
+  const cleaned = cleanSingleLineField(text, MAX_AI_MODEL_ID_CHARS);
+  return cleaned ? cleaned : null;
+}
+
+function cleanModelId(model: string | null): string | null {
+  return trimmedOrNull(model);
 }
 
 export async function loadAiSettings(): Promise<AiSettings> {
@@ -122,7 +131,10 @@ export function saveAiProvider(provider: AiProviderId): Promise<boolean> {
 }
 
 export function saveAiModel(provider: AiProviderId, model: string | null): Promise<boolean> {
-  return setOrRemove(provider === 'openrouter' ? AI_OPENROUTER_MODEL_KEY : AI_GOOGLE_MODEL_KEY, model);
+  return setOrRemove(
+    provider === 'openrouter' ? AI_OPENROUTER_MODEL_KEY : AI_GOOGLE_MODEL_KEY,
+    cleanModelId(model),
+  );
 }
 
 export function saveAiDefaultTier(tier: AiAccessTier): Promise<boolean> {
@@ -134,5 +146,5 @@ export function saveAiTitleProvider(provider: AiProviderId): Promise<boolean> {
 }
 
 export function saveAiTitleModel(model: string | null): Promise<boolean> {
-  return setOrRemove(AI_TITLE_MODEL_KEY, model);
+  return setOrRemove(AI_TITLE_MODEL_KEY, cleanModelId(model));
 }

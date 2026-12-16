@@ -17,7 +17,13 @@
  * and sync PINs are never written anywhere.
  */
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { AI_ACCESS_TIERS, type AiAccessTier, type AiChat, type AiChatMessage } from './types';
+import {
+  AI_ACCESS_TIERS,
+  cleanSingleLineField,
+  type AiAccessTier,
+  type AiChat,
+  type AiChatMessage,
+} from './types';
 
 const LEGACY_CHATS_KEY = 'darspack.aiChats.v1';
 const CHATS_INDEX_KEY = 'darspack.aiChats.index.v2';
@@ -717,10 +723,14 @@ export function settleDanglingToolCalls(chats: readonly AiChat[]): AiChat[] {
 
 /** First user message, trimmed to a title-sized snippet (Persian-safe). */
 export function autoTitle(firstUserText: string): string {
-  const lines = firstUserText.trim().split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
-  const first = lines[0] ?? 'گفتگوی تازه';
-  const chars = Array.from(first);
-  return chars.length > 48 ? `${chars.slice(0, 48).join('')}…` : first;
+  const lines = firstUserText
+    .split(/\r?\n/)
+    .map((l) => cleanSingleLineField(l, 49))
+    .filter(Boolean);
+  const cleaned = lines[0] ?? '';
+  const chars = Array.from(cleaned);
+  if (chars.length === 0) return 'گفتگوی تازه';
+  return chars.length > 48 ? `${chars.slice(0, 48).join('')}…` : cleaned;
 }
 
 export { AI_ACCESS_TIERS };

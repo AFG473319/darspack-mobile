@@ -22,10 +22,15 @@ import type { LibraryFile } from '../core/types';
 import type { BulkApplyValues, ClassifyValues } from '../library/classify';
 import type { CancelToken, PickedSource } from '../library/files';
 import type { PlannerTask, TaskValues } from '../planner/tasks';
+import { bytesToBase64 } from './base64';
 import {
   assertNotAborted,
   createLibraryToolExecutor,
   createToolAbortError,
+  decodeBase64Head,
+  decodedBase64ByteLength,
+  describeToolAction,
+  validateDirectFilePart,
 } from './libraryTools';
 import type { ToolCall } from './types';
 
@@ -241,7 +246,7 @@ describe('createLibraryToolExecutor cancellation', () => {
     expect(ctx.trashFile).toHaveBeenCalledTimes(1);
   });
 
-  it('stops waiting promptly when a tool ignores the signal', async () => {
+  it('waits for a signal-ignoring tool to settle before reporting the cancellation', async () => {
     const ctx = makeCtx();
     const controller = new AbortController();
     const gate = deferred<void>();
@@ -249,12 +254,19 @@ describe('createLibraryToolExecutor cancellation', () => {
     const execute = createLibraryToolExecutor(ctx);
     const pending = execute(call('trash_file', { id: 1 }), controller.signal);
     controller.abort();
+    // The executor (and the run lock with it) stays with the operation
+    // until it settles; only then is the cancellation reported.
+    const raced = await Promise.race([
+      pending.then(
+        () => 'settled',
+        () => 'settled',
+      ),
+      new Promise<string>((resolve) => setTimeout(() => resolve('pending'), 0)),
+    ]);
+    expect(raced).toBe('pending');
+    gate.resolve(undefined);
     const error = await rejectionOf(pending);
     expect(error.name).toBe('AbortError');
-    // Releasing the abandoned operation afterwards changes nothing
-    // and must not surface as an unhandled rejection.
-    gate.resolve(undefined);
-    await gate.promise;
   });
 
   it('does not report success when the context finishes after abort', async () => {
@@ -296,15 +308,20 @@ describe('createLibraryToolExecutor cancellation', () => {
     expect(filesMock.extractTextDeep.mock.calls[0]?.[1]).toBe('a.pdf');
   });
 
-  it('aborting during text extraction cancels the token and rejects promptly', async () => {
+  it('aborting during text extraction cancels the token and rejects once the read settles', async () => {
     const ctx = makeCtx();
-    const gate = deferred<{ text: string; truncated: boolean }>();
     let seenToken: CancelToken | undefined;
     filesMock.extractTextDeep.mockImplementationOnce(
-      (_file: unknown, _name: unknown, _maxChars: unknown, token?: CancelToken) => {
-        seenToken = token;
-        return gate.promise;
-      },
+      (_file: unknown, _name: unknown, _maxChars: unknown, token?: CancelToken) =>
+        new Promise((_resolve, reject) => {
+          seenToken = token;
+          const timer = setInterval(() => {
+            if (token?.cancelled) {
+              clearInterval(timer);
+              reject(new Error('darspack.importcancelled'));
+            }
+          }, 1);
+        }),
     );
     const execute = createLibraryToolExecutor(ctx);
     const controller = new AbortController();
@@ -313,8 +330,6 @@ describe('createLibraryToolExecutor cancellation', () => {
     const error = await rejectionOf(pending);
     expect(error.name).toBe('AbortError');
     expect(seenToken?.cancelled).toBe(true);
-    gate.resolve({ text: 'late', truncated: false });
-    await gate.promise;
   });
 
   it('clamps the read_file_text budget and slices an over-long extraction', async () => {
@@ -358,5 +373,126 @@ describe('createLibraryToolExecutor cancellation', () => {
     };
     expect(result.count).toBe(1);
     expect(result.files[0]?.id).toBe(1);
+  });
+});
+
+describe('direct file parts', () => {
+  it('measures decoded size and head bytes from the data itself', () => {
+    expect(decodedBase64ByteLength('QUJD')).toBe(3);
+    expect(decodedBase64ByteLength('QUI=')).toBe(2);
+    expect(decodedBase64ByteLength('QQ==')).toBe(1);
+    expect(decodedBase64ByteLength('A')).toBeNull();
+    const svgBytes = new TextEncoder().encode('<svg xmlns="http://www.w3.org/2000/svg"></svg>');
+    const head = decodeBase64Head(bytesToBase64(svgBytes), 1024);
+    expect(head).not.toBeNull();
+    expect(new TextDecoder().decode(head)).toBe('<svg xmlns="http://www.w3.org/2000/svg"></svg>');
+  });
+
+  it('refuses SVG by mime, by name, and by sniffed head bytes', () => {
+    const svgData = bytesToBase64(new TextEncoder().encode('<svg viewBox="0 0 1 1"></svg>'));
+    expect(() =>
+      validateDirectFilePart({ name: 'x.svg', mimeType: 'image/svg+xml', dataBase64: svgData }),
+    ).toThrow(/SVG/);
+    expect(() =>
+      validateDirectFilePart({ name: 'x.png', mimeType: 'image/png', dataBase64: svgData }),
+    ).toThrow(/SVG/);
+    expect(() =>
+      validateDirectFilePart({ name: 'x.png', mimeType: 'image/png', dataBase64: 'QUJD' }),
+    ).not.toThrow();
+  });
+
+  it('refuses unsupported types and malformed base64', () => {
+    expect(() =>
+      validateDirectFilePart({ name: 'x.txt', mimeType: 'text/plain', dataBase64: 'QUJD' }),
+    ).toThrow(/cannot be sent directly/);
+    expect(() =>
+      validateDirectFilePart({ name: 'x.pdf', mimeType: 'application/pdf', dataBase64: 'A' }),
+    ).toThrow(/could not be read/);
+  });
+
+  it('read_file_content refuses an SVG part from the context', async () => {
+    const ctx = makeCtx();
+    ctx.readStoredFilePart.mockResolvedValueOnce({
+      name: 'x.png',
+      mimeType: 'image/png',
+      dataBase64: bytesToBase64(new TextEncoder().encode('<svg></svg>')),
+    });
+    const execute = createLibraryToolExecutor(ctx);
+    const error = await rejectionOf(execute(call('read_file_content', { id: 1 })));
+    expect(error.message).toContain('SVG');
+  });
+});
+
+describe('model-written fields', () => {
+  it('caps and cleans update_file fields before they reach the catalog', async () => {
+    const ctx = makeCtx();
+    const execute = createLibraryToolExecutor(ctx);
+    await execute(
+      call('update_file', {
+        id: 1,
+        name: `${'a'.repeat(250)}\u202E`,
+        subject: 'ریاضی\u202E\u200F',
+        tags: Array.from({ length: 60 }, (_v, i) => `برچسب${i}`),
+      }),
+    );
+    const draft = ctx.updateFileMetadata.mock.calls[0]?.[1] as ClassifyValues;
+    expect(Array.from(draft.name).length).toBeLessThanOrEqual(200);
+    expect(draft.name).not.toContain('\u202E');
+    expect(draft.subject).toBe('ریاضی');
+    expect(draft.tags.length).toBeLessThanOrEqual(50);
+  });
+
+  it('cleans task titles and notes while keeping note line breaks', async () => {
+    const ctx = makeCtx();
+    const execute = createLibraryToolExecutor(ctx);
+    await execute(
+      call('create_task', {
+        title: `${'ک'.repeat(250)}\u2066`,
+        note: 'خط اول\u202E\nخط دوم',
+      }),
+    );
+    const values = ctx.createTaskRecord.mock.calls[0]?.[0] as TaskValues;
+    expect(Array.from(values.title).length).toBeLessThanOrEqual(200);
+    expect(values.title).not.toContain('\u2066');
+    expect(values.note).toContain('\n');
+    expect(values.note).not.toContain('\u202E');
+  });
+});
+
+describe('confirmation lines', () => {
+  it('samples up to ten names with a remainder for bulk updates', () => {
+    const ctx = makeCtx();
+    const files: LibraryFile[] = Array.from({ length: 12 }, (_v, i) => ({
+      ...sampleFile,
+      id: i + 1,
+      name: `file-${i + 1}.pdf`,
+    }));
+    ctx.findFile.mockImplementation((id: number) => files.find((f) => f.id === id));
+    const lines = describeToolAction(ctx, {
+      id: 'c1',
+      name: 'bulk_update_files',
+      args: { ids: files.map((f) => f.id), subject: 'علوم' },
+    });
+    expect(lines).not.toBeNull();
+    expect(lines!.join('\n')).toContain('file-10.pdf');
+    expect(lines!.join('\n')).not.toContain('file-11.pdf');
+    expect(lines!.join('\n')).toContain('و 2 فایل دیگر');
+  });
+
+  it('describes egress reads as sends to the model', () => {
+    const ctx = makeCtx();
+    const search = describeToolAction(ctx, {
+      id: 'c1',
+      name: 'search_files',
+      args: { query: 'ریاضی' },
+    });
+    expect(search!.join('\n')).toContain('برای مدل ارسال می‌شود');
+    const content = describeToolAction(ctx, {
+      id: 'c2',
+      name: 'read_file_content',
+      args: { id: 1 },
+    });
+    expect(content!.join('\n')).toContain('خود فایل برای مدل ارسال می‌شود');
+    expect(content!.join('\n')).toContain('10 بایت');
   });
 });

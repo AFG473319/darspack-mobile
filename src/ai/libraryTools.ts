@@ -42,8 +42,10 @@ import {
   type TaskStore,
   type TaskValues,
 } from '../planner/tasks';
+import { sanitizeFileName } from '../library/filenames';
 import type { ThemeFamily } from '../ui/theme';
-import type { ToolCall } from './types';
+import { isSupportedDirectFileMime, isSvgHead } from './mimeSniff';
+import { cleanMultiLineField, cleanSingleLineField, type ToolCall } from './types';
 
 export interface AiToolContext {
   getFiles: () => readonly LibraryFile[];
@@ -118,6 +120,31 @@ function reqString(args: Record<string, unknown>, key: string): string {
   return value;
 }
 
+/** Length caps for fields the model writes, applied after cleaning. */
+export const MAX_MODEL_NAME_CHARS = 200;
+export const MAX_MODEL_SUBJECT_CHARS = 200;
+export const MAX_MODEL_SCHOOL_YEAR_CHARS = 100;
+export const MAX_MODEL_NOTE_CHARS = 2000;
+export const MAX_MODEL_TAG_CHARS = 100;
+export const MAX_MODEL_TAGS = 50;
+export const MAX_MODEL_TASK_TITLE_CHARS = 200;
+
+/**
+ * A required model-written single-line field, cleaned of bidi/control
+ * characters and capped. A value that is nothing but such characters
+ * cleans to empty and is refused like a missing value.
+ */
+function reqModelString(args: Record<string, unknown>, key: string, maxChars: number): string {
+  const cleaned = cleanSingleLineField(reqString(args, key), maxChars);
+  if (!cleaned) throw new Error(`argument "${key}" must be a non-empty string`);
+  return cleaned;
+}
+
+/** An optional model-written note: cleaned, multiline preserved, capped. */
+function modelNoteString(value: string): string {
+  return cleanMultiLineField(value, MAX_MODEL_NOTE_CHARS);
+}
+
 function has(args: Record<string, unknown>, key: string): boolean {
   return Object.prototype.hasOwnProperty.call(args, key);
 }
@@ -164,11 +191,10 @@ function taskValuesFromArgs(
 ): TaskValues {
   const values: TaskValues = { ...base };
   if (Object.prototype.hasOwnProperty.call(args, 'title')) {
-    const title = reqString(args, 'title');
-    values.title = title;
+    values.title = reqModelString(args, 'title', MAX_MODEL_TASK_TITLE_CHARS);
   }
   if (Object.prototype.hasOwnProperty.call(args, 'note')) {
-    values.note = args.note === null ? '' : reqString(args, 'note');
+    values.note = args.note === null ? '' : modelNoteString(reqString(args, 'note'));
   }
   if (Object.prototype.hasOwnProperty.call(args, 'dueDate')) {
     if (args.dueDate === null) values.dueDate = null;
@@ -200,33 +226,102 @@ function isToolAbortError(e: unknown): boolean {
 }
 
 /**
- * Await a context operation without waiting past a cancellation.
- * The signal is also handed to the operation itself (where the
- * context signature allows) so it can stop between steps; this race
- * only bounds how long the executor waits. An abandoned operation
- * may still settle in the background, so context implementations
- * that accept a signal should check it between phases and avoid
- * committing further effects once it fires.
+ * Await a context operation to settlement, then apply the
+ * cancellation. The signal is also handed to the operation itself
+ * (where the context signature allows) so it can stop between steps.
+ * The executor never abandons a started operation: when the run is
+ * stopped while a tool ignores the signal, the executor (and with it
+ * the agent run and its lock) waits until the operation settles and
+ * only then reports the cancellation, so no tool keeps committing
+ * effects after the run looks finished. Context implementations
+ * should still check the signal between phases and avoid committing
+ * further effects once it fires, so settlement is prompt.
  */
 async function awaitWithAbort<T>(operation: Promise<T>, signal?: AbortSignal): Promise<T> {
   assertNotAborted(signal);
-  if (!signal || typeof signal.addEventListener !== 'function') return operation;
-  return new Promise<T>((resolve, reject) => {
-    const onAbort = (): void => {
-      reject(createToolAbortError());
-    };
-    signal.addEventListener('abort', onAbort, { once: true });
-    operation.then(
-      (value) => {
-        signal.removeEventListener?.('abort', onAbort);
-        resolve(value);
-      },
-      (error: unknown) => {
-        signal.removeEventListener?.('abort', onAbort);
-        reject(error);
-      },
-    );
-  });
+  try {
+    const result = await operation;
+    assertNotAborted(signal);
+    return result;
+  } catch (e) {
+    if (signal?.aborted) throw createToolAbortError();
+    throw e;
+  }
+}
+
+/** Largest stored file sent to the model by read_file_content. */
+export const MAX_DIRECT_FILE_BYTES = 18 * 1024 * 1024;
+
+/** Decoded byte length of a base64 string, or null when malformed. */
+export function decodedBase64ByteLength(dataBase64: string): number | null {
+  if (typeof dataBase64 !== 'string' || dataBase64.length === 0) return null;
+  if (!/^[A-Za-z0-9+/]*={0,2}$/.test(dataBase64) || dataBase64.length % 4 !== 0) return null;
+  const padding = dataBase64.endsWith('==') ? 2 : dataBase64.endsWith('=') ? 1 : 0;
+  const bytes = Math.floor((dataBase64.length * 3) / 4) - padding;
+  return bytes >= 0 ? bytes : null;
+}
+
+const BASE64_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+
+/** Decode only the head of a base64 string (for content sniffing). */
+export function decodeBase64Head(dataBase64: string, maxBytes: number): Uint8Array | null {
+  if (typeof dataBase64 !== 'string' || dataBase64.length === 0) return null;
+  if (!Number.isFinite(maxBytes) || maxBytes <= 0) return new Uint8Array(0);
+  const wanted = Math.min(Math.trunc(maxBytes), 4096);
+  const take = Math.min(dataBase64.length, Math.ceil(wanted / 3) * 4);
+  const out: number[] = [];
+  for (let i = 0; i < take; i += 4) {
+    const c0 = dataBase64[i] ?? '';
+    const c1 = dataBase64[i + 1] ?? '';
+    const c2 = dataBase64[i + 2] ?? '';
+    const c3 = dataBase64[i + 3] ?? '';
+    if (c0 === '=' || c0 === '') break;
+    const v0 = BASE64_ALPHABET.indexOf(c0);
+    const v1 = c1 === '=' || c1 === '' ? 0 : BASE64_ALPHABET.indexOf(c1);
+    const v2 = c2 === '=' || c2 === '' ? 0 : BASE64_ALPHABET.indexOf(c2);
+    const v3 = c3 === '=' || c3 === '' ? 0 : BASE64_ALPHABET.indexOf(c3);
+    if (v0 < 0 || v1 < 0 || v2 < 0 || v3 < 0) return null;
+    out.push((v0 << 2) | (v1 >> 4));
+    if (c2 !== '=' && c2 !== '') out.push(((v1 & 15) << 4) | (v2 >> 6));
+    if (c3 !== '=' && c3 !== '') out.push(((v2 & 3) << 6) | v3);
+    if (out.length >= wanted) break;
+  }
+  return new Uint8Array(out.slice(0, wanted));
+}
+
+/**
+ * Validate a resolved direct file part before it can be attached to a
+ * model request: the decoded size is measured from the bytes
+ * themselves (not catalog metadata), the MIME type must be a
+ * supported direct-file type, and SVG is refused as an image (it is
+ * text markup; read_file_text is the path for it). The head bytes are
+ * sniffed too, so SVG markup cannot pass as an image part through a
+ * misleading name or MIME type.
+ */
+export function validateDirectFilePart(part: {
+  name: string;
+  mimeType: string;
+  dataBase64: string;
+}): void {
+  const mimeType = typeof part.mimeType === 'string' ? part.mimeType.trim().toLowerCase() : '';
+  const name = typeof part.name === 'string' ? part.name : '';
+  if (mimeType === 'image/svg+xml' || /\.svg$/i.test(name.trim())) {
+    throw new Error('SVG files cannot be sent as images; use read_file_text instead');
+  }
+  const head = decodeBase64Head(part.dataBase64, 1024);
+  if (head && isSvgHead(head)) {
+    throw new Error('SVG files cannot be sent as images; use read_file_text instead');
+  }
+  if (!isSupportedDirectFileMime(mimeType)) {
+    throw new Error('this file type cannot be sent directly to the model; use read_file_text instead');
+  }
+  const decodedBytes = decodedBase64ByteLength(part.dataBase64);
+  if (decodedBytes === null) {
+    throw new Error('the file bytes could not be read for direct sending');
+  }
+  if (decodedBytes > MAX_DIRECT_FILE_BYTES) {
+    throw new Error('file is too large to send directly to the model (over 18 MiB)');
+  }
 }
 
 export type LibraryToolExecutor = (call: ToolCall, signal?: AbortSignal) => Promise<unknown>;
@@ -330,6 +425,7 @@ export function createLibraryToolExecutor(ctx: AiToolContext): LibraryToolExecut
         const file = mustFind(ctx, reqInt(args, 'id'));
         if (!recordExists(file)) throw new Error(`stored copy of file ${file.id} is not on the phone`);
         const part = await guarded(() => ctx.readStoredFilePart(file, signal));
+        validateDirectFilePart(part);
         return {
           filePart: { fileId: file.id, name: part.name, mimeType: part.mimeType, dataBase64: part.dataBase64 },
           id: file.id,
@@ -344,12 +440,12 @@ export function createLibraryToolExecutor(ctx: AiToolContext): LibraryToolExecut
         const draft = draftFromFile(file);
         const changed: string[] = [];
         if (has(args, 'name')) {
-          const name = reqString(args, 'name');
-          draft.name = name;
+          draft.name = sanitizeFileName(reqModelString(args, 'name', MAX_MODEL_NAME_CHARS));
           changed.push('name');
         }
         if (has(args, 'subject')) {
-          draft.subject = args.subject === null ? null : reqString(args, 'subject');
+          draft.subject =
+            args.subject === null ? null : reqModelString(args, 'subject', MAX_MODEL_SUBJECT_CHARS);
           changed.push('subject');
         }
         if (has(args, 'chapter')) {
@@ -368,15 +464,21 @@ export function createLibraryToolExecutor(ctx: AiToolContext): LibraryToolExecut
         }
         if (has(args, 'tags')) {
           const tags = Array.isArray(args.tags) ? args.tags.filter((t): t is string => typeof t === 'string') : [];
-          draft.tags = parseTags(tags.join(','));
+          const cleanedTags = tags
+            .map((t) => cleanSingleLineField(t, MAX_MODEL_TAG_CHARS))
+            .filter((t) => t.length > 0);
+          draft.tags = parseTags(cleanedTags.join(',')).slice(0, MAX_MODEL_TAGS);
           changed.push('tags');
         }
         if (has(args, 'note')) {
-          draft.note = args.note === null ? '' : reqString(args, 'note');
+          draft.note = args.note === null ? '' : modelNoteString(reqString(args, 'note'));
           changed.push('note');
         }
         if (has(args, 'schoolYear')) {
-          draft.schoolYear = args.schoolYear === null ? null : reqString(args, 'schoolYear');
+          draft.schoolYear =
+            args.schoolYear === null
+              ? null
+              : reqModelString(args, 'schoolYear', MAX_MODEL_SCHOOL_YEAR_CHARS);
           changed.push('schoolYear');
         }
         assertNotAborted(signal);
@@ -388,7 +490,10 @@ export function createLibraryToolExecutor(ctx: AiToolContext): LibraryToolExecut
         const ids = rawIds.filter((v): v is number => typeof v === 'number' && Number.isFinite(v)).map(Math.trunc);
         if (ids.length === 0) throw new Error('argument "ids" must be a non-empty array');
         const values = {} as BulkApplyValues;
-        if (has(args, 'subject')) values.subject = args.subject === null ? null : reqString(args, 'subject');
+        if (has(args, 'subject')) {
+          values.subject =
+            args.subject === null ? null : reqModelString(args, 'subject', MAX_MODEL_SUBJECT_CHARS);
+        }
         if (has(args, 'chapter')) values.chapter = chapterLessonArg(args.chapter, 'chapter');
         if (has(args, 'lesson')) values.lesson = chapterLessonArg(args.lesson, 'lesson');
         if (has(args, 'kind')) {
@@ -396,7 +501,12 @@ export function createLibraryToolExecutor(ctx: AiToolContext): LibraryToolExecut
           if (!kind) throw new Error(`kind must be one of: ${ALLOWED_KINDS.join('، ')}`);
           values.kind = kind;
         }
-        if (has(args, 'schoolYear')) values.schoolYear = args.schoolYear === null ? null : reqString(args, 'schoolYear');
+        if (has(args, 'schoolYear')) {
+          values.schoolYear =
+            args.schoolYear === null
+              ? null
+              : reqModelString(args, 'schoolYear', MAX_MODEL_SCHOOL_YEAR_CHARS);
+        }
         assertNotAborted(signal);
         const count = ctx.bulkUpdate(ids, values);
         return { updatedIds: ids, count };
@@ -550,37 +660,152 @@ export function createLibraryToolExecutor(ctx: AiToolContext): LibraryToolExecut
   };
 }
 
+/** Confirmation samples show at most this many names, then a count. */
+export const CONFIRM_SAMPLE_NAMES = 10;
+
+/** One confirmation-card value: cleaned single-line text, clipped for display. */
+function displayValue(value: unknown): string {
+  const text = cleanSingleLineField(typeof value === 'string' ? value : String(value ?? ''), 240);
+  return text;
+}
+
+/** Up to `CONFIRM_SAMPLE_NAMES` cleaned names plus a remainder count line. */
+function sampleNameLines(names: readonly string[]): string[] {
+  const shown = names.slice(0, CONFIRM_SAMPLE_NAMES).map((n) => `«${displayValue(n)}»`);
+  if (names.length > CONFIRM_SAMPLE_NAMES) {
+    shown.push(`و ${names.length - CONFIRM_SAMPLE_NAMES} مورد دیگر`);
+  }
+  return shown;
+}
+
 /**
  * Human-readable lines for a confirmation card (Persian UI text).
- * Returns null when the generic argument dump is the best we have.
+ * Lines name the fields that will actually be written or sent, with
+ * current values where a change is being made. Returns null when the
+ * generic argument dump is the best we have.
  */
 export function describeToolAction(ctx: AiToolContext, call: ToolCall): string[] | null {
   const args = call.args ?? {};
   const nameOf = (id: unknown): string => {
     if (typeof id !== 'number') return '';
     const file = ctx.findFile(Math.trunc(id));
-    return file ? `«${file.name}»` : `فایل ${id}`;
+    return file ? `«${displayValue(file.name)}»` : `فایل ${id}`;
   };
   const idArg = typeof args.id === 'number' ? args.id : null;
   switch (call.name) {
     case 'update_file': {
       const lines: string[] = [];
+      const current = idArg !== null ? ctx.findFile(Math.trunc(idArg)) : undefined;
       if (idArg !== null) lines.push(nameOf(idArg));
+      const currentValues: Record<string, unknown> = current
+        ? {
+            name: current.name,
+            subject: current.subject,
+            chapter: current.chapter,
+            lesson: current.lesson,
+            kind: current.kind,
+            schoolYear: current.schoolYear,
+            note: current.note,
+            tags: current.tags ?? [],
+          }
+        : {};
       for (const key of ['name', 'subject', 'chapter', 'lesson', 'kind', 'schoolYear', 'note']) {
-        if (has(args, key)) lines.push(`${key}: ${args[key] === null ? '—' : String(args[key])}`);
+        if (!has(args, key)) continue;
+        const next = args[key] === null ? '—' : displayValue(args[key]);
+        const before = currentValues[key];
+        const beforeText =
+          before === null || before === undefined || before === ''
+            ? '—'
+            : displayValue(before);
+        lines.push(current ? `${key}: ${beforeText} ← ${next}` : `${key}: ${next}`);
       }
-      if (Array.isArray(args.tags)) lines.push(`tags: ${args.tags.join('، ')}`);
+      if (Array.isArray(args.tags)) {
+        const beforeTags = Array.isArray(currentValues.tags)
+          ? (currentValues.tags as string[]).join('، ')
+          : '';
+        const nextTags = args.tags.map((t) => displayValue(t)).join('، ');
+        lines.push(
+          current
+            ? `tags: ${beforeTags ? displayValue(beforeTags) : '—'} ← ${nextTags || '—'}`
+            : `tags: ${nextTags}`,
+        );
+      }
       return lines.length > 0 ? lines : null;
     }
     case 'bulk_update_files': {
       const ids = Array.isArray(args.ids) ? args.ids.filter((v): v is number => typeof v === 'number') : [];
       const lines = [`${ids.length} فایل`];
-      for (const id of ids.slice(0, 5)) lines.push(nameOf(id));
-      if (ids.length > 5) lines.push('…');
+      lines.push(
+        ...sampleNameLines(
+          ids
+            .slice(0, CONFIRM_SAMPLE_NAMES)
+            .map((id) => ctx.findFile(Math.trunc(id))?.name ?? `فایل ${id}`),
+        ),
+      );
+      if (ids.length > CONFIRM_SAMPLE_NAMES) {
+        lines.push(`و ${ids.length - CONFIRM_SAMPLE_NAMES} فایل دیگر`);
+      }
       for (const key of ['subject', 'chapter', 'lesson', 'kind', 'schoolYear']) {
-        if (has(args, key)) lines.push(`${key}: ${args[key] === null ? '—' : String(args[key])}`);
+        if (has(args, key)) lines.push(`${key}: ${args[key] === null ? '—' : displayValue(args[key])}`);
       }
       return lines;
+    }
+    case 'search_files': {
+      const lines: string[] = [];
+      if (typeof args.query === 'string' && args.query.trim()) lines.push(`جست‌وجو: ${displayValue(args.query)}`);
+      if (typeof args.subject === 'string' && args.subject.trim()) lines.push(`درس: ${displayValue(args.subject)}`);
+      if (typeof args.kind === 'string' && args.kind.trim()) lines.push(`نوع: ${displayValue(args.kind)}`);
+      if (args.unclassifiedOnly === true) lines.push('فقط فایل‌های بدون درس');
+      if (args.trashedOnly === true) lines.push('فقط سطل زباله');
+      lines.push('اطلاعات فایل‌های هم‌خوان برای مدل ارسال می‌شود.');
+      return lines;
+    }
+    case 'get_file': {
+      const file = idArg !== null ? ctx.findFile(Math.trunc(idArg)) : undefined;
+      return file
+        ? [`«${displayValue(file.name)}»`, 'مشخصات کامل این فایل برای مدل ارسال می‌شود.']
+        : idArg !== null
+          ? [`فایل ${idArg}`]
+          : null;
+    }
+    case 'list_subjects':
+      return ['فهرست درس‌ها و شمار فایل‌ها برای مدل ارسال می‌شود.'];
+    case 'get_library_stats':
+      return ['آمار کلی کتابخانه برای مدل ارسال می‌شود.'];
+    case 'read_file_text': {
+      const file = idArg !== null ? ctx.findFile(Math.trunc(idArg)) : undefined;
+      return file
+        ? [`«${displayValue(file.name)}»`, 'متن استخراج‌شدهٔ این فایل برای مدل ارسال می‌شود.']
+        : idArg !== null
+          ? [`فایل ${idArg}`, 'متن استخراج‌شدهٔ این فایل برای مدل ارسال می‌شود.']
+          : null;
+    }
+    case 'read_file_content': {
+      const file = idArg !== null ? ctx.findFile(Math.trunc(idArg)) : undefined;
+      return file
+        ? [
+            `«${displayValue(file.name)}»`,
+            `حجم: ${file.size} بایت`,
+            'خود فایل برای مدل ارسال می‌شود.',
+          ]
+        : idArg !== null
+          ? [`فایل ${idArg}`, 'خود فایل برای مدل ارسال می‌شود.']
+          : null;
+    }
+    case 'list_tasks': {
+      const lines: string[] = [];
+      if (typeof args.scope === 'string' && args.scope.trim()) lines.push(`بخش: ${displayValue(args.scope)}`);
+      if (typeof args.query === 'string' && args.query.trim()) lines.push(`جست‌وجو: ${displayValue(args.query)}`);
+      lines.push('عنوان و یادداشت کارهای هم‌خوان برای مدل ارسال می‌شود.');
+      return lines;
+    }
+    case 'get_task': {
+      const taskId = args.id;
+      if (typeof taskId !== 'number') return null;
+      const task = ctx.getTaskStore().tasks.find((t) => t.id === Math.trunc(taskId));
+      return task
+        ? [`«${displayValue(task.title)}»`, 'مشخصات کامل این کار برای مدل ارسال می‌شود.']
+        : [`کار ${taskId}`];
     }
     case 'trash_file':
     case 'restore_file':
@@ -593,13 +818,19 @@ export function describeToolAction(ctx: AiToolContext, call: ToolCall): string[]
       const trashed = ctx.getFiles().filter((f) => f.deletedAt);
       return [
         `${trashed.length} فایل در سطل زباله است`,
-        ...trashed.slice(0, 5).map((f) => `«${f.name}»`),
+        ...sampleNameLines(trashed.map((f) => f.name)),
       ];
     }
+    case 'export_backup':
+      return ['یک فایل پشتیبان از کل کتابخانه در پوشهٔ انتخاب‌شده ساخته می‌شود.'];
+    case 'prepare_backup_restore':
+      return ['پنجرهٔ انتخاب فایل باز می‌شود و محتوای پشتیبان خوانده و بررسی می‌شود؛ چیزی بازیابی نمی‌شود.'];
     case 'prepare_sync': {
-      const address = typeof args.address === 'string' && args.address.trim() ? args.address.trim() : null;
+      const address =
+        typeof args.address === 'string' && args.address.trim() ? displayValue(args.address) : null;
       return [
         address ? `رایانه: ${address}` : 'نشانی ذخیره‌شدهٔ رایانه استفاده می‌شود.',
+        'فقط برنامهٔ همگام‌سازی محاسبه می‌شود؛ چیزی جابه‌جا نمی‌شود.',
         'پین در پنجرهٔ برنامه توسط شما وارد می‌شود.',
       ];
     }
@@ -611,22 +842,53 @@ export function describeToolAction(ctx: AiToolContext, call: ToolCall): string[]
       return [args.destination === 'internal' ? 'بازگشت به فضای داخلی برنامه' : 'انتقال به پوشهٔ انتخابی (پنجرهٔ انتخاب باز می‌شود)'];
     case 'set_theme': {
       const lines: string[] = [];
-      if (has(args, 'family')) lines.push(`family: ${String(args.family)}`);
+      if (has(args, 'family')) lines.push(`family: ${displayValue(args.family)}`);
       if (has(args, 'dark')) lines.push(args.dark === true ? 'حالت تیره' : 'حالت روشن');
       if (has(args, 'followSystem')) lines.push(args.followSystem === true ? 'پیروی از سیستم: روشن' : 'پیروی از سیستم: خاموش');
       return lines.length > 0 ? lines : null;
     }
     case 'set_detect_from_content':
       return [args.enabled === true ? 'تشخیص از متن فایل: روشن' : 'تشخیص از متن فایل: خاموش'];
-    case 'create_task':
-      return [typeof args.title === 'string' ? `«${args.title}»` : 'کار تازه'];
-    case 'update_task':
-    case 'set_task_done':
+    case 'create_task': {
+      const lines: string[] = [
+        typeof args.title === 'string' ? `«${displayValue(args.title)}»` : 'کار تازه',
+      ];
+      if (typeof args.note === 'string' && args.note.trim()) lines.push(`یادداشت: ${displayValue(args.note)}`);
+      if (has(args, 'dueDate')) lines.push(`مهلت: ${args.dueDate === null ? '—' : displayValue(args.dueDate)}`);
+      if (has(args, 'plannedAt')) {
+        lines.push(`زمان برنامه: ${args.plannedAt === null ? '—' : displayValue(args.plannedAt)}`);
+      }
+      return lines;
+    }
+    case 'update_task': {
+      const taskId = args.id;
+      if (typeof taskId !== 'number') return null;
+      const task = ctx.getTaskStore().tasks.find((t) => t.id === Math.trunc(taskId));
+      const lines: string[] = [task ? `«${displayValue(task.title)}»` : `کار ${taskId}`];
+      if (has(args, 'title')) lines.push(`title: ${displayValue(args.title)}`);
+      if (has(args, 'note')) {
+        lines.push(`note: ${args.note === null || args.note === '' ? '—' : displayValue(args.note)}`);
+      }
+      if (has(args, 'dueDate')) lines.push(`dueDate: ${args.dueDate === null ? '—' : displayValue(args.dueDate)}`);
+      if (has(args, 'plannedAt')) {
+        lines.push(`plannedAt: ${args.plannedAt === null ? '—' : displayValue(args.plannedAt)}`);
+      }
+      return lines;
+    }
+    case 'set_task_done': {
+      const taskId = args.id;
+      if (typeof taskId !== 'number') return null;
+      const task = ctx.getTaskStore().tasks.find((t) => t.id === Math.trunc(taskId));
+      return [
+        task ? `«${displayValue(task.title)}»` : `کار ${taskId}`,
+        args.done === true ? 'وضعیت: انجام شد' : 'وضعیت: انجام‌نشده',
+      ];
+    }
     case 'delete_task': {
       const taskId = args.id;
       if (typeof taskId !== 'number') return null;
       const task = ctx.getTaskStore().tasks.find((t) => t.id === Math.trunc(taskId));
-      return task ? [`«${task.title}»`] : [`کار ${taskId}`];
+      return [task ? `«${displayValue(task.title)}»` : `کار ${taskId}`];
     }
     default:
       return null;

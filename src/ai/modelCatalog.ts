@@ -20,7 +20,7 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { persianDigits } from '../core/normalize';
 import { fetchProviderModels } from './providers';
-import type { AiModelOption, AiProviderId } from './types';
+import { cleanSingleLineField, type AiModelOption, type AiProviderId } from './types';
 
 export const MODEL_CATALOG_FRESH_MS = 6 * 60 * 60 * 1000;
 
@@ -73,10 +73,14 @@ export function parseModelCatalog(text: string | null | undefined): ModelCatalog
   const models: AiModelOption[] = [];
   for (const entry of parsed.models) {
     if (!isRecord(entry) || typeof entry.id !== 'string' || !entry.id) continue;
+    const id = cleanSingleLineField(entry.id, 300);
+    if (!id) continue;
+    const label = typeof entry.label === 'string' ? cleanSingleLineField(entry.label, 200) : '';
+    const detail = typeof entry.detail === 'string' ? cleanSingleLineField(entry.detail, 200) : '';
     models.push({
-      id: entry.id,
-      label: typeof entry.label === 'string' && entry.label ? entry.label : entry.id,
-      ...(typeof entry.detail === 'string' && entry.detail ? { detail: entry.detail } : {}),
+      id,
+      label: label || id,
+      ...(detail ? { detail } : {}),
     });
   }
   if (models.length === 0) return null;

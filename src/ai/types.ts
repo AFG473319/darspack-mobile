@@ -14,14 +14,18 @@ export type AiProviderId = 'openrouter' | 'google';
 
 /**
  * How much the user is asked before a tool runs:
- * - strict: every mutating/outward/access tool is confirmed in chat
- *   (pure reads always run, so the model can gather context).
- * - auto: the model decides when it is unsure (its system prompt tells
- *   it to ask instead of acting), with a hard floor — destructive,
- *   outward and access tools always confirm.
+ * - strict: every mutating/outward/access tool confirms, and every
+ *   egress read confirms too — library metadata, planner tasks and
+ *   file contents are all sent to the provider, so none of them run
+ *   silently.
+ * - auto: destructive, outward and access tools always confirm, as
+ *   do bulk/clearing writes and the first successful egress read of
+ *   each kind (metadata, tasks, file content) in a turn.
  * - full: nothing confirms. OS-level consent (the system folder
  *   picker, the share sheet, the sync PIN sheet) still happens; those
- *   are platform surfaces, not app prompts.
+ *   are platform surfaces, not app prompts. Full carries an
+ *   injection-risk label in tier metadata because a crafted file name
+ *   or file content can steer the model into acting without a prompt.
  */
 export type AiAccessTier = 'strict' | 'auto' | 'full';
 
@@ -109,6 +113,53 @@ export interface AiModelOption {
   id: string;
   label: string;
   detail?: string;
+}
+
+const BIDI_AND_CONTROL_RE = /[\u0000-\u001F\u007F-\u009F\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/g;
+const BIDI_AND_CONTROL_KEEP_LINES_RE = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/g;
+
+/**
+ * Remove C0/C1 control characters and Unicode bidi controls (marks,
+ * embeddings, overrides, isolates, BOM) from text that will be stored
+ * or displayed. Joiners (ZWNJ/ZWJ) are kept: Persian spelling needs
+ * them. With `keepLineBreaks`, newlines and tabs survive (CR/CRLF are
+ * normalized to LF first) for multi-line notes.
+ */
+export function stripBidiAndControlChars(text: string, keepLineBreaks = false): string {
+  if (typeof text !== 'string') return '';
+  if (keepLineBreaks) {
+    return text.replace(/\r\n?/g, '\n').replace(BIDI_AND_CONTROL_KEEP_LINES_RE, '');
+  }
+  return text.replace(BIDI_AND_CONTROL_RE, '');
+}
+
+/** First `maxChars` Unicode code points of `text` (no split surrogates). */
+export function capCodePoints(text: string, maxChars: number): string {
+  if (typeof text !== 'string') return '';
+  const limit = Number.isFinite(maxChars) && maxChars > 0 ? Math.trunc(maxChars) : 0;
+  if (limit === 0) return '';
+  const chars = Array.from(text);
+  return chars.length > limit ? chars.slice(0, limit).join('') : text;
+}
+
+/**
+ * Clean one machine-written single-line field for storage/display:
+ * bidi/control characters removed, whitespace runs collapsed to one
+ * space, trimmed, and capped to a code-point budget.
+ */
+export function cleanSingleLineField(text: string, maxChars: number): string {
+  const stripped = stripBidiAndControlChars(typeof text === 'string' ? text : '');
+  const collapsed = stripped.replace(/\s+/g, ' ').trim();
+  return capCodePoints(collapsed, maxChars);
+}
+
+/**
+ * Clean a machine-written multi-line field (a note): bidi/control
+ * characters removed except line breaks and tabs, then capped.
+ */
+export function cleanMultiLineField(text: string, maxChars: number): string {
+  const stripped = stripBidiAndControlChars(typeof text === 'string' ? text : '', true);
+  return capCodePoints(stripped, maxChars);
 }
 
 let idCounter = 0;

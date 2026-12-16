@@ -9,6 +9,7 @@ import { useMemo, useState } from 'react';
 import type { JSX } from 'react';
 import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { Check, KeyRound, ShieldCheck, X } from 'lucide-react-native';
+import { syncErrorFa, validPin } from '../library/syncClient';
 import type { ToolCall } from '../ai/types';
 import { alignFor, ltr } from './bidi';
 import { useTheme } from './ThemeContext';
@@ -19,6 +20,12 @@ export interface AiConfirmCardProps {
   lines: readonly string[] | null;
   /** Raw argument dump shown when no human lines exist (Latin, small). */
   fallbackText?: string | null;
+  /** Chat/provider/model/tier context for the pending action. */
+  contextLines?: readonly string[] | null;
+  /** Egress disclosure (provider routing, title model) for this run. */
+  egressNotice?: string | null;
+  /** Injection-risk label of the tier this action runs under. */
+  riskLabel?: string | null;
   onAccept: () => void;
   onDecline: () => void;
 }
@@ -27,19 +34,33 @@ export function AiConfirmCard(props: AiConfirmCardProps): JSX.Element {
   const { theme } = useTheme();
   const styles = useMemo(() => createStyles(theme), [theme]);
   const lines = props.lines && props.lines.length > 0 ? props.lines : null;
+  const contextLines =
+    props.contextLines && props.contextLines.length > 0 ? props.contextLines : null;
   return (
     <View style={styles.card}>
       <View style={styles.titleRow}>
         <ShieldCheck size={18} color={theme.accent} strokeWidth={2} />
         <Text style={styles.title}>{props.title}</Text>
       </View>
+      {contextLines
+        ? contextLines.map((line, i) => (
+            <Text key={`ctx-${i}`} selectable style={[styles.contextLine, { textAlign: alignFor(line) }]} numberOfLines={2}>
+              {line}
+            </Text>
+          ))
+        : null}
+      {props.riskLabel ? (
+        <Text selectable style={[styles.contextLine, styles.riskLine]} numberOfLines={3}>
+          {props.riskLabel}
+        </Text>
+      ) : null}
       {lines
         ? lines.map((line, i) => (
             <Text
               key={i}
               selectable
               style={[styles.line, { textAlign: alignFor(line) }]}
-              numberOfLines={4}
+              numberOfLines={6}
             >
               {line}
             </Text>
@@ -49,6 +70,11 @@ export function AiConfirmCard(props: AiConfirmCardProps): JSX.Element {
               {ltr(props.fallbackText)}
             </Text>
           ) : null}
+      {props.egressNotice ? (
+        <Text selectable style={[styles.contextLine, styles.egressLine]} numberOfLines={4}>
+          {props.egressNotice}
+        </Text>
+      ) : null}
       <View style={styles.buttons}>
         <Pressable accessibilityRole="button" onPress={props.onAccept} style={[styles.buttonYes]}>
           <Check size={16} color={theme.onAccent} strokeWidth={2.4} />
@@ -73,9 +99,16 @@ export function AiPinCard(props: AiPinCardProps): JSX.Element {
   const { theme } = useTheme();
   const styles = useMemo(() => createStyles(theme), [theme]);
   const [pinText, setPinText] = useState('');
+  const [pinError, setPinError] = useState<string | null>(null);
+  const valid = validPin(pinText) !== null;
   const submit = (): void => {
-    const pin = pinText.trim();
-    if (pin) props.onSubmit(pin);
+    const pin = validPin(pinText);
+    if (pin) {
+      setPinError(null);
+      props.onSubmit(pin);
+    } else {
+      setPinError(syncErrorFa('bad-pin'));
+    }
   };
   const address = props.address?.trim() ?? '';
   return (
@@ -106,12 +139,15 @@ export function AiPinCard(props: AiPinCardProps): JSX.Element {
         style={styles.pinInput}
         onSubmitEditing={submit}
       />
+      {pinError ? (
+        <Text style={[styles.line, styles.pinError]}>{pinError}</Text>
+      ) : null}
       <View style={styles.buttons}>
         <Pressable
           accessibilityRole="button"
-          disabled={!pinText.trim()}
+          disabled={!valid}
           onPress={submit}
-          style={[styles.buttonYes, !pinText.trim() ? styles.buttonDisabled : null]}
+          style={[styles.buttonYes, !valid ? styles.buttonDisabled : null]}
         >
           <Check size={16} color={theme.onAccent} strokeWidth={2.4} />
           <Text style={styles.buttonYesText}>ادامه</Text>
@@ -125,9 +161,16 @@ export function AiPinCard(props: AiPinCardProps): JSX.Element {
   );
 }
 
+/** Cap for the raw argument dump (code points) in a confirm card. */
+export const CONFIRM_FALLBACK_MAX_CHARS = 2000;
+
 export function confirmFallbackText(call: ToolCall): string {
   try {
-    return JSON.stringify(call.args ?? {}, null, 1);
+    const text = JSON.stringify(call.args ?? {}, null, 1) ?? '';
+    const chars = Array.from(text);
+    return chars.length > CONFIRM_FALLBACK_MAX_CHARS
+      ? `${chars.slice(0, CONFIRM_FALLBACK_MAX_CHARS).join('')}…`
+      : text;
   } catch {
     return '';
   }
@@ -165,6 +208,23 @@ function createStyles(theme: ThemeTokens) {
       fontSize: 13,
       lineHeight: 22,
       marginTop: 2,
+    },
+    contextLine: {
+      color: theme.faint,
+      fontFamily: theme.font.regular,
+      fontSize: 12,
+      lineHeight: 20,
+      marginTop: 2,
+      textAlign: 'right',
+    },
+    riskLine: {
+      color: theme.danger,
+    },
+    egressLine: {
+      marginTop: theme.spacing.sm,
+    },
+    pinError: {
+      color: theme.danger,
     },
     addressLine: {
       color: theme.text,

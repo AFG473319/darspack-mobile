@@ -47,6 +47,22 @@ describe('summarizeToolResult', () => {
     expect(done.headline).toContain('انجام شد');
   });
 
+  it('cleans and clips display names with bidi or control characters', () => {
+    const name = `bad\u202Ename${'x'.repeat(200)}.pdf`;
+    const summary = summarizeToolResult(
+      'search_files',
+      JSON.stringify({ count: 1, files: [{ id: 1, name }] }),
+    );
+    expect(summary.lines[0]).not.toContain('\u202E');
+    expect(Array.from(summary.lines[0] ?? '').length).toBeLessThanOrEqual(121);
+    const task = summarizeToolResult(
+      'get_task',
+      JSON.stringify({ title: 'کار\u200F', note: 'یادداشت\u202E مهم' }),
+    );
+    expect(task.headline).toBe('کار');
+    expect(task.lines.join(' ')).not.toContain('\u202E');
+  });
+
   it('generic results never dump nested objects', () => {
     const summary = summarizeToolResult('something_new', JSON.stringify({ a: 1, nested: { deep: true } }));
     expect(summary.lines.join(' ')).not.toContain('deep');
