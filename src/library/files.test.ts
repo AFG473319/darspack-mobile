@@ -768,14 +768,15 @@ describe('collectFilesWithReport', () => {
   });
 
   it('skips a file that would exceed the summed size budget with a size reason', () => {
-    const half = Math.floor(MAX_FOLDER_TOTAL_BYTES / 2) + 1;
+    // Two per-file-maximum files exactly fill the summed budget, so
+    // even a 1-byte file after them is skipped for size.
     const dir = fakeDirectory([
-      sizedFakeFile('a.bin', half),
-      sizedFakeFile('b.bin', half),
+      sizedFakeFile('a.bin', MAX_FOLDER_FILE_BYTES),
+      sizedFakeFile('b.bin', MAX_FOLDER_FILE_BYTES),
       sizedFakeFile('c.txt', 1),
     ]);
     const report = collectFilesWithReport(dir);
-    expect(report.files.map((f) => f.name)).toEqual(['a.bin', 'c.txt']);
+    expect(report.files.map((f) => f.name)).toEqual(['a.bin', 'b.bin']);
     expect(report.truncated).toBe(true);
     expect(report.reason).toBe('size');
   });

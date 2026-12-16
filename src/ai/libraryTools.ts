@@ -282,7 +282,7 @@ export function decodeBase64Head(dataBase64: string, maxBytes: number): Uint8Arr
     const v3 = c3 === '=' || c3 === '' ? 0 : BASE64_ALPHABET.indexOf(c3);
     if (v0 < 0 || v1 < 0 || v2 < 0 || v3 < 0) return null;
     out.push((v0 << 2) | (v1 >> 4));
-    if (c2 !== '=' && c2 !== '') out.push(((v1 & 15) << 4) | (v2 >> 6));
+    if (c2 !== '=' && c2 !== '') out.push(((v1 & 15) << 4) | (v2 >> 2));
     if (c3 !== '=' && c3 !== '') out.push(((v2 & 3) << 6) | v3);
     if (out.length >= wanted) break;
   }

@@ -793,11 +793,12 @@ const TITLE_INSTRUCTION = [
 
 /** Keep a model-produced title to one clean line. */
 export function cleanTitle(raw: string): string {
-  const first = stripBidiAndControlChars(typeof raw === 'string' ? raw : '')
-    .trim()
-    .split(/\r?\n/)
-    .map((l) => l.trim())
-    .filter(Boolean)[0] ?? '';
+  const firstLine =
+    (typeof raw === 'string' ? raw : '')
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter(Boolean)[0] ?? '';
+  const first = stripBidiAndControlChars(firstLine).trim();
   const cleaned = first
     .replace(/^["'«»`*#\s]+/, '')
     .replace(/["'«»`*#\s.!?؟。،,]+$/, '')
