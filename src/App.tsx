@@ -1174,9 +1174,15 @@ function AppShell(): JSX.Element {
           return undefined;
         }
         if (picked.truncated) {
+          const reasonText =
+            picked.reason === 'size'
+              ? 'فایل‌های بزرگ‌تر از حجم مجاز یا بیش از مجموع حجم مجاز کنار گذاشته شدند'
+              : picked.reason === 'depth'
+                ? 'فایل‌های داخل پوشه‌های عمیق‌تر از حد مجاز کنار گذاشته شدند'
+                : 'فقط بخشی از فایل‌های پوشه برداشته شد (سقف تعداد فایل)';
           Alert.alert(
             'افزودن پوشه',
-            `فقط ${persianDigits(String(sources.length))} فایل اول پوشه افزوده می‌شود (سقف ۵۰۰ فایل و عمق پوشه)؛ بقیهٔ فایل‌ها نادیده گرفته می‌شوند.`,
+            `${persianDigits(String(sources.length))} فایل از پوشه افزوده می‌شود؛ ${reasonText} و در این افزودن نیستند.`,
           );
         }
         return addSources(sources).then(() => drainPendingShares());
