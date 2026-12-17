@@ -19,16 +19,21 @@
  * to a caller-provided sink one chunk at a time, and `openBackup`
  * reads a backup through a small range reader, extracting entries
  * one at a time from the central directory — neither holds the whole
- * archive or every entry in memory. Entry sources yield their bytes
- * in chunks and are opened once: the local header carries a data
- * descriptor, so size and CRC are written after the entry bytes
- * instead of being measured in a first pass. `buildBackupZip` /
- * `parseBackupZip` keep the whole-archive signatures for callers
- * that already hold the bytes; they delegate to the same writer and
- * extractor.
+ * archive or every entry in memory. Each file entry is measured once
+ * before anything is emitted (size and CRC), so oversized or
+ * unreadable entries are skipped and reported like missing ones and
+ * the metadata, total, central-directory, and archive sizes are
+ * preflighted against the same caps restore enforces; the emit pass
+ * then re-reads the entry and its streamed CRC must agree with the
+ * measured one, so a file changed mid-export fails the export
+ * instead of leaving a torn entry. The local header carries a data
+ * descriptor, so size and CRC are also written after the entry bytes.
+ * `buildBackupZip` / `parseBackupZip` keep the whole-archive
+ * signatures for callers that already hold the bytes; they delegate
+ * to the same writer and extractor under the same caps.
  */
 import { strFromU8, strToU8 } from 'fflate';
-import { parseCatalogDetailed, serializeCatalog } from './catalog';
+import { normalizeCatalog, parseCatalogDetailed, serializeCatalog } from './catalog';
 import type { Catalog } from './catalog';
 import {
   createBoundedInflater,
@@ -56,10 +61,20 @@ export const BACKUP_CHUNK_BYTES = 1024 * 1024;
 export const MAX_BACKUP_CENTRAL_BYTES = 16 * 1024 * 1024;
 /** Largest single metadata entry (manifest/catalog/tasks) read whole. */
 export const MAX_BACKUP_METADATA_BYTES = 32 * 1024 * 1024;
+/** Largest number of entries a backup archive may carry. */
+export const MAX_BACKUP_ENTRIES = 0xfffe;
 
 const BACKUP_TOO_LARGE_MESSAGE = 'حجم پشتیبان بزرگ‌تر از حد مجاز است.';
 const BACKUP_UNREADABLE_MESSAGE = 'این فایل یک پشتیبان خوانا نیست.';
-const BACKUP_SIZE_CHANGED_MESSAGE = 'اندازهٔ فایل هنگام ساخت پشتیبان تغییر کرد.';
+
+/** Over-cap message naming the part and by how much it exceeds its cap. */
+function tooLargeDetail(part: string, projected: number, cap: number): string {
+  return `${BACKUP_TOO_LARGE_MESSAGE} (${part}: ${projected}، سقف: ${cap}، اضافه: ${projected - cap})`;
+}
+
+function isBackupCancelledError(e: unknown): boolean {
+  return e instanceof Error && e.message === BACKUP_CANCELLED;
+}
 
 /** Error message used to signal a cancelled backup operation (never shown). */
 export const BACKUP_CANCELLED = 'darspack.backupcancelled';
@@ -147,8 +162,12 @@ export interface BackupChunkSink {
 }
 
 /**
- * One entry's bytes as a chunk source. `open()` yields the entry
- * bytes once; a declared `size`, when present, must match them.
+ * One entry's bytes as a chunk source. `open()` may be called more
+ * than once (a measuring pass, then the emit pass) and must yield the
+ * same bytes each time, starting fresh; a declared `size`, when
+ * present, must match them. A size of 0 reported by a provider that
+ * cannot measure its files means "unknown" — omit the declared size
+ * instead of declaring 0 for a non-empty entry.
  */
 export interface BackupEntrySource {
   readonly size?: number;
@@ -184,6 +203,24 @@ export interface BackupWriteOptions {
    * never produces an archive this app would refuse to open.
    */
   maxArchiveBytes?: number;
+  /**
+   * Largest single metadata entry (manifest/catalog/tasks). Defaults
+   * to MAX_BACKUP_METADATA_BYTES, the limit restore enforces when
+   * reading each of them whole.
+   */
+  maxMetadataBytes?: number;
+  /**
+   * Largest central directory, headers and entry names included.
+   * Defaults to MAX_BACKUP_CENTRAL_BYTES, the limit restore enforces
+   * when reading the directory.
+   */
+  maxCentralBytes?: number;
+  /**
+   * Largest number of archive entries (files plus metadata).
+   * Defaults to MAX_BACKUP_ENTRIES, the limit restore enforces when
+   * reading the central directory.
+   */
+  maxEntries?: number;
 }
 
 export interface ParsedBackup {
@@ -204,10 +241,11 @@ export interface BackupManifest {
 
 const ZIP_FLAG_UTF8 = 0x0800;
 const ZIP_FLAG_DATA_DESCRIPTOR = 0x0008;
+const ZIP_FLAG_ENCRYPTED = 0x0001;
 const ZIP_DESCRIPTOR_SIG = 0x08074b50;
 const ZIP64_LOCATOR_SIG = 0x07064b50;
+const ZIP64_RECORD_SIG = 0x06064b50;
 const ZIP_VERSION = 20;
-const MAX_BACKUP_ENTRIES = 0xfffe;
 
 interface CentralRecord {
   nameBytes: Uint8Array;
@@ -263,7 +301,9 @@ function centralHeader(record: CentralRecord): Uint8Array {
   view.setUint32(0, 0x02014b50, true);
   view.setUint16(4, ZIP_VERSION, true);
   view.setUint16(6, ZIP_VERSION, true);
-  view.setUint16(8, ZIP_FLAG_UTF8, true);
+  // The local header carries a data descriptor, so the central
+  // header records the same flag.
+  view.setUint16(8, ZIP_FLAG_UTF8 | ZIP_FLAG_DATA_DESCRIPTOR, true);
   view.setUint16(10, 0, true); // store
   view.setUint16(12, record.time, true);
   view.setUint16(14, record.date, true);
@@ -275,28 +315,54 @@ function centralHeader(record: CentralRecord): Uint8Array {
   return bytes;
 }
 
+export interface BackupWriteResult {
+  included: number;
+  /**
+   * Records not carried as file entries: copies that were not found,
+   * plus the skipped ones named in `skipped`.
+   */
+  missing: number;
+  /**
+   * Display names of catalog records whose stored copy existed (or
+   * was claimed to exist) but was not written: oversized, unreadable,
+   * size-inconsistent, or changed while being read. Each is also
+   * counted in `missing`.
+   */
+  skipped: string[];
+  archiveBytes: number;
+}
+
 /**
- * Stream a store-only backup ZIP to `sink`, chunk by chunk. Each
- * entry is read once, in a single pass: its header goes out first,
- * then the bytes (counted and checksummed as they pass), then a data
- * descriptor and, at the end, the central header with the measured
- * size and CRC. Entry, total, and finished-archive budgets are
- * enforced while streaming — the archive budget counts every header
- * and descriptor byte, so the result never exceeds the restore
- * limit. On any throw the archive in the sink is partial and belongs
- * to the caller to discard.
+ * Stream a store-only backup ZIP to `sink`, chunk by chunk. Every
+ * file entry is measured first (size and CRC, without emitting), so
+ * oversized or unreadable entries are skipped and reported like
+ * missing ones, and the metadata, total, central-directory, entry
+ * count, and finished-archive sizes are preflighted against the
+ * same caps restore enforces — all before a single file byte reaches
+ * the sink. The emit pass then re-reads each entry; its streamed
+ * size and CRC must agree with the measured ones, so a file changed
+ * mid-export fails the export instead of leaving a torn entry whose
+ * CRC matches the torn bytes. Budgets are still enforced while
+ * streaming as a backstop. On any throw the archive in the sink is
+ * partial and belongs to the caller to discard.
  */
 export async function writeBackupZip(
   catalog: Catalog,
   readEntry: (record: LibraryFile) => Promise<BackupEntrySource | null> | BackupEntrySource | null,
   sink: BackupChunkSink,
   opts: BackupWriteOptions = {},
-): Promise<{ included: number; missing: number; archiveBytes: number }> {
+): Promise<BackupWriteResult> {
   const token = opts.token;
   const chunkBytes = resolveChunkBytes(opts.chunkBytes);
   const maxEntryBytes = resolveCap(opts.maxEntryBytes, MAX_BACKUP_ENTRY_BYTES);
   const maxTotalBytes = resolveCap(opts.maxTotalBytes, MAX_BACKUP_TOTAL_BYTES);
   const maxArchiveBytes = resolveCap(opts.maxArchiveBytes, MAX_BACKUP_BYTES);
+  const maxMetadataBytes = resolveCap(opts.maxMetadataBytes, MAX_BACKUP_METADATA_BYTES);
+  const maxCentralBytes = resolveCap(opts.maxCentralBytes, MAX_BACKUP_CENTRAL_BYTES);
+  const maxEntries = Math.trunc(resolveCap(opts.maxEntries, MAX_BACKUP_ENTRIES));
+  // The catalog `serializeCatalog` writes is the normalized one, so
+  // the manifest and the entry list follow the same records.
+  const effectiveCatalog = normalizeCatalog(catalog);
   const createdAt =
     opts.createdAt instanceof Date && !Number.isNaN(opts.createdAt.getTime())
       ? opts.createdAt
@@ -324,20 +390,148 @@ export async function writeBackupZip(
     }
   };
 
-  const writeEntry = async (name: string, source: BackupEntrySource): Promise<void> => {
+  const effectiveNameOf = (record: LibraryFile): string => record.storedName ?? `${record.id}-file`;
+
+  interface PlannedEntry {
+    record: LibraryFile;
+    storedName: string;
+    source: BackupEntrySource;
+    size: number;
+    crc: number;
+  }
+
+  // Classification pass: every entry is measured before a single byte
+  // reaches the sink. A copy that is not found stays missing; a copy
+  // that is oversized, unreadable, or inconsistent with its declared
+  // size is skipped and named, so one bad stored file can never block
+  // the whole backup.
+  const planned: PlannedEntry[] = [];
+  const skipped: string[] = [];
+  let missing = 0;
+  for (const record of effectiveCatalog.files) {
     checkBackupToken(token);
-    if (centrals.length >= MAX_BACKUP_ENTRIES) throw new Error(BACKUP_TOO_LARGE_MESSAGE);
+    const storedName = effectiveNameOf(record);
+    const label = record.name || storedName;
+    let source: BackupEntrySource | null;
+    try {
+      source = await readEntry(record);
+    } catch (e) {
+      if (isBackupCancelledError(e)) throw e;
+      missing += 1;
+      skipped.push(label);
+      continue;
+    }
+    if (!source) {
+      missing += 1;
+      continue;
+    }
+    if (
+      source.size !== undefined &&
+      (!Number.isSafeInteger(source.size) || source.size < 0 || source.size > maxEntryBytes)
+    ) {
+      missing += 1;
+      skipped.push(label);
+      continue;
+    }
+    let measured = 0;
+    let crcState = 0xffffffff;
+    let unusable = false;
+    try {
+      for await (const chunk of source.open()) {
+        checkBackupToken(token);
+        measured += chunk.length;
+        if (measured > maxEntryBytes) {
+          unusable = true;
+          break;
+        }
+        crcState = updateCrc(crcState, chunk);
+      }
+    } catch (e) {
+      if (isBackupCancelledError(e)) throw e;
+      unusable = true;
+    }
+    if (unusable || (source.size !== undefined && source.size !== measured)) {
+      missing += 1;
+      skipped.push(label);
+      continue;
+    }
+    planned.push({
+      record,
+      storedName,
+      source,
+      size: measured,
+      crc: (crcState ^ 0xffffffff) >>> 0,
+    });
+  }
+
+  // The manifest lists every catalog record (included, missing, and
+  // skipped alike) so restore can cross-check the three sets.
+  const manifest: BackupManifest = {
+    format: BACKUP_FORMAT,
+    version: BACKUP_VERSION,
+    createdAt: createdAt.toISOString(),
+    files: effectiveCatalog.files.map((record) => ({
+      storedName: effectiveNameOf(record),
+      trashed: Boolean(record.deletedAt),
+    })),
+  };
+  const metadataEntries: Array<{ name: string; bytes: Uint8Array }> = [
+    { name: 'manifest.json', bytes: strToU8(JSON.stringify(manifest, null, 2)) },
+    { name: 'catalog.json', bytes: strToU8(serializeCatalog(effectiveCatalog)) },
+  ];
+  if (opts.tasks) {
+    metadataEntries.push({ name: 'tasks.json', bytes: strToU8(serializeTaskStore(opts.tasks)) });
+  }
+  for (const entry of metadataEntries) {
+    if (entry.bytes.length > maxMetadataBytes) {
+      throw new Error(tooLargeDetail(entry.name, entry.bytes.length, maxMetadataBytes));
+    }
+  }
+
+  // Archive preflight: with every entry measured, the finished size
+  // (local headers, data descriptors, central directory, end record)
+  // is known exactly before any file byte is written.
+  const localBytesOf = (nameLength: number, size: number): number => 30 + nameLength + size + 16;
+  let projectedArchive = 22;
+  let projectedTotal = 0;
+  let projectedCentral = 0;
+  for (const entry of planned) {
+    const nameLength = strToU8(`files/${entry.storedName}`).length;
+    projectedArchive += localBytesOf(nameLength, entry.size);
+    projectedTotal += entry.size;
+    projectedCentral += 46 + nameLength;
+  }
+  for (const entry of metadataEntries) {
+    const nameLength = strToU8(entry.name).length;
+    projectedArchive += localBytesOf(nameLength, entry.bytes.length);
+    projectedTotal += entry.bytes.length;
+    projectedCentral += 46 + nameLength;
+  }
+  projectedArchive += projectedCentral;
+  const projectedEntries = planned.length + metadataEntries.length;
+  if (projectedEntries > maxEntries) {
+    throw new Error(tooLargeDetail('entries', projectedEntries, maxEntries));
+  }
+  if (projectedCentral > maxCentralBytes) {
+    throw new Error(tooLargeDetail('central directory', projectedCentral, maxCentralBytes));
+  }
+  if (projectedTotal > maxTotalBytes) {
+    throw new Error(tooLargeDetail('total', projectedTotal, maxTotalBytes));
+  }
+  if (projectedArchive > maxArchiveBytes) {
+    throw new Error(tooLargeDetail('archive', projectedArchive, maxArchiveBytes));
+  }
+
+  const emitEntry = async (
+    name: string,
+    source: BackupEntrySource,
+    expectedSize: number,
+    expectedCrc: number,
+    label: string,
+  ): Promise<void> => {
+    checkBackupToken(token);
     const nameBytes = strToU8(name);
     if (nameBytes.length > 0xffff) throw new Error(BACKUP_TOO_LARGE_MESSAGE);
-
-    // A declared size is checked against the budgets before a single
-    // byte is read or written, and against the streamed total after.
-    if (source.size !== undefined) {
-      if (!Number.isSafeInteger(source.size) || source.size < 0) {
-        throw new Error(BACKUP_SIZE_CHANGED_MESSAGE);
-      }
-      assertWithinBudget(source.size, totalBytes, maxEntryBytes, maxTotalBytes);
-    }
 
     const localOffset = archiveBytes;
     if (localOffset > 0xfffffffe) throw new Error(BACKUP_TOO_LARGE_MESSAGE);
@@ -345,9 +539,9 @@ export async function writeBackupZip(
     await emit(localHeader(record));
     await emit(nameBytes);
 
-    // Single pass: budgets are enforced before each chunk reaches
-    // the sink, and size + CRC accumulate for the descriptor and
-    // the central header.
+    // Emit pass: the streamed size and CRC must agree with the
+    // measured ones, so a file changed between the passes (or while
+    // streaming) fails the export instead of producing a torn entry.
     let size = 0;
     let crcState = 0xffffffff;
     for await (const chunk of source.open()) {
@@ -358,10 +552,10 @@ export async function writeBackupZip(
       size += chunk.length;
       if (size > 0xfffffffe) throw new Error(BACKUP_TOO_LARGE_MESSAGE);
     }
-    if (source.size !== undefined && source.size !== size) {
-      throw new Error(BACKUP_SIZE_CHANGED_MESSAGE);
+    if (size !== expectedSize || ((crcState ^ 0xffffffff) >>> 0) !== expectedCrc) {
+      throw new Error(`محتوای فایل هنگام ساخت پشتیبان تغییر کرد: ${label}`);
     }
-    record.crc = (crcState ^ 0xffffffff) >>> 0;
+    record.crc = expectedCrc;
     record.size = size;
     await emit(dataDescriptor(record));
 
@@ -369,31 +563,17 @@ export async function writeBackupZip(
     centrals.push(record);
   };
 
-  const manifestFiles: BackupManifest['files'] = [];
-  let included = 0;
-  let missing = 0;
-  for (const record of catalog.files) {
-    const source = await readEntry(record);
-    if (!source) {
-      missing += 1;
-      continue;
-    }
-    const storedName = record.storedName ?? `${record.id}-file`;
-    await writeEntry(`files/${storedName}`, source);
-    manifestFiles.push({ storedName, trashed: Boolean(record.deletedAt) });
-    included += 1;
+  for (const entry of planned) {
+    await emitEntry(
+      `files/${entry.storedName}`,
+      entry.source,
+      entry.size,
+      entry.crc,
+      entry.record.name || entry.storedName,
+    );
   }
-
-  const manifest: BackupManifest = {
-    format: BACKUP_FORMAT,
-    version: BACKUP_VERSION,
-    createdAt: createdAt.toISOString(),
-    files: manifestFiles,
-  };
-  await writeEntry('manifest.json', byteChunkSource(strToU8(JSON.stringify(manifest, null, 2))));
-  await writeEntry('catalog.json', byteChunkSource(strToU8(serializeCatalog(catalog))));
-  if (opts.tasks) {
-    await writeEntry('tasks.json', byteChunkSource(strToU8(serializeTaskStore(opts.tasks))));
+  for (const entry of metadataEntries) {
+    await emitEntry(entry.name, byteChunkSource(entry.bytes), entry.bytes.length, crc32(entry.bytes), entry.name);
   }
 
   const cdOffset = archiveBytes;
@@ -414,7 +594,7 @@ export async function writeBackupZip(
   eocdView.setUint32(12, cdSize, true);
   eocdView.setUint32(16, cdOffset, true);
   await emit(eocd);
-  return { included, missing, archiveBytes };
+  return { included: planned.length, missing, skipped, archiveBytes };
 }
 
 function concatChunks(chunks: readonly Uint8Array[], total: number): Uint8Array {
@@ -429,14 +609,16 @@ function concatChunks(chunks: readonly Uint8Array[], total: number): Uint8Array 
 
 /**
  * Whole-archive form: build the backup ZIP in memory and return its
- * bytes. Delegates to `writeBackupZip` with a collecting sink, so
- * entries are still written chunk by chunk in a single pass.
+ * bytes. Delegates to `writeBackupZip` with a collecting sink under
+ * the same caps (the archive cap bounds the collected bytes), so
+ * entries are still measured and written chunk by chunk.
  */
 export async function buildBackupZip(
   catalog: Catalog,
   readBytes: (record: LibraryFile) => Promise<Uint8Array | null>,
   tasks?: TaskStore,
-): Promise<{ bytes: Uint8Array; included: number; missing: number }> {
+  opts: Omit<BackupWriteOptions, 'tasks'> = {},
+): Promise<{ bytes: Uint8Array; included: number; missing: number; skipped: string[] }> {
   const chunks: Uint8Array[] = [];
   let total = 0;
   const result = await writeBackupZip(
@@ -451,9 +633,14 @@ export async function buildBackupZip(
         total += chunk.length;
       },
     },
-    { tasks },
+    { ...opts, tasks },
   );
-  return { bytes: concatChunks(chunks, total), included: result.included, missing: result.missing };
+  return {
+    bytes: concatChunks(chunks, total),
+    included: result.included,
+    missing: result.missing,
+    skipped: result.skipped,
+  };
 }
 
 // --- range-based reader ----------------------------------------------------------

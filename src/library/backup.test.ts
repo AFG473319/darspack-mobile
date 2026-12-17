@@ -7,7 +7,10 @@ import {
   BACKUP_CANCELLED,
   BACKUP_FORMAT,
   MAX_BACKUP_BYTES,
+  MAX_BACKUP_CENTRAL_BYTES,
+  MAX_BACKUP_ENTRIES,
   MAX_BACKUP_ENTRY_BYTES,
+  MAX_BACKUP_METADATA_BYTES,
   MAX_BACKUP_TOTAL_BYTES,
   assertBackupEntriesWithinBudget,
   buildBackupZip,
@@ -43,6 +46,9 @@ describe('backup size budgets', () => {
     expect(MAX_BACKUP_BYTES).toBe(512 * 1024 * 1024);
     expect(MAX_BACKUP_ENTRY_BYTES).toBe(512 * 1024 * 1024);
     expect(MAX_BACKUP_TOTAL_BYTES).toBe(1024 * 1024 * 1024);
+    expect(MAX_BACKUP_METADATA_BYTES).toBe(32 * 1024 * 1024);
+    expect(MAX_BACKUP_CENTRAL_BYTES).toBe(16 * 1024 * 1024);
+    expect(MAX_BACKUP_ENTRIES).toBe(0xfffe);
   });
 
   it('accepts entries within the caps', () => {
@@ -223,9 +229,11 @@ describe('writeBackupZip', () => {
       { tasks: { tasks: [], nextId: 1 }, chunkBytes: 3 },
     );
     expect(result).toMatchObject({ included: 2, missing: 1 });
+    expect(result.skipped).toEqual([]);
     expect(result.archiveBytes).toBe(collected.total());
-    // Each file entry is opened once: header, bytes, descriptor.
-    expect(counter.opens).toBe(2);
+    // Each file entry is opened twice: a measuring pass, then the
+    // emit pass whose streamed CRC must agree with the measured one.
+    expect(counter.opens).toBe(4);
 
     const parsed = parseBackupZip(collected.bytes());
     expect(parsed.files.get('1-a.txt')).toEqual(strToU8('aabb'));
@@ -234,18 +242,22 @@ describe('writeBackupZip', () => {
     expect(parsed.tasks).toEqual({ tasks: [], nextId: 1 });
   });
 
-  it('enforces the per-entry budget while measuring, before writing the entry', async () => {
+  it('skips an entry over the per-entry budget, named, instead of aborting', async () => {
     const catalog: Catalog = { nextId: 2, files: [record(1)] };
     const collected = collectingSink();
-    await expect(
-      writeBackupZip(
-        catalog,
-        async () => countedSource([strToU8('ab'), strToU8('cde')], { opens: 0 }),
-        collected.sink,
-        { maxEntryBytes: 4 },
-      ),
-    ).rejects.toThrow();
-    expect(collected.total()).toBe(0);
+    const result = await writeBackupZip(
+      catalog,
+      async () => countedSource([strToU8('ab'), strToU8('cde')], { opens: 0 }),
+      collected.sink,
+      { maxEntryBytes: 4 },
+    );
+    expect(result.included).toBe(0);
+    expect(result.missing).toBe(1);
+    expect(result.skipped).toEqual(['file-1.txt']);
+    // The archive still opens; the skipped record counts as missing.
+    const parsed = parseBackupZip(collected.bytes());
+    expect(parsed.missing).toBe(1);
+    expect(parsed.files.size).toBe(0);
   });
 
   it('enforces the summed budget across entries', async () => {
@@ -277,7 +289,7 @@ describe('writeBackupZip', () => {
     );
   });
 
-  it('rejects an entry whose bytes contradict its declared size', async () => {
+  it('skips an entry whose bytes contradict its declared size', async () => {
     const catalog: Catalog = { nextId: 2, files: [record(1)] };
     const lying: BackupEntrySource = {
       size: 3,
@@ -285,9 +297,9 @@ describe('writeBackupZip', () => {
         yield strToU8('ab');
       },
     };
-    await expect(
-      writeBackupZip(catalog, async () => lying, collectingSink().sink),
-    ).rejects.toThrow();
+    const first = await writeBackupZip(catalog, async () => lying, collectingSink().sink);
+    expect(first.included).toBe(0);
+    expect(first.skipped).toEqual(['file-1.txt']);
 
     const growing: BackupEntrySource = {
       size: 2,
@@ -295,9 +307,90 @@ describe('writeBackupZip', () => {
         yield strToU8('abcde');
       },
     };
+    const second = await writeBackupZip(catalog, async () => growing, collectingSink().sink);
+    expect(second.included).toBe(0);
+    expect(second.skipped).toEqual(['file-1.txt']);
+  });
+
+  it('skips an unreadable entry and still exports the rest', async () => {
+    const catalog: Catalog = {
+      nextId: 4,
+      files: [
+        record(1, { storedName: '1-a.txt', name: 'سالن.txt' }),
+        record(2, { storedName: '2-b.txt', name: 'خراب.txt' }),
+        record(3, { storedName: '3-c.txt', name: 'نیمه‌خوانده.txt' }),
+      ],
+    };
+    const collected = collectingSink();
+    const result = await writeBackupZip(
+      catalog,
+      async (r) => {
+        if (r.id === 1) return countedSource([strToU8('ok')], { opens: 0 });
+        if (r.id === 2) throw new Error('read failed');
+        return {
+          async *open(): AsyncIterable<Uint8Array> {
+            yield strToU8('part');
+            throw new Error('read failed midway');
+          },
+        };
+      },
+      collected.sink,
+    );
+    expect(result.included).toBe(1);
+    expect(result.missing).toBe(2);
+    expect(result.skipped).toEqual(['خراب.txt', 'نیمه‌خوانده.txt']);
+    const parsed = parseBackupZip(collected.bytes());
+    expect(parsed.files.get('1-a.txt')).toEqual(strToU8('ok'));
+    expect(parsed.missing).toBe(2);
+  });
+
+  it('fails preflight on an over-cap metadata entry before writing any bytes', async () => {
+    const catalog: Catalog = {
+      nextId: 2,
+      files: [record(1, { note: 'x'.repeat(5000) })],
+    };
+    const collected = collectingSink();
     await expect(
-      writeBackupZip(catalog, async () => growing, collectingSink().sink),
-    ).rejects.toThrow();
+      writeBackupZip(catalog, async () => countedSource([strToU8('data')], { opens: 0 }), collected.sink, {
+        maxMetadataBytes: 1000,
+      }),
+    ).rejects.toThrow(/catalog\.json/);
+    expect(collected.total()).toBe(0);
+  });
+
+  it('fails preflight on central-directory and entry-count overage before writing bytes', async () => {
+    const catalog: Catalog = {
+      nextId: 3,
+      files: [record(1, { storedName: '1-a.txt' }), record(2, { storedName: '2-b.txt' })],
+    };
+    const read = async () => countedSource([strToU8('data')], { opens: 0 });
+    const centralSink = collectingSink();
+    await expect(
+      writeBackupZip(catalog, read, centralSink.sink, { maxCentralBytes: 10 }),
+    ).rejects.toThrow(/central directory/);
+    expect(centralSink.total()).toBe(0);
+
+    const countSink = collectingSink();
+    // Two files plus manifest and catalog make four entries.
+    await expect(writeBackupZip(catalog, read, countSink.sink, { maxEntries: 3 })).rejects.toThrow(
+      /entries/,
+    );
+    expect(countSink.total()).toBe(0);
+  });
+
+  it('fails the export when an entry changes between measuring and emitting', async () => {
+    const catalog: Catalog = { nextId: 2, files: [record(1, { name: 'متغیر.txt' })] };
+    let opens = 0;
+    const changing: BackupEntrySource = {
+      size: 4,
+      async *open(): AsyncIterable<Uint8Array> {
+        opens += 1;
+        yield strToU8(opens === 1 ? 'aaaa' : 'bbbb');
+      },
+    };
+    await expect(
+      writeBackupZip(catalog, async () => changing, collectingSink().sink),
+    ).rejects.toThrow(/متغیر\.txt/);
   });
 
   it('fails instead of exceeding the finished-archive budget, overhead included', async () => {
