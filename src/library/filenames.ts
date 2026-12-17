@@ -6,10 +6,26 @@
  * two imports of the same name can never overwrite each other on disk.
  */
 
-const ILLEGAL_RE = /[/\\:*?"<>|\u0000-\u001F\u007F]/g;
+const ILLEGAL_RE = /[/\\:*?"<>|\u0000-\u001F\u007F-\u009F\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/g;
+// C0/C1 controls plus the bidi controls and isolates: a name carrying
+// any of these can render misleadingly (reordered or hidden text), so
+// intake names never keep them. ZWNJ is ordinary Persian text and stays.
+const NAME_CONTROL_RE = /[\u0000-\u001F\u007F-\u009F\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/g;
 const MAX_STORED_NAME = 140;
-/** Largest stored file name in UTF-8 bytes (the common 255-byte file name limit). */
-export const MAX_STORED_NAME_BYTES = 255;
+/** Largest file name in UTF-8 bytes (the common 255-byte file name limit). */
+export const MAX_FILE_NAME_BYTES = 255;
+/**
+ * Largest generated stored name in UTF-8 bytes. Stored below the
+ * file name limit so the in-progress sibling every copy writes
+ * first (`.darspack-partial-<stamp>-<n>`, up to 35 bytes) still fits
+ * the limit for a longest-possible stored name.
+ */
+export const MAX_STORED_NAME_BYTES = MAX_FILE_NAME_BYTES - 35;
+
+/** Remove C0/C1 control and bidi-control characters from a name. */
+export function stripNameControls(text: string): string {
+  return text.replace(NAME_CONTROL_RE, '');
+}
 
 /** UTF-8 byte length of `text`, counted per code point. */
 export function utf8ByteLength(text: string): number {
@@ -25,7 +41,7 @@ export function utf8ByteLength(text: string): number {
  * The longest prefix of `text` fitting `maxBytes` UTF-8 bytes, cut on a
  * whole-character boundary so no multi-byte character is split.
  */
-function truncateToUtf8Bytes(text: string, maxBytes: number): string {
+export function truncateToUtf8Bytes(text: string, maxBytes: number): string {
   if (maxBytes <= 0) return '';
   let bytes = 0;
   let end = 0;
@@ -57,7 +73,7 @@ function capFileNameBytes(name: string, maxBytes: number): string {
 export function baseName(name: string): string {
   const trimmed = name.trim().replace(/\/+$/, '');
   const parts = trimmed.split(/[/\\]/);
-  return parts[parts.length - 1] ?? trimmed;
+  return stripNameControls(parts[parts.length - 1] ?? trimmed);
 }
 
 /** Percent-decode a URI name component; undecodable text stays as-is. */
@@ -79,7 +95,7 @@ export function nameFromUri(uri: string): string {
   const path = uri.trim().replace(/[?#].*$/, '').replace(/\/+$/, '');
   const segment = path.split('/').pop() ?? '';
   const decoded = decodeUriComponent(segment);
-  return decoded.includes('/') || decoded.includes('\\') ? baseName(decoded) : decoded;
+  return stripNameControls(decoded.includes('/') || decoded.includes('\\') ? baseName(decoded) : decoded);
 }
 
 /**
@@ -127,11 +143,14 @@ export function shareIntakeName(
 
 /**
  * Canonical name stored on a new record (picked, shared, or synced-in
- * file): the last path component of the source name, untouched beyond
- * that — spaces, dots, parentheses and ZWNJ all survive.
+ * file): the last path component of the source name, with control
+ * and bidi-control characters removed and the length capped at the
+ * file name byte limit — spaces, dots, parentheses and ZWNJ survive.
  */
 export function recordNameFrom(name: string): string {
-  return baseName(name) || 'فایل';
+  const clean = stripNameControls(baseName(name)).trim();
+  if (!clean) return 'فایل';
+  return capFileNameBytes(clean, MAX_FILE_NAME_BYTES);
 }
 
 /**
@@ -191,7 +210,7 @@ export function sanitizeFileName(name: string): string {
   // The character cap above is not enough on its own: multi-byte
   // characters (Persian letters are two UTF-8 bytes each) can push a
   // 140-character name past the 255-byte file name limit.
-  return capFileNameBytes(clean, MAX_STORED_NAME_BYTES);
+  return capFileNameBytes(clean, MAX_FILE_NAME_BYTES);
 }
 
 /**
@@ -273,12 +292,14 @@ export function mimeTypeOf(name: string): string {
  * caller's `exists` check.
  */
 export function uniqueExportName(name: string, exists: (candidate: string) => boolean): string {
-  if (!exists(name)) return name;
+  if (!exists(name) && utf8ByteLength(name) <= MAX_FILE_NAME_BYTES) return name;
   const dot = name.lastIndexOf('.');
   const stem = dot > 0 ? name.slice(0, dot) : name;
   const ext = dot > 0 ? name.slice(dot) : '';
   for (let n = 2; ; n += 1) {
-    const candidate = `${stem} (${n})${ext}`;
+    // The suffix must never push a longest-possible name past the
+    // file name limit, or saving that copy would fail outright.
+    const candidate = capFileNameBytes(`${stem} (${n})${ext}`, MAX_FILE_NAME_BYTES);
     if (!exists(candidate)) return candidate;
   }
 }
@@ -347,5 +368,5 @@ export function exportFileName(record: {
     extensionOf(original) ||
     extensionOf(record.name) ||
     extensionOf(record.storedName ?? '');
-  return capFileNameBytes(ensureExtension(sanitizeFileName(original), ext), MAX_STORED_NAME_BYTES);
+  return capFileNameBytes(ensureExtension(sanitizeFileName(original), ext), MAX_FILE_NAME_BYTES);
 }
