@@ -1732,7 +1732,7 @@ export async function uploadLocalFileFromSource(
     };
     // A streamed body is single-use: it cannot be replayed for the
     // query-PIN fallback, so this attempt never retries.
-    return postUploadBody(baseUrl, pin, args, body, opts, false);
+    return postUploadBody(baseUrl, pin, args, body, opts);
   }
 
   const chunks: Uint8Array[] = [];

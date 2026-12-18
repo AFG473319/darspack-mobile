@@ -728,7 +728,10 @@ export async function migrateLibrary(
   let ownHandle: LibraryOperationHandle | null = null;
   if (activeKind === null) {
     ownHandle = acquireLibraryOperation('migration');
-  } else if (activeKind !== 'migration') {
+  } else if (activeKind !== 'migration' && activeKind !== 'ai') {
+    // An assistant run already holds the registry exclusively, so
+    // its moveLibrary tool may migrate under that hold; every other
+    // running operation refuses the migration outright.
     throw new Error('انتقال کتابخانه در حال انجام است.');
   }
   const registryToken = ownHandle?.token ?? activeLibraryOperationToken();

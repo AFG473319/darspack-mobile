@@ -40,7 +40,13 @@ import {
   loadSweepHold,
   setSweepHold,
 } from './library/catalogBoot';
-import { isLibraryOperationActive } from './library/libraryOperationLock';
+import {
+  acquireLibraryOperation,
+  cancelLibraryOperation,
+  isLibraryOperationActive,
+  releaseLibraryOperation,
+  type LibraryOperationHandle,
+} from './library/libraryOperationLock';
 import type { Catalog } from './library/catalog';
 import { todayDateKey } from './core/jalali';
 import { loadTaskStoreDetailed, saveTaskStore } from './planner/tasksStorage';
@@ -1099,6 +1105,10 @@ function AppShell(): JSX.Element {
       );
       return { added: [], notAdded: [...sources], cancelled: false, blocked: true };
     }
+    const importOperation = acquireLibraryOperation('import');
+    if (!importOperation) {
+      return { added: [], notAdded: [...sources], cancelled: false, blocked: true };
+    }
     importingRef.current = true;
     const token = { cancelled: false };
     importTokenRef.current = token;
@@ -1903,16 +1913,15 @@ function AppShell(): JSX.Element {
   const currentNotice: NoticeRequest | null = noticeQueue[0] ?? null;
 
   const answerDownloadsConfirm = (allowed: boolean): void => {
-    downloadsConfirmResolveRef.current?.(allowed);
-    downloadsConfirmResolveRef.current = null;
-    setDownloadsConfirmOpen(false);
+    answerHeadPrompt(downloadsConfirmQueueRef.current, allowed);
+    pumpDownloadsConfirmQueue();
   };
 
   /** One-time explanation before the system folder picker opens. */
-  const confirmPickDownloadsFolder = (): Promise<boolean> =>
+  const confirmPickDownloadsFolder = (chatId: string | null = null): Promise<boolean> =>
     new Promise((resolve) => {
-      downloadsConfirmResolveRef.current = resolve;
-      setDownloadsConfirmOpen(true);
+      enqueuePrompt(downloadsConfirmQueueRef.current, { chatId, resolve });
+      pumpDownloadsConfirmQueue();
     });
 
   /** One-time explanation before the system folder picker opens for backups. */
@@ -2105,6 +2114,15 @@ function AppShell(): JSX.Element {
   };
 
   const handleExportBackup = (): void => {
+    if (isLibraryWorkActive()) {
+      libraryBusyAlert('ساخت پشتیبان');
+      return;
+    }
+    const exportOperation = acquireLibraryOperation('backup-export');
+    if (!exportOperation) {
+      libraryBusyAlert('ساخت پشتیبان');
+      return;
+    }
     setLibraryBusy('در حال ساخت پشتیبان…');
     runExportBackup()
       .then(({ fileName, included, missing, taskCount }) => {
@@ -2128,7 +2146,10 @@ function AppShell(): JSX.Element {
           Alert.alert('ساخت پشتیبان', `ساخت پشتیبان ناموفق بود.\n\n${message.slice(0, 200)}`);
         }
       })
-      .finally(() => setLibraryBusy(null));
+      .finally(() => {
+        releaseLibraryOperation(exportOperation);
+        setLibraryBusy(null);
+      });
   };
 
   /** Restore core shared by the settings button and the AI tools. */
@@ -2138,7 +2159,7 @@ function AppShell(): JSX.Element {
   ): Promise<{ restored: number; failed: number; restoredTasks: number; cancelled: boolean }> => {
     const entryNames = new Set(opened.entries.map((entry) => entry.name));
     const restored: LibraryFile[] = [];
-    let failed = opened.missing;
+    let failed = opened.missing + opened.droppedRecords + opened.droppedTasks;
     let cancelled = false;
     for (const record of opened.catalog.files) {
       if (token.cancelled) {
@@ -2200,6 +2221,15 @@ function AppShell(): JSX.Element {
     pickBackupFile()
       .then(async (picked) => {
         if (!picked) return;
+        if (isLibraryWorkActive()) {
+          libraryBusyAlert('بازیابی پشتیبان');
+          return;
+        }
+        const restoreOperation = acquireLibraryOperation('backup-restore');
+        if (!restoreOperation) {
+          libraryBusyAlert('بازیابی پشتیبان');
+          return;
+        }
         setLibraryBusy('در حال بازیابی پشتیبان…');
         const token = { cancelled: false };
         operationTokenRef.current = token;
@@ -2227,6 +2257,7 @@ function AppShell(): JSX.Element {
           const message = e instanceof Error ? e.message : String(e);
           Alert.alert('بازیابی پشتیبان', `بازیابی ناموفق بود.\n\n${message.slice(0, 200)}`);
         } finally {
+          releaseLibraryOperation(restoreOperation);
           if (operationTokenRef.current === token) operationTokenRef.current = null;
           setBusyCancellable(false);
           setLibraryBusy(null);
@@ -2324,6 +2355,11 @@ function AppShell(): JSX.Element {
     pickBackupFile()
       .then(async (picked) => {
         if (!picked) return;
+        const restoreOperation = acquireLibraryOperation('backup-restore');
+        if (!restoreOperation) {
+          libraryBusyAlert('بازیابی پشتیبان');
+          return;
+        }
         setLibraryBusy('در حال بازیابی پشتیبان…');
         const token = { cancelled: false };
         operationTokenRef.current = token;
@@ -2391,6 +2427,7 @@ function AppShell(): JSX.Element {
           const message = e instanceof Error ? e.message : String(e);
           Alert.alert('بازیابی پشتیبان', `بازیابی ناموفق بود.\n\n${message.slice(0, 200)}`);
         } finally {
+          releaseLibraryOperation(restoreOperation);
           if (operationTokenRef.current === token) operationTokenRef.current = null;
           setBusyCancellable(false);
           setLibraryBusy(null);
@@ -2436,6 +2473,7 @@ function AppShell(): JSX.Element {
 
   const handleCancelSync = (): void => {
     if (syncTokenRef.current) syncTokenRef.current.cancelled = true;
+    cancelLibraryOperation('sync');
     syncAbortRef.current?.abort();
   };
 
@@ -2446,6 +2484,10 @@ function AppShell(): JSX.Element {
   ): Promise<SyncResult> => {
     if (isMigratingLibrary()) {
       throw new Error('انتقال کتابخانه در حال انجام است؛ کمی صبر کنید.');
+    }
+    const syncOperation = acquireLibraryOperation('sync');
+    if (!syncOperation) {
+      throw new Error('کار دیگری روی کتابخانه در حال انجام است؛ هم‌زمان‌سازی شروع نشد.');
     }
     const token = { cancelled: false };
     const controller = new AbortController();
@@ -2696,6 +2738,7 @@ function AppShell(): JSX.Element {
       }
       if (syncTokenRef.current === token) syncTokenRef.current = null;
       if (syncAbortRef.current === controller) syncAbortRef.current = null;
+      releaseLibraryOperation(syncOperation);
     }
     sweepOrphansIfIdle();
     return result;
@@ -2875,6 +2918,7 @@ function AppShell(): JSX.Element {
 
   const stopAiRun = (chatId: string): void => {
     flushAiStreaming(chatId);
+    cancelLibraryOperation('ai');
     aiRunsRef.current.get(chatId)?.controller.abort();
     dropQueuedAiPromptsForChat(chatId);
     clearPendingSyncForChat(chatId);
@@ -2894,6 +2938,10 @@ function AppShell(): JSX.Element {
     attachments: readonly PickedSource[],
   ): Promise<void> => {
     if (aiRunsRef.current.has(chatId)) throw new Error('دستیار برای این گفتگو در حال انجام است.');
+    const aiOperation: LibraryOperationHandle | null = acquireLibraryOperation('ai');
+    if (!aiOperation) {
+      throw new Error('کار دیگری روی کتابخانه در حال انجام است؛ دستیار شروع نشد.');
+    }
     const controller = new AbortController();
     aiRunsRef.current.set(chatId, { controller });
     discardAiStreaming(chatId);
@@ -2972,6 +3020,7 @@ function AppShell(): JSX.Element {
       history = aiChatsRef.current.find((c) => c.id === chatId)?.messages ?? [];
       tier = chatNow.tier ?? aiSettings.defaultTier;
     } catch (e) {
+      releaseLibraryOperation(aiOperation);
       aiRunsRef.current.delete(chatId);
       discardAiStreaming(chatId);
       setAiRunningByChat((prev) => ({ ...prev, [chatId]: false }));
@@ -3086,6 +3135,7 @@ function AppShell(): JSX.Element {
       ]);
       stopReason = 'error';
     } finally {
+      releaseLibraryOperation(aiOperation);
       flushAiStreaming(chatId);
       discardAiStreaming(chatId);
       if (stopReason === 'cancelled' || stopReason === 'error') clearPendingSyncForChat(chatId);
@@ -3137,43 +3187,45 @@ function AppShell(): JSX.Element {
     trashFile: async (id, signal) => {
       assertNotAborted(signal);
       const file = catalogStore.getSnapshot().files.find((f) => f.id === id);
-      if (!file) return;
-      await moveRecordFile(file, true);
+      if (!file || file.deletedAt) return;
       catalogStore.updateFile(id, (f) => ({ ...f, deletedAt: new Date().toISOString() }));
+      assertNotAborted(signal);
+      await moveRecordFile(file, true);
     },
     restoreFile: async (id, signal) => {
       assertNotAborted(signal);
       const file = catalogStore.getSnapshot().files.find((f) => f.id === id);
-      if (!file) return;
-      await moveRecordFile(file, false);
+      if (!file || !file.deletedAt) return;
       catalogStore.updateFile(id, (f) => ({ ...f, deletedAt: null }));
+      assertNotAborted(signal);
+      await moveRecordFile(file, false);
     },
     eraseFile: async (id, signal) => {
       assertNotAborted(signal);
       const file = catalogStore.getSnapshot().files.find((f) => f.id === id);
-      if (file) await eraseRecordFile(file);
+      if (!file) return;
       catalogStore.mutateFiles((files) => files.filter((f) => f.id !== id));
+      assertNotAborted(signal);
+      await eraseRecordFile(file);
     },
     eraseAllTrash: async (signal) => {
       assertNotAborted(signal);
       const targets = catalogRef.current.files.filter((f) => f.deletedAt);
+      if (targets.length === 0) return 0;
+      const targetIds = new Set(targets.map((file) => file.id));
+      catalogStore.mutateFiles((files) => files.filter((f) => !targetIds.has(f.id)));
+      assertNotAborted(signal);
       const results = await Promise.allSettled(
         targets.map(async (file) => {
           await eraseRecordFile(file);
           return file.id;
         }),
       );
-      const succeeded = new Set<number>();
-      results.forEach((result) => {
-        if (result.status === 'fulfilled') succeeded.add(result.value);
-      });
-      if (succeeded.size > 0) {
-        catalogStore.mutateFiles((files) => files.filter((f) => !succeeded.has(f.id)));
-      }
-      if (succeeded.size < targets.length) {
+      const succeeded = results.filter((result) => result.status === 'fulfilled').length;
+      if (succeeded < targets.length) {
         throw new Error('حذف قطعی بعضی فایل‌های سطل زباله ناموفق بود.');
       }
-      return succeeded.size;
+      return succeeded;
     },
     importSources: (sources, signal) => importSourcesForAi(sources, signal),
     openFile: async (file, signal) => {
@@ -3364,6 +3416,7 @@ function AppShell(): JSX.Element {
         if (destination === 'internal') {
           if (!libraryUri) return { location: 'internal' };
           await migrateLibrary(catalogRef.current.files, null, {
+            token: tokenFromSignal(signal),
             persistNewRoot: async () => {
               const ok = await saveLibraryUri(null);
               if (!ok) throw new Error('ذخیرهٔ پوشهٔ کتابخانه ناموفق بود.');
@@ -3377,6 +3430,7 @@ function AppShell(): JSX.Element {
         assertNotAborted(signal);
         if (!dir) throw new Error('انتخاب پوشه لغو شد.');
         await migrateLibrary(catalogRef.current.files, dir.uri, {
+          token: tokenFromSignal(signal),
           persistNewRoot: async () => {
             const ok = await saveLibraryUri(dir.uri);
             if (!ok) throw new Error('ذخیرهٔ پوشهٔ کتابخانه ناموفق بود.');

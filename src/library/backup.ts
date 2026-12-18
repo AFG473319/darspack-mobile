@@ -1255,14 +1255,18 @@ export async function openBackup(
   if (!catalogInfo) {
     throw new Error('فهرست کتابخانه داخل پشتیبان پیدا نشد.');
   }
-  const catalog = parseBackupCatalog(
+  const parsedCatalog = parseBackupCatalog(
     strFromU8(await extractMetadataEntry(reader, catalogInfo, resolved)),
   );
+  const catalog = parsedCatalog.catalog;
+  const droppedRecords = parsedCatalog.droppedRecords;
 
   const tasksInfo = byName.get('tasks.json');
-  const tasks = tasksInfo
+  const parsedTasks = tasksInfo
     ? parseBackupTasks(strFromU8(await extractMetadataEntry(reader, tasksInfo, resolved)))
     : null;
+  const tasks = parsedTasks ? parsedTasks.store : null;
+  const droppedTasks = parsedTasks ? parsedTasks.droppedTasks : 0;
 
   let missing = 0;
   for (const record of catalog.files) {
@@ -1277,6 +1281,8 @@ export async function openBackup(
     catalog,
     tasks,
     missing,
+    droppedRecords,
+    droppedTasks,
     manifest,
     entries,
     extractEntry: (info, sink, token) =>
@@ -1420,6 +1426,7 @@ export function parseBackupZip(bytes: Uint8Array): ParsedBackup {
     hasZip64LocatorGap,
     maxEntryBytes: MAX_BACKUP_ENTRY_BYTES,
     maxTotalBytes: MAX_BACKUP_TOTAL_BYTES,
+    maxEntries: MAX_BACKUP_ENTRIES,
   });
   const ranges: BackupEntryRange[] = [];
   for (const info of infos) {
@@ -1455,7 +1462,9 @@ export function parseBackupZip(bytes: Uint8Array): ParsedBackup {
   if (!catalogInfo) {
     throw new Error('فهرست کتابخانه داخل پشتیبان پیدا نشد.');
   }
-  const catalog = parseBackupCatalog(strFromU8(collectMetadataEntrySync(bytes, catalogInfo)));
+  const parsedCatalog = parseBackupCatalog(strFromU8(collectMetadataEntrySync(bytes, catalogInfo)));
+  const catalog = parsedCatalog.catalog;
+  const droppedRecords = parsedCatalog.droppedRecords;
 
   const files = new Map<string, Uint8Array>();
   let missing = 0;
@@ -1470,8 +1479,10 @@ export function parseBackupZip(bytes: Uint8Array): ParsedBackup {
   }
 
   const tasksInfo = byName.get('tasks.json');
-  const tasks = tasksInfo
+  const parsedTasks = tasksInfo
     ? parseBackupTasks(strFromU8(collectMetadataEntrySync(bytes, tasksInfo)))
     : null;
-  return { catalog, files, missing, tasks };
+  const tasks = parsedTasks ? parsedTasks.store : null;
+  const droppedTasks = parsedTasks ? parsedTasks.droppedTasks : 0;
+  return { catalog, files, missing, droppedRecords, droppedTasks, tasks };
 }
