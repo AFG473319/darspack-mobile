@@ -227,7 +227,12 @@ export interface ParsedBackup {
   catalog: Catalog;
   /** storedName → bytes, for every file entry present in the ZIP. */
   files: Map<string, Uint8Array>;
+  /** Catalog records with no `files/…` entry in the archive. */
   missing: number;
+  /** Catalog entries dropped by tolerant parsing (see OpenBackup). */
+  droppedRecords: number;
+  /** Task entries dropped by tolerant parsing. */
+  droppedTasks: number;
   /** Planner tasks carried by the backup, or null when it has none. */
   tasks: TaskStore | null;
 }
@@ -649,6 +654,11 @@ export async function buildBackupZip(
 export interface BackupRangeReader {
   readonly size: number;
   read(offset: number, length: number): Promise<Uint8Array> | Uint8Array;
+  /**
+   * Measure the archive by reading it, for providers that report a
+   * size of 0 for non-empty files. Consulted only when `size` is 0.
+   */
+  probeSize?: () => Promise<number>;
 }
 
 /** A range reader over bytes already in memory. */
@@ -670,6 +680,7 @@ export interface BackupOpenOptions {
   maxTotalBytes?: number;
   maxMetadataBytes?: number;
   maxCentralBytes?: number;
+  maxEntries?: number;
 }
 
 interface ResolvedOpenOptions {
@@ -680,6 +691,7 @@ interface ResolvedOpenOptions {
   maxTotalBytes: number;
   maxMetadataBytes: number;
   maxCentralBytes: number;
+  maxEntries: number;
 }
 
 function resolveOpenOptions(opts: BackupOpenOptions): ResolvedOpenOptions {
@@ -691,6 +703,7 @@ function resolveOpenOptions(opts: BackupOpenOptions): ResolvedOpenOptions {
     maxTotalBytes: resolveCap(opts.maxTotalBytes, MAX_BACKUP_TOTAL_BYTES),
     maxMetadataBytes: resolveCap(opts.maxMetadataBytes, MAX_BACKUP_METADATA_BYTES),
     maxCentralBytes: resolveCap(opts.maxCentralBytes, MAX_BACKUP_CENTRAL_BYTES),
+    maxEntries: Math.trunc(resolveCap(opts.maxEntries, MAX_BACKUP_ENTRIES)),
   };
 }
 
@@ -698,7 +711,16 @@ function resolveOpenOptions(opts: BackupOpenOptions): ResolvedOpenOptions {
 export interface OpenBackup {
   catalog: Catalog;
   tasks: TaskStore | null;
+  /** Catalog records with no `files/…` entry in the archive. */
   missing: number;
+  /**
+   * Catalog entries dropped by tolerant parsing (malformed records
+   * that never reached the catalog). Restore accounting should count
+   * these as failures alongside `missing`.
+   */
+  droppedRecords: number;
+  /** Task entries dropped by tolerant parsing. */
+  droppedTasks: number;
   manifest: BackupManifest;
   entries: readonly ZipEntryInfo[];
   extractEntry(
@@ -787,16 +809,43 @@ function parseBackupManifest(text: string): BackupManifest {
   return raw as unknown as BackupManifest;
 }
 
-/** Parse the catalog inside a backup; a corrupt catalog is fatal, never an empty library. */
-function parseBackupCatalog(text: string): Catalog {
+/**
+ * Parse the catalog inside a backup; a corrupt catalog is fatal,
+ * never an empty library. Records dropped by tolerant parsing are
+ * counted (raw entries minus parsed records) so restore can surface
+ * them as failures instead of silently restoring fewer files. Two
+ * raw records claiming the same stored name are fatal: repairing the
+ * second onto a generated name would point it at bytes that are not
+ * in the archive while the shared entry belongs to the first.
+ */
+function parseBackupCatalog(text: string): { catalog: Catalog; droppedRecords: number } {
   if (!text.trim()) throw new Error(BACKUP_UNREADABLE_MESSAGE);
   const detailed = parseCatalogDetailed(text);
   if (detailed.corrupt) throw new Error(BACKUP_UNREADABLE_MESSAGE);
-  return detailed.catalog;
+  let droppedRecords = 0;
+  try {
+    const raw = JSON.parse(text) as unknown;
+    if (isRecordValue(raw) && Array.isArray(raw.files)) {
+      droppedRecords = Math.max(0, raw.files.length - detailed.catalog.files.length);
+      const seen = new Set<string>();
+      for (const entry of raw.files as unknown[]) {
+        if (!isRecordValue(entry)) continue;
+        const storedName = entry.storedName;
+        if (typeof storedName === 'string' && storedName) {
+          if (seen.has(storedName)) throw new Error(BACKUP_UNREADABLE_MESSAGE);
+          seen.add(storedName);
+        }
+      }
+    }
+  } catch (e) {
+    if (e instanceof Error && e.message === BACKUP_UNREADABLE_MESSAGE) throw e;
+    // JSON.parse cannot fail here: the catalog parser already read it.
+  }
+  return { catalog: detailed.catalog, droppedRecords };
 }
 
 /** Parse the task store inside a backup; a corrupt store is fatal, never an empty one. */
-function parseBackupTasks(text: string): TaskStore {
+function parseBackupTasks(text: string): { store: TaskStore; droppedTasks: number } {
   let raw: unknown;
   try {
     raw = JSON.parse(text) as unknown;
@@ -804,7 +853,49 @@ function parseBackupTasks(text: string): TaskStore {
     throw new Error(BACKUP_UNREADABLE_MESSAGE);
   }
   if (!isRecordValue(raw) || !Array.isArray(raw.tasks)) throw new Error(BACKUP_UNREADABLE_MESSAGE);
-  return parseTaskStore(text);
+  const store = parseTaskStore(text);
+  return { store, droppedTasks: Math.max(0, raw.tasks.length - store.tasks.length) };
+}
+
+/**
+ * Cross-check the three name sets of an opened backup: the manifest,
+ * the catalog, and the `files/…` entries. Every manifest name must
+ * be a catalog record with a matching trashed flag, every file entry
+ * must be listed in the manifest, and a catalog record absent from
+ * the manifest must be one of the counted missing entries (older
+ * manifests list only the files they carry). Returns the missing
+ * count: catalog records with no entry in the archive.
+ */
+function crossCheckBackupSets(
+  manifest: BackupManifest,
+  catalog: Catalog,
+  entryNames: ReadonlySet<string>,
+): number {
+  const byStoredName = new Map<string, LibraryFile>();
+  for (const record of catalog.files) {
+    const storedName = record.storedName ?? `${record.id}-file`;
+    if (byStoredName.has(storedName)) throw new Error(BACKUP_UNREADABLE_MESSAGE);
+    byStoredName.set(storedName, record);
+  }
+  const manifestNames = new Set<string>();
+  for (const file of manifest.files) {
+    manifestNames.add(file.storedName);
+    const record = byStoredName.get(file.storedName);
+    if (!record || Boolean(record.deletedAt) !== file.trashed) {
+      throw new Error(BACKUP_UNREADABLE_MESSAGE);
+    }
+  }
+  for (const name of entryNames) {
+    if (!name.startsWith('files/')) continue;
+    if (!manifestNames.has(name.slice('files/'.length))) {
+      throw new Error(BACKUP_UNREADABLE_MESSAGE);
+    }
+  }
+  let missing = 0;
+  for (const storedName of byStoredName.keys()) {
+    if (!entryNames.has(`files/${storedName}`)) missing += 1;
+  }
+  return missing;
 }
 
 /**
@@ -826,8 +917,12 @@ function validateBackupEntries(
     hasZip64LocatorGap: boolean;
     maxEntryBytes: number;
     maxTotalBytes: number;
+    maxEntries: number;
   },
 ): void {
+  if (entries.length > opts.maxEntries) {
+    throw new Error(tooLargeDetail('entries', entries.length, opts.maxEntries));
+  }
   if (opts.totalEntries !== entries.length) throw new Error(BACKUP_UNREADABLE_MESSAGE);
   if (opts.eocdOffset !== undefined) {
     const cdEnd = opts.cdOffset + opts.cdSize;
@@ -856,6 +951,7 @@ function validateBackupEntries(
       if (code <= 0x1f || code === 0x7f) throw new Error(BACKUP_UNREADABLE_MESSAGE);
     }
     if (entry.method !== 0 && entry.method !== 8) throw new Error(BACKUP_UNREADABLE_MESSAGE);
+    if ((entry.flags & ZIP_FLAG_ENCRYPTED) !== 0) throw new Error(BACKUP_UNREADABLE_MESSAGE);
     if (
       !Number.isSafeInteger(entry.compressedSize) ||
       !Number.isSafeInteger(entry.uncompressedSize) ||
@@ -899,6 +995,7 @@ function assertBackupEntryRanges(ranges: readonly BackupEntryRange[], cdOffset: 
 function assertLocalHeaderMatches(entry: ZipEntryInfo, header: Uint8Array): void {
   const view = new DataView(header.buffer, header.byteOffset, header.byteLength);
   const flags = view.getUint16(6, true);
+  if ((flags & ZIP_FLAG_ENCRYPTED) !== 0) throw new Error(BACKUP_UNREADABLE_MESSAGE);
   if (view.getUint16(8, true) !== entry.method) throw new Error(BACKUP_UNREADABLE_MESSAGE);
   if ((flags & ZIP_FLAG_DATA_DESCRIPTOR) !== 0) return;
   const crc = view.getUint32(14, true);
@@ -913,32 +1010,87 @@ function assertLocalHeaderMatches(entry: ZipEntryInfo, header: Uint8Array): void
   }
 }
 
+/** Archive size for bounds checks: the probed size when the provider reports 0. */
+async function effectiveArchiveSize(
+  reader: BackupRangeReader,
+): Promise<number> {
+  if (reader.size > 0) return reader.size;
+  if (reader.probeSize) {
+    try {
+      const probed = await reader.probeSize();
+      if (Number.isFinite(probed) && probed >= 0) return probed;
+    } catch {
+      // Fall through: a size that cannot be probed is unreadable.
+    }
+  }
+  return reader.size;
+}
+
+/**
+ * Whether the gap before the end record holds a well-formed Zip64
+ * locator and record whose entry count and directory location agree
+ * with the end record's own claims.
+ */
+async function zip64GapIsValid(
+  reader: BackupRangeReader,
+  resolved: ResolvedOpenOptions,
+  eocd: { cdOffset: number; cdSize: number; totalEntries: number; eocdOffset?: number },
+): Promise<boolean> {
+  if (eocd.eocdOffset === undefined || eocd.eocdOffset < 20) return false;
+  try {
+    const locator = await readExactly(reader, eocd.eocdOffset - 20, 20, resolved);
+    const locatorView = new DataView(locator.buffer, locator.byteOffset, locator.byteLength);
+    if (locatorView.getUint32(0, true) !== ZIP64_LOCATOR_SIG) return false;
+    const recordOffset = Number(locatorView.getBigUint64(8, true));
+    if (!Number.isSafeInteger(recordOffset) || recordOffset < 0 || recordOffset + 56 > eocd.eocdOffset - 20) {
+      return false;
+    }
+    const record = await readExactly(reader, recordOffset, 56, resolved);
+    const recordView = new DataView(record.buffer, record.byteOffset, record.byteLength);
+    if (recordView.getUint32(0, true) !== ZIP64_RECORD_SIG) return false;
+    const recordSize = Number(recordView.getBigUint64(4, true));
+    if (!Number.isSafeInteger(recordSize) || recordOffset + recordSize + 12 > eocd.eocdOffset - 20) {
+      return false;
+    }
+    return (
+      Number(recordView.getBigUint64(32, true)) === eocd.totalEntries &&
+      Number(recordView.getBigUint64(40, true)) === eocd.cdSize &&
+      Number(recordView.getBigUint64(48, true)) === eocd.cdOffset
+    );
+  } catch {
+    return false;
+  }
+}
+
 async function readCentralDirectory(
   reader: BackupRangeReader,
   resolved: ResolvedOpenOptions,
 ): Promise<ZipEntryInfo[]> {
-  if (!Number.isFinite(reader.size) || reader.size < 0) {
+  const archiveSize = await effectiveArchiveSize(reader);
+  if (!Number.isFinite(archiveSize) || archiveSize < 0) {
     throw new Error(BACKUP_UNREADABLE_MESSAGE);
   }
-  if (reader.size > resolved.maxArchiveBytes) throw new Error(BACKUP_TOO_LARGE_MESSAGE);
-  if (reader.size < 22) throw new Error(BACKUP_UNREADABLE_MESSAGE);
-  const tailLength = Math.min(reader.size, 128 * 1024);
-  const tail = await readExactly(reader, reader.size - tailLength, tailLength, resolved);
-  const eocd = findZipEocd(tail, reader.size - tailLength);
+  if (archiveSize > resolved.maxArchiveBytes) throw new Error(BACKUP_TOO_LARGE_MESSAGE);
+  if (archiveSize < 22) throw new Error(BACKUP_UNREADABLE_MESSAGE);
+  const tailLength = Math.min(archiveSize, 128 * 1024);
+  const tail = await readExactly(reader, archiveSize - tailLength, tailLength, resolved);
+  const eocd = findZipEocd(tail, archiveSize - tailLength);
   if (!eocd) throw new Error(BACKUP_UNREADABLE_MESSAGE);
-  if (eocd.cdSize > resolved.maxCentralBytes) throw new Error(BACKUP_TOO_LARGE_MESSAGE);
-  if (eocd.cdOffset < 0 || eocd.cdOffset + eocd.cdSize > reader.size) {
+  if (eocd.totalEntries > resolved.maxEntries) {
+    throw new Error(tooLargeDetail('entries', eocd.totalEntries, resolved.maxEntries));
+  }
+  if (eocd.cdSize > resolved.maxCentralBytes) {
+    throw new Error(tooLargeDetail('central directory', eocd.cdSize, resolved.maxCentralBytes));
+  }
+  if (eocd.cdOffset < 0 || eocd.cdOffset + eocd.cdSize > archiveSize) {
     throw new Error(BACKUP_UNREADABLE_MESSAGE);
   }
   // A gap between the central directory and the end record is only
-  // legitimate when it holds the Zip64 locator/record.
+  // legitimate when it holds a valid Zip64 locator/record pair.
   let hasZip64LocatorGap = false;
   if (eocd.eocdOffset !== undefined && eocd.eocdOffset - (eocd.cdOffset + eocd.cdSize) > 0) {
     if (eocd.eocdOffset < 20) throw new Error(BACKUP_UNREADABLE_MESSAGE);
-    const locator = await readExactly(reader, eocd.eocdOffset - 20, 4, resolved);
-    hasZip64LocatorGap =
-      new DataView(locator.buffer, locator.byteOffset, locator.byteLength).getUint32(0, true) ===
-      ZIP64_LOCATOR_SIG;
+    hasZip64LocatorGap = await zip64GapIsValid(reader, resolved, eocd);
   }
   const central = await readExactly(reader, eocd.cdOffset, eocd.cdSize, resolved);
   let entries: ZipEntryInfo[];
@@ -949,7 +1101,7 @@ async function readCentralDirectory(
   }
   validateBackupEntries(entries, {
     totalEntries: eocd.totalEntries,
-    archiveSize: reader.size,
+    archiveSize,
     cdOffset: eocd.cdOffset,
     cdSize: eocd.cdSize,
     eocdOffset: eocd.eocdOffset,
@@ -957,6 +1109,7 @@ async function readCentralDirectory(
     hasZip64LocatorGap,
     maxEntryBytes: resolved.maxEntryBytes,
     maxTotalBytes: resolved.maxTotalBytes,
+    maxEntries: resolved.maxEntries,
   });
 
   // Every local header must agree with its central entry (name and
