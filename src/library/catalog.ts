@@ -43,9 +43,42 @@ function hasControlChar(value: string): boolean {
  * control characters. Unsafe values are dropped; callers fall back to
  * a generated `<id>-file` name.
  */
+/** Per-field length budgets at coerce time, so one record cannot carry an unbounded payload. */
+export const MAX_CATALOG_NAME_CHARS = 1024;
+export const MAX_CATALOG_FIELD_CHARS = 256;
+export const MAX_CATALOG_NOTE_CHARS = 4096;
+export const MAX_CATALOG_HASH_CHARS = 256;
+export const MAX_CATALOG_STORED_NAME_CHARS = 1024;
+export const MAX_CATALOG_TAGS = 32;
+export const MAX_CATALOG_TAG_CHARS = 128;
+
+const KNOWN_FILE_FIELDS = new Set([
+  'id',
+  'name',
+  'subject',
+  'chapter',
+  'lesson',
+  'kind',
+  'size',
+  'available',
+  'storedName',
+  'originalName',
+  'hash',
+  'schoolYear',
+  'note',
+  'tags',
+  'importedAt',
+  'deletedAt',
+]);
+
+function capString(value: string, max: number): string {
+  return value.length > max ? value.slice(0, max) : value;
+}
+
 function usableStoredName(value: unknown): string | null {
   const storedName = toStringOrNull(value);
   if (!storedName) return null;
+  if (storedName.length > MAX_CATALOG_STORED_NAME_CHARS) return null;
   if (storedName.includes('/') || storedName.includes('\\')) return null;
   const trimmed = storedName.trim();
   if (trimmed === '.' || trimmed === '..') return null;
@@ -53,15 +86,29 @@ function usableStoredName(value: unknown): string | null {
   return storedName;
 }
 
-function coerceFile(raw: unknown): LibraryFile | null {
-  if (!isRecord(raw)) return null;
+interface CoercedFile {
+  file: LibraryFile | null;
+  /** True when the record was dropped from its stored form or coerced (capped, recased, name discarded). */
+  coerced: boolean;
+}
+
+function coerceFile(raw: unknown): CoercedFile {
+  if (!isRecord(raw)) return { file: null, coerced: true };
   const id = toIntOrNull(raw.id);
   const name = toStringOrNull(raw.name);
-  if (id === null || id < 1 || name === null || !name) return null;
+  if (id === null || id < 1 || name === null || !name) return { file: null, coerced: true };
+  let coerced = false;
+  const cap = (value: string, max: number): string => {
+    if (value.length > max) coerced = true;
+    return capString(value, max);
+  };
+  const cappedName = cap(name, MAX_CATALOG_NAME_CHARS);
+  const rawSubject = toStringOrNull(raw.subject);
+  if (raw.subject !== undefined && raw.subject !== null && rawSubject === null) coerced = true;
   const file: LibraryFile = {
     id,
-    name,
-    subject: toStringOrNull(raw.subject),
+    name: cappedName,
+    subject: rawSubject === null ? null : cap(rawSubject, MAX_CATALOG_FIELD_CHARS),
     chapter: toIntOrNull(raw.chapter),
     lesson: toIntOrNull(raw.lesson),
     kind: typeof raw.kind === 'string' ? resolveKind(raw.kind) : null,
@@ -69,28 +116,61 @@ function coerceFile(raw: unknown): LibraryFile | null {
     available: raw.available !== false,
   };
   const storedName = usableStoredName(raw.storedName);
+  // A present-but-unusable stored name is a repair (the record falls
+  // back to a generated name and its real file becomes unreferenced),
+  // unlike an absent one on older records, which is normal.
+  if (storedName === null && typeof raw.storedName === 'string' && raw.storedName.length > 0) {
+    coerced = true;
+  }
   if (storedName) file.storedName = storedName;
   const originalName = toStringOrNull(raw.originalName);
   // Records saved before `originalName` existed get it backfilled:
   // recovered from the stored name when possible, else the display
   // name — so every loaded record carries an original name.
-  file.originalName = originalName
-    ? recordNameFrom(originalName)
-    : recoveredOriginalName(id, storedName, name);
+  file.originalName = cap(
+    originalName ? recordNameFrom(originalName) : recoveredOriginalName(id, storedName, cappedName),
+    MAX_CATALOG_NAME_CHARS,
+  );
   const hash = toStringOrNull(raw.hash);
-  if (hash) file.hash = hash;
+  if (hash) {
+    // Hash casing is normalized so producers that differ only in
+    // case still compare equal.
+    const normalized = cap(hash.trim().toLowerCase(), MAX_CATALOG_HASH_CHARS);
+    if (normalized !== hash) coerced = true;
+    if (normalized) file.hash = normalized;
+  }
   const schoolYear = raw.schoolYear;
-  if (typeof schoolYear === 'string' || schoolYear === null) file.schoolYear = schoolYear;
+  if (typeof schoolYear === 'string') file.schoolYear = cap(schoolYear, 64);
+  else if (schoolYear === null) file.schoolYear = null;
   const note = toStringOrNull(raw.note);
-  if (note) file.note = note;
+  if (note) file.note = cap(note, MAX_CATALOG_NOTE_CHARS);
   if (Array.isArray(raw.tags)) {
-    file.tags = raw.tags.filter((t): t is string => typeof t === 'string' && t.length > 0);
+    const tags: string[] = [];
+    for (const tag of raw.tags) {
+      if (typeof tag !== 'string' || tag.length === 0) {
+        coerced = true;
+        continue;
+      }
+      if (tags.length >= MAX_CATALOG_TAGS) {
+        coerced = true;
+        continue;
+      }
+      tags.push(cap(tag, MAX_CATALOG_TAG_CHARS));
+    }
+    file.tags = tags;
   }
   const importedAt = toStringOrNull(raw.importedAt);
-  if (importedAt) file.importedAt = importedAt;
+  if (importedAt) file.importedAt = cap(importedAt, 64);
   const deletedAt = toStringOrNull(raw.deletedAt);
-  if (deletedAt) file.deletedAt = deletedAt;
-  return file;
+  if (deletedAt) file.deletedAt = cap(deletedAt, 64);
+  // Unknown fields are preserved verbatim, so an older build saving
+  // a newer catalog does not silently strip fields it does not know.
+  for (const [key, value] of Object.entries(raw)) {
+    if (!KNOWN_FILE_FIELDS.has(key)) {
+      (file as unknown as Record<string, unknown>)[key] = value;
+    }
+  }
+  return { file, coerced };
 }
 
 /**
@@ -115,11 +195,14 @@ export interface ParseCatalogResult {
   catalog: Catalog;
   corrupt: boolean;
   /**
-   * True when loaded records had to be repaired to stay addressable:
-   * a duplicate id carrying a different stored file was given a fresh
-   * id, or a duplicate stored name was regenerated. Records are kept
-   * (never silently dropped with their files) except a repeated entry
-   * claiming the same stored copy as an earlier record with that id.
+   * True when loaded records had to be repaired to stay addressable,
+   * or were dropped or coerced: a malformed entry was dropped, a
+   * present-but-unusable stored name was discarded, a field was
+   * capped or a hash recased, a duplicate id carrying a different
+   * stored file was given a fresh id, or a duplicate stored name
+   * was regenerated. Records are kept (never silently dropped with
+   * their files) except a repeated entry claiming the same stored
+   * copy as an earlier record with that id.
    */
   repaired: boolean;
 }
@@ -141,21 +224,32 @@ export function parseCatalogRaw(raw: unknown): ParseCatalogResult {
   const empty: Catalog = { files: [], nextId: 1 };
   if (!isRecord(raw) || !Array.isArray(raw.files)) return { catalog: empty, corrupt: true, repaired: false };
 
-  const coerced: LibraryFile[] = [];
+  const coercedFiles: LibraryFile[] = [];
   let maxId = 0;
+  let repaired = false;
   for (const entry of raw.files) {
-    const file = coerceFile(entry);
+    const { file, coerced } = coerceFile(entry);
+    // Dropped and coerced entries count as repairs: their stored
+    // files may no longer be referenced by the loaded form.
+    if (coerced) repaired = true;
     if (!file) continue;
-    coerced.push(file);
+    coercedFiles.push(file);
     if (file.id > maxId) maxId = file.id;
   }
 
+  // Stored-name repair runs against the full set of names in the
+  // catalog (plus names assigned so far), so a regenerated name can
+  // never steal a later record's legitimate stored name.
+  const allStoredNames = new Set<string>();
+  for (const file of coercedFiles) {
+    if (file.storedName) allStoredNames.add(file.storedName);
+  }
+
   const byId = new Map<number, LibraryFile>();
-  const seenStoredNames = new Set<string>();
+  const assignedStoredNames = new Set<string>();
   const files: LibraryFile[] = [];
   let freshId = maxId + 1;
-  let repaired = false;
-  for (const original of coerced) {
+  for (const original of coercedFiles) {
     let file = original;
     const claim = byId.get(file.id);
     if (claim) {
@@ -171,11 +265,15 @@ export function parseCatalogRaw(raw: unknown): ParseCatalogResult {
     }
     const storedName = file.storedName;
     if (storedName) {
-      if (seenStoredNames.has(storedName)) {
-        file = { ...file, storedName: regeneratedStoredName(file, seenStoredNames), available: false };
+      if (assignedStoredNames.has(storedName)) {
+        const taken = new Set<string>([...allStoredNames, ...assignedStoredNames]);
+        const regenerated = regeneratedStoredName(file, taken);
+        file = { ...file, storedName: regenerated, available: false };
+        assignedStoredNames.add(regenerated);
         repaired = true;
+      } else {
+        assignedStoredNames.add(storedName);
       }
-      seenStoredNames.add(storedName);
     }
     byId.set(file.id, file);
     files.push(file);
@@ -228,24 +326,38 @@ export function withNextIdAtLeast(catalog: Catalog, floor: number): Catalog {
  */
 export function normalizeCatalog(catalog: Catalog, floor = 1): Catalog {
   const seen = new Set<number>();
-  const seenStoredNames = new Set<string>();
-  const files: LibraryFile[] = [];
+  const kept: LibraryFile[] = [];
   let maxId = 0;
   for (const entry of catalog.files) {
-    const file = coerceFile(entry);
+    const { file } = coerceFile(entry);
     if (!file || seen.has(file.id)) continue;
     seen.add(file.id);
-    if (file.storedName) {
-      if (seenStoredNames.has(file.storedName)) {
-        file.storedName = regeneratedStoredName(file, seenStoredNames);
-      }
-      seenStoredNames.add(file.storedName);
-    }
-    files.push(file);
+    kept.push(file);
     if (file.id > maxId) maxId = file.id;
   }
+  // Two-pass stored-name repair against the full name set, so a
+  // regenerated name never collides with a later legitimate name.
+  const allStoredNames = new Set<string>();
+  for (const file of kept) {
+    if (file.storedName) allStoredNames.add(file.storedName);
+  }
+  const assignedStoredNames = new Set<string>();
+  for (const file of kept) {
+    const storedName = file.storedName;
+    if (!storedName) continue;
+    if (assignedStoredNames.has(storedName)) {
+      const taken = new Set<string>([...allStoredNames, ...assignedStoredNames]);
+      const regenerated = regeneratedStoredName(file, taken);
+      file.storedName = regenerated;
+      // The regenerated name does not exist on disk.
+      file.available = false;
+      assignedStoredNames.add(regenerated);
+    } else {
+      assignedStoredNames.add(storedName);
+    }
+  }
   const nextId = Math.max(saneNextId(catalog.nextId), saneNextId(floor), maxId + 1, 1);
-  return { files, nextId };
+  return { files: kept, nextId };
 }
 
 export interface ReserveIdsResult {

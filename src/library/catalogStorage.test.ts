@@ -58,8 +58,31 @@ const otherCatalog: Catalog = {
   nextId: 8,
 };
 
-/** Stored form written by saveCatalog: catalog fields plus a generation tag. */
+function fnv1a32(text: string, seed: number): number {
+  let hash = seed;
+  for (let i = 0; i < text.length; i += 1) {
+    hash ^= text.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return hash >>> 0;
+}
+
+/** Stored form written by saveCatalog: catalog fields plus generation and checksum tags. */
 function tagged(catalog: Catalog, generation: number): string {
+  const core = JSON.stringify({ files: catalog.files, nextId: catalog.nextId, storageGen: generation });
+  const checksum =
+    fnv1a32(core, 0x811c9dc5).toString(16).padStart(8, '0') +
+    fnv1a32(core, 0x9e3779b9).toString(16).padStart(8, '0');
+  return JSON.stringify({
+    files: catalog.files,
+    nextId: catalog.nextId,
+    storageGen: generation,
+    storageChecksum: checksum,
+  });
+}
+
+/** A tagged payload with no checksum field (must not be trusted at generation > 0). */
+function taggedWithoutChecksum(catalog: Catalog, generation: number): string {
   return JSON.stringify({ files: catalog.files, nextId: catalog.nextId, storageGen: generation });
 }
 
@@ -103,6 +126,8 @@ describe('loadCatalogDetailed', () => {
       slotsDisagree: false,
       recoveredFromBackup: false,
       quarantined: false,
+      primaryPreserved: true,
+      backupPreserved: true,
       status: 'ok',
       source: 'primary',
       readFailed: false,
@@ -125,6 +150,8 @@ describe('loadCatalogDetailed', () => {
       slotsDisagree: false,
       recoveredFromBackup: false,
       quarantined: false,
+      primaryPreserved: true,
+      backupPreserved: true,
       status: 'missing',
       source: 'none',
       readFailed: false,
@@ -150,6 +177,8 @@ describe('loadCatalogDetailed', () => {
       slotsDisagree: false,
       recoveredFromBackup: true,
       quarantined: true,
+      primaryPreserved: true,
+      backupPreserved: true,
       status: 'ok',
       source: 'backup',
       readFailed: false,
@@ -230,6 +259,8 @@ describe('loadCatalogDetailed', () => {
       slotsDisagree: false,
       recoveredFromBackup: false,
       quarantined: true,
+      primaryPreserved: true,
+      backupPreserved: true,
       status: 'corrupt',
       source: 'none',
       readFailed: false,
@@ -286,6 +317,8 @@ describe('loadCatalogDetailed', () => {
       slotsDisagree: false,
       recoveredFromBackup: false,
       quarantined: false,
+      primaryPreserved: true,
+      backupPreserved: true,
       status: 'read-failed',
       source: 'none',
       readFailed: true,
