@@ -533,6 +533,7 @@ export async function writeBackupZip(
     expectedSize: number,
     expectedCrc: number,
     label: string,
+    entryCap = maxEntryBytes,
   ): Promise<void> => {
     checkBackupToken(token);
     const nameBytes = strToU8(name);
@@ -551,7 +552,7 @@ export async function writeBackupZip(
     let crcState = 0xffffffff;
     for await (const chunk of source.open()) {
       checkBackupToken(token);
-      assertWithinBudget(size + chunk.length, totalBytes, maxEntryBytes, maxTotalBytes);
+      assertWithinBudget(size + chunk.length, totalBytes, entryCap, maxTotalBytes);
       crcState = updateCrc(crcState, chunk);
       await emitChunked(chunk);
       size += chunk.length;
@@ -578,7 +579,14 @@ export async function writeBackupZip(
     );
   }
   for (const entry of metadataEntries) {
-    await emitEntry(entry.name, byteChunkSource(entry.bytes), entry.bytes.length, crc32(entry.bytes), entry.name);
+    await emitEntry(
+      entry.name,
+      byteChunkSource(entry.bytes),
+      entry.bytes.length,
+      crc32(entry.bytes),
+      entry.name,
+      maxMetadataBytes,
+    );
   }
 
   const cdOffset = archiveBytes;

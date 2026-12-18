@@ -606,7 +606,7 @@ describe('saveCatalog', () => {
   it('prefers a checksum-valid copy over an untagged copy at the same generation', async () => {
     await saveCatalog(otherCatalog);
     const generation = generationOf(store.get(CATALOG_BACKUP_KEY));
-    store.set(CATALOG_KEY, tagged(sampleCatalog, generation));
+    store.set(CATALOG_KEY, taggedWithoutChecksum(sampleCatalog, generation));
     const loaded = await loadCatalogDetailed();
     expect(loaded.catalog).toEqual(otherCatalog);
     expect(loaded.source).toBe('backup');

@@ -296,12 +296,19 @@ export function uniqueExportName(name: string, exists: (candidate: string) => bo
   const dot = name.lastIndexOf('.');
   const stem = dot > 0 ? name.slice(0, dot) : name;
   const ext = dot > 0 ? name.slice(dot) : '';
-  for (let n = 2; ; n += 1) {
-    // The suffix must never push a longest-possible name past the
-    // file name limit, or saving that copy would fail outright.
-    const candidate = capFileNameBytes(`${stem} (${n})${ext}`, MAX_FILE_NAME_BYTES);
+  const withSuffix = (suffix: string): string => {
+    const room = Math.max(0, MAX_FILE_NAME_BYTES - utf8ByteLength(ext) - utf8ByteLength(suffix));
+    const base = truncateToUtf8Bytes(stem, room).replace(/[\s.]+$/, '');
+    return `${base}${suffix}${ext}`;
+  };
+  // Reserve the suffix's bytes before truncating the stem: capping the
+  // whole name could otherwise remove the counter entirely and repeat
+  // the same candidate for every n.
+  for (let n = 2; n <= 10000; n += 1) {
+    const candidate = withSuffix(` (${n})`);
     if (!exists(candidate)) return candidate;
   }
+  return withSuffix(` (${Date.now()})`);
 }
 
 /** Append `ext` (with dot, '' allowed) when `name` has no extension. */
