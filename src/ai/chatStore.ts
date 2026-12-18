@@ -73,6 +73,12 @@ function coerceMessage(raw: unknown): AiChatMessage | null {
   };
   if (typeof raw.content === 'string') msg.content = raw.content;
   if (typeof raw.fileRefId === 'number' && Number.isFinite(raw.fileRefId)) msg.fileRefId = raw.fileRefId;
+  if (raw.filePartProvider === 'openrouter' || raw.filePartProvider === 'google') {
+    msg.filePartProvider = raw.filePartProvider;
+  }
+  if (typeof raw.filePartModel === 'string' && raw.filePartModel) {
+    msg.filePartModel = raw.filePartModel.slice(0, 300);
+  }
   if (typeof raw.toolCallId === 'string') msg.toolCallId = raw.toolCallId;
   if (typeof raw.name === 'string') msg.name = raw.name;
   if ('geminiParts' in raw) msg.geminiParts = raw.geminiParts;

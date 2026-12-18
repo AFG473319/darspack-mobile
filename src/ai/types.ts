@@ -72,6 +72,10 @@ export interface AiChatMessage {
   geminiParts?: unknown;
   /** Persisted reference to a file sent via read_file_content. */
   fileRefId?: number;
+  /** Provider that originally received this file part, when known. */
+  filePartProvider?: AiProviderId;
+  /** Model that originally received this file part, when known. */
+  filePartModel?: string;
   /** Transient raw bytes for the live run only (stripped before save). */
   filePart?: ToolFilePart;
   ts: number;
