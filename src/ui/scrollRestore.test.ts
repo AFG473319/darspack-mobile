@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { clampedScrollOffset, maxScrollOffset, nextRestoreStep } from './scrollRestore';
+import {
+  clampedScrollOffset,
+  hasSavedScrollOffset,
+  maxScrollOffset,
+  nextRestoreStep,
+} from './scrollRestore';
 
 describe('maxScrollOffset / clampedScrollOffset', () => {
   it('clamps to the reachable range of tall content', () => {
@@ -20,6 +25,18 @@ describe('maxScrollOffset / clampedScrollOffset', () => {
 
   it('never returns a negative offset', () => {
     expect(clampedScrollOffset(-50, 1000, 400)).toBe(0);
+  });
+});
+
+describe('hasSavedScrollOffset', () => {
+  it('treats an offset of exactly 0 as a saved position (the top)', () => {
+    expect(hasSavedScrollOffset(0)).toBe(true);
+    expect(hasSavedScrollOffset(250)).toBe(true);
+  });
+
+  it('treats only a missing offset as unsaved', () => {
+    expect(hasSavedScrollOffset(null)).toBe(false);
+    expect(hasSavedScrollOffset(undefined)).toBe(false);
   });
 });
 

@@ -23,6 +23,7 @@ import type { LibraryFile } from '../core/types';
 import { BackBar } from './BackBar';
 import { AnimatedPressable, FadeRise, useActiveFade } from './motion';
 import { nextRestoreStep } from './scrollRestore';
+import { pruneTrashSelection } from './trashSelection';
 import { SelectionDock } from './SelectionDock';
 import { useTheme } from './ThemeContext';
 import type { ThemeTokens } from './theme';
@@ -121,9 +122,20 @@ function SelectedSurface({ selected, children }: { selected: boolean; children: 
 export function TrashScreen({ files, onBack, onRestore, onRestoreMany, onErase, onEraseMany, onEraseAll, initialConfirmId, initialSelectedIds, initialConfirmClear, initialConfirmBulk, initialScrollOffset, onSelectedIdsChange, onConfirmIdChange, onScrollOffsetChange }: TrashScreenProps): JSX.Element {
   const { theme } = useTheme();
   const styles = useMemo(() => createStyles(theme), [theme]);
-  const [confirmId, setConfirmId] = useState<number | null>(initialConfirmId ?? null);
-  const [selectionMode, setSelectionMode] = useState((initialSelectedIds?.length ?? 0) > 0);
-  const [selectedIds, setSelectedIds] = useState<ReadonlySet<number>>(() => new Set(initialSelectedIds ?? []));
+  // A held selection/confirmation is valid only for files still in
+  // the trash; prune the restored starting state against the files
+  // on mount, and again whenever the file list changes.
+  const initialPrune = useMemo(
+    () => pruneTrashSelection(files, initialSelectedIds ?? [], initialConfirmId ?? null),
+    // Mount only: later changes are handled by the pruning effect below.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [],
+  );
+  const [confirmId, setConfirmId] = useState<number | null>(initialPrune.confirmId);
+  const [selectionMode, setSelectionMode] = useState(initialPrune.selectedIds.length > 0);
+  const [selectedIds, setSelectedIds] = useState<ReadonlySet<number>>(
+    () => new Set(initialPrune.selectedIds),
+  );
   const [confirmBulk, setConfirmBulk] = useState(initialConfirmBulk ?? false);
   const [confirmClear, setConfirmClear] = useState(initialConfirmClear ?? false);
 
@@ -137,6 +149,20 @@ export function TrashScreen({ files, onBack, onRestore, onRestoreMany, onErase, 
   useEffect(() => {
     notifyRef.current.onConfirmIdChange?.(confirmId);
   }, [confirmId]);
+
+  // Prune stale ids (files restored or erased elsewhere) so a bulk
+  // confirm can never act on a file that is no longer in the trash.
+  useEffect(() => {
+    const pruned = pruneTrashSelection(files, [...selectedIds], confirmId);
+    if (pruned.selectedIds.length !== selectedIds.size) {
+      setSelectedIds(new Set(pruned.selectedIds));
+      if (pruned.selectedIds.length === 0) {
+        setSelectionMode(false);
+        setConfirmBulk(false);
+      }
+    }
+    if (pruned.confirmId !== confirmId) setConfirmId(pruned.confirmId);
+  }, [files, selectedIds, confirmId]);
 
   // Scroll restore: ratchet toward the saved offset as the windowed
   // list renders enough content, clamped to what exists; a user drag

@@ -91,6 +91,8 @@ export function AiConfirmCard(props: AiConfirmCardProps): JSX.Element {
 
 export interface AiPinCardProps {
   address?: string | null;
+  /** Title of the chat asking for the PIN, shown so the asking chat is identifiable. */
+  chatTitle?: string | null;
   onSubmit: (pin: string) => void;
   onCancel: () => void;
 }
@@ -111,12 +113,18 @@ export function AiPinCard(props: AiPinCardProps): JSX.Element {
     }
   };
   const address = props.address?.trim() ?? '';
+  const chatTitle = props.chatTitle?.trim() ?? '';
   return (
     <View style={styles.card}>
       <View style={styles.titleRow}>
         <KeyRound size={18} color={theme.accent} strokeWidth={2} />
         <Text style={styles.title}>پین همگام‌سازی</Text>
       </View>
+      {chatTitle ? (
+        <Text selectable style={[styles.line, { textAlign: alignFor(chatTitle) }]}>
+          گفتگو: {chatTitle}
+        </Text>
+      ) : null}
       {address ? (
         <Text selectable style={styles.addressLine}>
           رایانه: {ltr(address)}

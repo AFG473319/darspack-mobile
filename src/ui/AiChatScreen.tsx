@@ -58,7 +58,8 @@ import { pickFiles } from '../library/files';
 import { alignFor, ltr } from './bidi';
 import { FadeRise, usePop, useReducedMotion } from './motion';
 import { MarkdownText } from './MarkdownText';
-import { clampedScrollOffset } from './scrollRestore';
+import { clampedScrollOffset, hasSavedScrollOffset } from './scrollRestore';
+import { failedSendRestore } from './composerRestore';
 import { ModelPickerSheet } from './ModelPickerSheet';
 import { TIER_META, TIER_ORDER } from './tierMeta';
 import { useTheme } from './ThemeContext';
@@ -99,17 +100,24 @@ export interface AiChatScreenProps {
    */
   initialDraft?: string;
   initialStaged?: readonly PickedSource[];
-  initialScrollOffset?: number;
+  /** Saved scroll offset; null/omitted means none, 0 means the top. */
+  initialScrollOffset?: number | null;
   onDraftChange?: (draft: string) => void;
   onStagedChange?: (staged: readonly PickedSource[]) => void;
   onScrollOffsetChange?: (offset: number) => void;
+  /**
+   * Latest composer held by the app shell, used after a failed send
+   * so a restore never overwrites text typed in a remounted screen.
+   */
+  getCurrentComposer?: () => { draft: string; stagedCount: number } | null;
 }
 
 /** Screen-local UI state the app shell can hold across unmounts. */
 export interface AiChatScreenUiState {
   draft: string;
   staged: readonly PickedSource[];
-  scrollOffset: number;
+  /** Saved scroll offset; null means no saved position, 0 is the top. */
+  scrollOffset: number | null;
 }
 
 interface Step {
@@ -254,11 +262,15 @@ export function AiChatScreen(props: AiChatScreenProps): JSX.Element {
   const latestPropsRef = useRef(props);
   latestPropsRef.current = props;
 
+  const draftRef = useRef(props.initialDraft ?? '');
+  const stagedRef = useRef<readonly PickedSource[]>(props.initialStaged ?? []);
   const changeDraft = useCallback((next: string): void => {
+    draftRef.current = next;
     setDraft(next);
     latestPropsRef.current.onDraftChange?.(next);
   }, []);
   const changeStaged = useCallback((next: readonly PickedSource[]): void => {
+    stagedRef.current = [...next];
     setStaged([...next]);
     latestPropsRef.current.onStagedChange?.(next);
   }, []);
@@ -283,7 +295,10 @@ export function AiChatScreen(props: AiChatScreenProps): JSX.Element {
   const restoreTargetRef = useRef(props.initialScrollOffset ?? 0);
   const nearBottomRef = useRef(true);
   const layoutHeightRef = useRef(0);
-  const pendingRestoreRef = useRef((props.initialScrollOffset ?? 0) > 0);
+  // A saved offset of 0 is the top of the transcript and restores
+  // there; only a missing offset falls through to the tail jump.
+  const pendingRestoreRef = useRef(hasSavedScrollOffset(props.initialScrollOffset));
+  const hasSavedOffsetRef = useRef(hasSavedScrollOffset(props.initialScrollOffset));
   const initialPositionRef = useRef(true);
   const scrollTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const scrollNotifyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -313,6 +328,7 @@ export function AiChatScreen(props: AiChatScreenProps): JSX.Element {
       // top position and the restore jump itself; neither may
       // overwrite the saved offset or the near-bottom reading.
       if (pendingRestoreRef.current) return;
+      hasSavedOffsetRef.current = true;
       scrollOffsetRef.current = contentOffset.y;
       const distance = contentSize.height - (contentOffset.y + layoutMeasurement.height);
       nearBottomRef.current =
@@ -337,6 +353,7 @@ export function AiChatScreen(props: AiChatScreenProps): JSX.Element {
     (_width: number, height: number): void => {
       if (pendingRestoreRef.current) {
         pendingRestoreRef.current = false;
+        hasSavedOffsetRef.current = true;
         initialPositionRef.current = false;
         // Clamp to the rendered transcript: trimmed history can make
         // the saved offset unreachable, and landing past the end
@@ -399,7 +416,11 @@ export function AiChatScreen(props: AiChatScreenProps): JSX.Element {
     () => () => {
       if (scrollTimerRef.current) clearTimeout(scrollTimerRef.current);
       if (scrollNotifyTimerRef.current) clearTimeout(scrollNotifyTimerRef.current);
-      latestPropsRef.current.onScrollOffsetChange?.(scrollOffsetRef.current);
+      // Leaving without ever scrolling must not turn "no saved
+      // position" into a saved offset of 0 on the next visit.
+      if (hasSavedOffsetRef.current) {
+        latestPropsRef.current.onScrollOffsetChange?.(scrollOffsetRef.current);
+      }
     },
     [],
   );
@@ -432,10 +453,11 @@ export function AiChatScreen(props: AiChatScreenProps): JSX.Element {
     const text = draft.trim();
     if ((!text && staged.length === 0) || sending || props.running) return;
     // Clear the chatbox immediately; restore the captured text only
-    // when sending itself fails (import/validation errors), never
-    // wait for the whole assistant run to finish.
-    const sentDraft = draft;
-    const sentStaged = staged;
+    // when sending itself fails (import/validation errors) and the
+    // composer is still empty, never wait for the whole assistant
+    // run to finish and never overwrite newer typing.
+    const sentDraft = draftRef.current;
+    const sentStaged = stagedRef.current;
     changeDraft('');
     changeStaged([]);
     setSending(true);
@@ -443,8 +465,18 @@ export function AiChatScreen(props: AiChatScreenProps): JSX.Element {
     try {
       await props.onSend(text, sentStaged);
     } catch (e) {
-      changeDraft(sentDraft);
-      changeStaged(sentStaged);
+      const current = latestPropsRef.current.getCurrentComposer?.() ?? {
+        draft: draftRef.current,
+        stagedCount: stagedRef.current.length,
+      };
+      const restore = failedSendRestore({
+        currentDraft: current.draft,
+        currentStagedCount: current.stagedCount,
+        sentDraft,
+        sentStaged,
+      });
+      if (restore.draft !== null) changeDraft(restore.draft);
+      if (restore.staged !== null) changeStaged(restore.staged);
       setSendError(e instanceof Error ? e.message : String(e));
     } finally {
       setSending(false);

@@ -5,6 +5,15 @@
  * instead of jumping to an offset that does not exist yet.
  */
 
+/**
+ * Whether a saved offset exists at all. A saved offset of exactly 0
+ * (the top of the content) is a real position and must restore to
+ * the top; only a missing/null offset means "no saved position".
+ */
+export function hasSavedScrollOffset(offset: number | null | undefined): boolean {
+  return offset !== null && offset !== undefined;
+}
+
 /** Largest reachable offset for the given content and viewport sizes. */
 export function maxScrollOffset(contentHeight: number, viewportHeight: number): number {
   return Math.max(0, contentHeight - Math.max(0, viewportHeight));

@@ -158,14 +158,17 @@ import { AiChatScreen, type AiChatScreenUiState, type AiLiveTool } from './ui/Ai
 import { AiConfirmCard, AiPinCard, confirmFallbackText } from './ui/AiConfirmCard';
 import { appendStorageError, removeStorageError } from './ui/storageErrors';
 import { OPENROUTER_ROUTING_NOTICE_FA, TIER_META, TITLE_MODEL_NOTICE_FA, tierRiskLabel } from './ui/tierMeta';
-import { acceptShareSources, partitionShareOutcome } from './ui/shareIntake';
+import { acceptShareSources, isShareConsumed, markShareConsumed, mergeFailedShares, partitionShareOutcome, shareDrainDisposition, shareRetryDelayMs, shouldAutoRetryShare, MAX_SHARE_BLOCKED_POLLS } from './ui/shareIntake';
+import { trashedFileIds } from './ui/trashSelection';
+import { missingEntityKind } from './ui/missingEntity';
+import { answerHeadPrompt, dropPromptsForChat, enqueuePrompt, type QueuedPrompt } from './ui/confirmQueue';
 import type { ShareImportOutcome } from './ui/shareIntake';
 import { ltr, ltrRun } from './ui/bidi';
 import { BulkEditScreen } from './ui/BulkEditScreen';
 import { ConfirmSheet } from './ui/ConfirmSheet';
 import { EditScreen } from './ui/EditScreen';
 import { SettingsScreen, type SettingsScreenUiState } from './ui/SettingsScreen';
-import { SyncScreen } from './ui/SyncScreen';
+import { SyncScreen, type SyncScreenUiState } from './ui/SyncScreen';
 import { FileDetail } from './ui/FileDetail';
 import { ImportReviewScreen } from './ui/ImportReviewScreen';
 import { LibraryScreen, type LibraryScreenUiState } from './ui/LibraryScreen';
@@ -265,7 +268,8 @@ function AppShell(): JSX.Element {
   const taskStoreRef = useRef<TaskStore>(taskStore);
   const [screen, setScreen] = useState<Screen>({ name: 'home' });
   /** Which top-level section opened Settings, so Back returns there. */
-  const settingsOriginRef = useRef<'home' | 'planner'>('home');
+  const settingsOriginRef = useRef<'home' | 'planner' | 'chat'>('home');
+  const settingsChatIdRef = useRef<string | null>(null);
   // Screen-local library state, held across unmounts in a ref: the
   // change callbacks fire per keystroke and during scrolling, so they
   // must not set state.
@@ -327,6 +331,25 @@ function AppShell(): JSX.Element {
   const handleSyncAddressDraftChange = useCallback((address: string): void => {
     syncAddressDraftRef.current = address;
   }, []);
+  // Sync phase and checkbox selection, held across unmounts like the
+  // address draft; the PIN is never held here.
+  const syncUiStateRef = useRef<SyncScreenUiState>({
+    phase: { kind: 'connect' },
+    checkedDownloads: [],
+    checkedUploads: [],
+    connectedBaseUrl: '',
+  });
+  const handleSyncSavedPhaseChange = useCallback((phase: SyncScreenUiState['phase']): void => {
+    syncUiStateRef.current.phase = phase;
+  }, []);
+  const handleSyncSelectionChange = useCallback(
+    (checkedDownloads: readonly string[], checkedUploads: readonly string[], connectedBaseUrl: string): void => {
+      syncUiStateRef.current.checkedDownloads = checkedDownloads;
+      syncUiStateRef.current.checkedUploads = checkedUploads;
+      syncUiStateRef.current.connectedBaseUrl = connectedBaseUrl;
+    },
+    [],
+  );
   const aiChatListUiStateRef = useRef<AiChatListScreenUiState>({
     scrollOffset: 0,
     editingId: null,
@@ -437,12 +460,23 @@ function AppShell(): JSX.Element {
   };
   const [aiPinOpen, setAiPinOpen] = useState(false);
   const [aiPinAddress, setAiPinAddress] = useState<string | null>(null);
+  const [aiPinChatTitle, setAiPinChatTitle] = useState<string | null>(null);
+  const [downloadsConfirmOpen, setDownloadsConfirmOpen] = useState(false);
+  const downloadsConfirmQueueRef = useRef<QueuedPrompt<boolean>[]>([]);
+  const pumpDownloadsConfirmQueue = (): void => {
+    setDownloadsConfirmOpen(downloadsConfirmQueueRef.current.length > 0);
+  };
   const aiPinQueueRef = useRef<
     Array<{ chatId: string | null; address: string | null; resolve: (pin: string | null) => void }>
   >([]);
   const pumpAiPinQueue = (): void => {
     const head = aiPinQueueRef.current[0];
     setAiPinAddress(head ? head.address : null);
+    setAiPinChatTitle(
+      head?.chatId
+        ? (aiChatsRef.current.find((chat) => chat.id === head.chatId)?.title ?? null)
+        : null,
+    );
     setAiPinOpen(Boolean(head));
   };
   const dropQueuedAiPromptsForChat = (chatId: string): void => {
@@ -457,6 +491,11 @@ function AppShell(): JSX.Element {
       aiPinQueueRef.current = aiPinQueueRef.current.filter((entry) => entry.chatId !== chatId);
       for (const entry of droppedPins) entry.resolve(null);
       pumpAiPinQueue();
+    }
+    // A stopped run must not leave its downloads-folder confirmation
+    // waiting on a sheet that now belongs to a later caller.
+    if (dropPromptsForChat(downloadsConfirmQueueRef.current, chatId, false) > 0) {
+      pumpDownloadsConfirmQueue();
     }
   };
   const [storageError, setStorageError] = useState<string | null>(null);
@@ -522,8 +561,7 @@ function AppShell(): JSX.Element {
   const pendingBackupRef = useRef<Map<string, { opened: OpenBackup; chatId: string }>>(new Map());
   const [noticeQueue, setNoticeQueue] = useState<NoticeRequest[]>([]);
   const noticeIdRef = useRef(0);
-  const [downloadsConfirmOpen, setDownloadsConfirmOpen] = useState(false);
-  const downloadsConfirmResolveRef = useRef<((allowed: boolean) => void) | null>(null);
+
   const [libraryBusy, setLibraryBusy] = useState<string | null>(null);
   const [detections, setDetections] = useState<Map<number, DetectionResult>>(new Map());
   const [hintVotes, setHintVotes] = useState<HintVotes>({});
@@ -533,7 +571,16 @@ function AppShell(): JSX.Element {
   const syncTokenRef = useRef<{ cancelled: boolean } | null>(null);
   const syncAbortRef = useRef<AbortController | null>(null);
   const [busyCancellable, setBusyCancellable] = useState(false);
-  const consumedSharesRef = useRef<Set<string>>(new Set());
+  const consumedSharesRef = useRef<Map<string, number>>(new Map());
+  const [failedShares, setFailedShares] = useState<PickedSource[]>([]);
+  const failedSharesRef = useRef<PickedSource[]>([]);
+  const setFailedSharesList = (list: PickedSource[]): void => {
+    failedSharesRef.current = list;
+    setFailedShares(list);
+  };
+  const shareAutoRetryRef = useRef(0);
+  const shareBlockedPollRef = useRef(0);
+  const shareFailedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   // Share intake: URIs whose copy is currently running, the drain-loop
   // guard (plus a re-request flag), and the blocked-retry timer.
   const shareInFlightRef = useRef<Set<string>>(new Set());
@@ -1137,13 +1184,70 @@ function AppShell(): JSX.Element {
     isLibraryFileOperationActive() ||
     catalogCorruptBlockedRef.current;
 
-  /** Retry a blocked queue shortly, then again until it drains. */
+  /** Retry a blocked queue shortly, up to a bounded number of polls. */
   const scheduleShareRetry = (): void => {
     if (shareRetryTimerRef.current) return;
+    if (shareBlockedPollRef.current >= MAX_SHARE_BLOCKED_POLLS) return;
+    shareBlockedPollRef.current += 1;
     shareRetryTimerRef.current = setTimeout(() => {
       shareRetryTimerRef.current = null;
       void drainPendingShares();
-    }, 1500);
+    }, shareRetryDelayMs(0));
+  };
+
+  /** Move held failed shares back to the front of the pending queue for one drain. */
+  const moveFailedSharesToPending = (): void => {
+    const held = failedSharesRef.current;
+    if (held.length === 0) return;
+    setFailedSharesList([]);
+    const queued = new Set(pendingShareRef.current.map((source) => source.uri));
+    const restored = held.filter(
+      (source) =>
+        !queued.has(source.uri) &&
+        !shareInFlightRef.current.has(source.uri) &&
+        !isShareConsumed(consumedSharesRef.current, source.uri),
+    );
+    pendingShareRef.current.unshift(...restored);
+  };
+
+  /** Schedule one bounded automatic retry of the held failed shares. */
+  const scheduleFailedShareRetry = (): void => {
+    if (shareFailedTimerRef.current) return;
+    if (!shouldAutoRetryShare(shareAutoRetryRef.current)) return;
+    const delay = shareRetryDelayMs(shareAutoRetryRef.current);
+    shareFailedTimerRef.current = setTimeout(() => {
+      shareFailedTimerRef.current = null;
+      shareAutoRetryRef.current += 1;
+      moveFailedSharesToPending();
+      void drainPendingShares();
+    }, delay);
+  };
+
+  const retryFailedShares = (): void => {
+    if (shareFailedTimerRef.current) {
+      clearTimeout(shareFailedTimerRef.current);
+      shareFailedTimerRef.current = null;
+    }
+    shareAutoRetryRef.current = 0;
+    shareBlockedPollRef.current = 0;
+    moveFailedSharesToPending();
+    void drainPendingShares();
+  };
+
+  const discardFailedShares = (): void => {
+    if (shareFailedTimerRef.current) {
+      clearTimeout(shareFailedTimerRef.current);
+      shareFailedTimerRef.current = null;
+    }
+    shareAutoRetryRef.current = 0;
+    setFailedSharesList([]);
+    if (pendingShareRef.current.length === 0 && shareInFlightRef.current.size === 0) {
+      try {
+        Sharing.clearSharedPayloads();
+      } catch {
+        // Clearing is best-effort.
+      }
+    }
   };
 
   const drainPendingShares = async (): Promise<void> => {
@@ -1175,24 +1279,43 @@ function AppShell(): JSX.Element {
         }
         const { succeeded, remaining } = partitionShareOutcome(batch, outcome.added);
         for (const source of batch) shareInFlightRef.current.delete(source.uri);
-        for (const source of succeeded) consumedSharesRef.current.add(source.uri);
-        if (outcome.blocked) {
+        for (const source of succeeded) markShareConsumed(consumedSharesRef.current, source.uri);
+        const disposition = shareDrainDisposition(outcome, remaining.length);
+        if (disposition === 'blocked') {
           // The import never started; the batch stays queued for the retry.
           pendingShareRef.current.unshift(...batch);
           scheduleShareRetry();
           break;
         }
-        if (remaining.length > 0) {
-          // Failed or cancelled copies stay queued for a later retry
-          // and the shared payloads stay uncleared, so the files are
-          // not lost. Stop here instead of retrying in a tight loop.
-          pendingShareRef.current.unshift(...remaining);
+        // The blocked poll budget resets once a batch actually runs.
+        shareBlockedPollRef.current = 0;
+        if (disposition === 'cancelled') {
+          // A user-cancelled batch is dropped, not queued again; the
+          // cancellation already told the user what, if anything,
+          // landed. Clearing below covers the dropped payloads.
+          if (pendingShareRef.current.length === 0 && failedSharesRef.current.length === 0) {
+            try {
+              Sharing.clearSharedPayloads();
+            } catch {
+              // Clearing is best-effort.
+            }
+          }
+          continue;
+        }
+        if (disposition === 'failed') {
+          // Hold the failed sources surfaced (with retry/discard)
+          // instead of silently re-queuing them for an unrelated
+          // later drain. The shared payloads stay uncleared so the
+          // files are not lost; automatic retries are bounded.
+          setFailedSharesList(mergeFailedShares(failedSharesRef.current, remaining));
+          scheduleFailedShareRetry();
           break;
         }
         // Every queued copy has landed. Clearing earlier could
         // invalidate the URIs of a share that arrived while this
-        // batch was copying, so clear only with an empty queue.
-        if (pendingShareRef.current.length === 0) {
+        // batch was copying, so clear only with an empty queue and
+        // no held failed shares waiting on those payloads.
+        if (pendingShareRef.current.length === 0 && failedSharesRef.current.length === 0) {
           try {
             Sharing.clearSharedPayloads();
           } catch {
@@ -1272,8 +1395,10 @@ function AppShell(): JSX.Element {
       // running and every file source already landed, so clearing
       // can never invalidate a pending source URI.
       const nothingPending =
-        pendingShareRef.current.length === 0 && shareInFlightRef.current.size === 0;
-      const allLanded = sources.every((source) => consumedSharesRef.current.has(source.uri));
+        pendingShareRef.current.length === 0 &&
+        shareInFlightRef.current.size === 0 &&
+        failedSharesRef.current.length === 0;
+      const allLanded = sources.every((source) => isShareConsumed(consumedSharesRef.current, source.uri));
       if (nothingPending && (sources.length === 0 || allLanded)) {
         try {
           Sharing.clearSharedPayloads();
@@ -1363,7 +1488,14 @@ function AppShell(): JSX.Element {
 
   const handleSaveEdit = (id: number, draft: ClassifyValues): void => {
     const applied = catalogStore.updateFile(id, (file) => applyDraft(file, draft));
-    if (applied) learnFromSaves([applied]);
+    if (!applied) {
+      // The file is gone (deleted while the form was open): refuse
+      // the stale save instead of navigating to a missing detail.
+      Alert.alert('ذخیره نشد', 'این فایل دیگر نیست؛ ممکن است حذف شده باشد.');
+      setScreen({ name: 'home' });
+      return;
+    }
+    learnFromSaves([applied]);
     setScreen({ name: 'detail', id });
   };
 
@@ -1386,6 +1518,13 @@ function AppShell(): JSX.Element {
   };
 
   const handleSaveTask = (id: number, values: TaskValues): void => {
+    if (!taskStoreRef.current.tasks.some((task) => task.id === id)) {
+      // The task is gone (deleted while the form was open): refuse
+      // the stale save instead of silently dropping the edits.
+      Alert.alert('ذخیره نشد', 'این وظیفه دیگر نیست؛ ممکن است حذف شده باشد.');
+      setScreen({ name: 'planner' });
+      return;
+    }
     const tasks = taskStoreRef.current.tasks.map((task) =>
       task.id === id ? applyTaskValues(task, values) : task,
     );
@@ -1574,7 +1713,8 @@ function AppShell(): JSX.Element {
         libraryBusyAlert('بازگردانی فایل‌ها');
         return;
       }
-      const idSet = new Set(ids);
+      const targetIds = trashedFileIds(catalogRef.current.files, ids);
+      const idSet = new Set(targetIds);
       const targets = catalogRef.current.files.filter((file) => idSet.has(file.id));
       if (targets.length === 0) return;
       const previous = new Map(targets.map((file) => [file.id, file.deletedAt ?? null]));
@@ -1604,7 +1744,8 @@ function AppShell(): JSX.Element {
         libraryBusyAlert('حذف قطعی فایل‌ها');
         return;
       }
-      const idSet = new Set(ids);
+      const targetIds = trashedFileIds(catalogRef.current.files, ids);
+      const idSet = new Set(targetIds);
       const targets = catalogRef.current.files.filter((file) => idSet.has(file.id));
       if (targets.length === 0) return;
       // Records go first (see handleErase): a failed deletion then
