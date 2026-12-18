@@ -26,15 +26,25 @@ import {
   type ZipEntryInfo,
 } from './contentText';
 import {
+  MAX_FILE_NAME_BYTES,
   exportFileName,
   extensionOf,
   mimeTypeOf,
   originalNameOfRecord,
   pickedFileName,
+  truncateToUtf8Bytes,
   uniqueBackupFileName,
   uniqueExportName,
+  utf8ByteLength,
 } from './filenames';
-import { BACKUP_CANCELLED, MAX_BACKUP_TOTAL_BYTES, writeBackupZip } from './backup';
+import { BACKUP_CANCELLED, MAX_BACKUP_BYTES, MAX_BACKUP_TOTAL_BYTES, writeBackupZip } from './backup';
+import {
+  acquireLibraryOperation,
+  activeLibraryOperationKind,
+  activeLibraryOperationToken,
+  releaseLibraryOperation,
+  type LibraryOperationHandle,
+} from './libraryOperationLock';
 import type { BackupEntrySource, BackupRangeReader, OpenBackup } from './backup';
 import type { Catalog } from './catalog';
 import type { TaskStore } from '../planner/tasks';
@@ -238,7 +248,12 @@ export async function raceWithCancellation<T>(
  * token between chunks; the caller decides what happens to a partial
  * destination.
  */
-async function copyOntoExistingFile(source: File, dest: File, token?: CancelToken): Promise<number> {
+async function copyOntoExistingFile(
+  source: File,
+  dest: File,
+  token?: CancelToken,
+  maxBytes?: number,
+): Promise<number> {
   const sourceHandle = source.open(FileMode.ReadOnly);
   const destHandle = dest.open(FileMode.WriteOnly);
   let aborted = false;
@@ -251,6 +266,11 @@ async function copyOntoExistingFile(source: File, dest: File, token?: CancelToke
       }
       const chunk = await sourceHandle.readBytes(1024 * 1024);
       if (chunk.length === 0) break;
+      // Counted cap: an oversized stream is refused before the chunk
+      // that crosses the cap reaches the destination.
+      if (maxBytes !== undefined && written + chunk.length > maxBytes) {
+        throw new Error(STORED_TOO_LARGE_MESSAGE);
+      }
       await destHandle.writeBytes(chunk);
       written += chunk.length;
     }
@@ -278,30 +298,57 @@ async function copyOntoExistingFile(source: File, dest: File, token?: CancelToke
  * removes it again when the copy fails or is cancelled, so a partial
  * copy never survives as an orphan.
  */
-async function streamCopy(source: File, dest: File, token?: CancelToken): Promise<void> {
+async function streamCopy(
+  source: File,
+  dest: File,
+  token?: CancelToken,
+  maxBytes?: number,
+): Promise<void> {
   if (dest.exists) dest.delete();
   dest.create();
   try {
-    await copyOntoExistingFile(source, dest, token);
+    await copyOntoExistingFile(source, dest, token, maxBytes);
   } catch (e) {
     eraseQuiet(dest);
     throw e;
   }
 }
 
-async function copyFileRobust(source: File, dest: File, token?: CancelToken): Promise<void> {
-  try {
-    await source.copy(dest);
-    if (token?.cancelled) {
-      eraseQuiet(dest);
-      throw new Error(IMPORT_CANCELLED);
+interface CopyRobustOptions {
+  /** Largest copy accepted, counted while streaming. */
+  maxBytes?: number;
+  /** Stream (counted) instead of the native copy. */
+  forceStream?: boolean;
+}
+
+async function copyFileRobust(
+  source: File,
+  dest: File,
+  token?: CancelToken,
+  opts?: CopyRobustOptions,
+): Promise<void> {
+  if (opts?.forceStream) {
+    await streamCopy(source, dest, token, opts.maxBytes);
+  } else {
+    try {
+      await source.copy(dest);
+      if (token?.cancelled) {
+        eraseQuiet(dest);
+        throw new Error(IMPORT_CANCELLED);
+      }
+    } catch (e) {
+      if (isImportCancelled(e)) throw e;
+      // A streamed fallback must re-check cancellation itself, and
+      // must never mask a refusal of an oversized native copy.
+      if (e instanceof Error && e.message === STORED_TOO_LARGE_MESSAGE) throw e;
+      await streamCopy(source, dest, token, opts?.maxBytes);
     }
-  } catch (e) {
-    if (isImportCancelled(e)) throw e;
-    await streamCopy(source, dest, token);
   }
   if (!dest.exists) {
     throw new Error('کپی فایل در کتابخانه ذخیره نشد.');
+  }
+  if (opts?.maxBytes !== undefined && dest.size > opts.maxBytes) {
+    throw new Error(STORED_TOO_LARGE_MESSAGE);
   }
 }
 
@@ -315,19 +362,33 @@ export async function copyIntoLibrary(
   sourceUri: string,
   storedName: string,
   token?: CancelToken,
+  opts?: { maxBytes?: number },
 ): Promise<File> {
+  const cap = saneMaxBytes(opts?.maxBytes ?? MAX_STORED_BYTES);
   beginLibraryFileOperationOrThrow();
   try {
     ensureDirs();
     const source = new File(sourceUri);
     const sourceSize = source.size;
+    // A declared size over the cap is refused before any byte is
+    // copied. A size reported as 0 is unknown, not empty: the copy
+    // then streams with the cap counted chunk by chunk.
+    if (Number.isFinite(sourceSize) && sourceSize > cap) {
+      throw new Error(STORED_TOO_LARGE_MESSAGE);
+    }
     const tmp = new File(libraryDir(), partialNameFor(storedName));
     const dest = new File(libraryDir(), storedName);
     try {
       eraseQuiet(tmp);
-      await copyFileRobust(source, tmp, token);
+      await copyFileRobust(source, tmp, token, {
+        maxBytes: cap,
+        forceStream: !(sourceSize > 0),
+      });
       if (!tmp.exists) {
         throw new Error('کپی فایل در کتابخانه ذخیره نشد.');
+      }
+      if (tmp.size > cap) {
+        throw new Error(STORED_TOO_LARGE_MESSAGE);
       }
       // The copy is published only when its size agrees with the
       // source size captured before copying began.
@@ -411,10 +472,18 @@ export interface ChunkFileWriter {
 const PARTIAL_SUFFIX = '.darspack-partial';
 let partialCounter = 0;
 
-/** Unique in-progress name next to the destination (same folder, so the publish move stays local). */
+/**
+ * Unique in-progress name next to the destination (same folder, so
+ * the publish move stays local). The base is shortened when needed
+ * so the whole sibling name stays within the file name limit even
+ * for a longest-possible destination name; stamp and counter keep
+ * every partial name unique.
+ */
 function partialNameFor(name: string): string {
   partialCounter += 1;
-  return `${name}${PARTIAL_SUFFIX}-${Date.now().toString(36)}-${partialCounter}`;
+  const suffix = `${PARTIAL_SUFFIX}-${Date.now().toString(36)}-${partialCounter}`;
+  const room = Math.max(0, MAX_FILE_NAME_BYTES - utf8ByteLength(suffix));
+  return `${truncateToUtf8Bytes(name, room)}${suffix}`;
 }
 
 /**
@@ -649,60 +718,100 @@ export async function openDirectoryFileWriter(
 export async function migrateLibrary(
   records: readonly LibraryFile[],
   newRootUri: string | null,
-  opts?: { persistNewRoot?: () => Promise<void> | void },
+  opts?: { persistNewRoot?: () => Promise<void> | void; token?: CancelToken },
 ): Promise<void> {
-  if (migratingLibrary || activeLibraryFileOperations > 0) {
+  // Operation registry: a migration never starts over another
+  // running library operation (including in the gaps between the
+  // other operation's files), and takes the registry itself when
+  // the caller has not already done so for this migration.
+  const activeKind = activeLibraryOperationKind();
+  let ownHandle: LibraryOperationHandle | null = null;
+  if (activeKind === null) {
+    ownHandle = acquireLibraryOperation('migration');
+  } else if (activeKind !== 'migration') {
     throw new Error('انتقال کتابخانه در حال انجام است.');
   }
-  if (!beginLibraryFileOperation()) {
-    throw new Error('انتقال کتابخانه در حال انجام است.');
-  }
-  migratingLibrary = true;
-  const created: File[] = [];
-  const cleanupCreated = (): void => {
-    for (const dst of created) eraseQuiet(dst);
+  const registryToken = ownHandle?.token ?? activeLibraryOperationToken();
+  const throwIfCancelled = (): void => {
+    if (opts?.token?.cancelled || registryToken?.cancelled) {
+      throw new Error(IMPORT_CANCELLED);
+    }
   };
   try {
-    if (newRootUri === libraryRootUri) return;
-    const oldRootUri = libraryRootUri;
-    const target = dirsFor(newRootUri);
-    target.library.create({ intermediates: true, idempotent: true });
-    target.trash.create({ intermediates: true, idempotent: true });
-
-    // Pre-flight: plan the copies, then refuse when any destination
-    // already exists — nothing is copied or deleted in that case.
-    const planned: Array<{ src: File; dst: File }> = [];
-    for (const record of records) {
-      const src = fileForRecord(record, oldRootUri);
-      if (!src.exists) continue;
-      planned.push({ src, dst: fileForRecord(record, newRootUri) });
+    if (migratingLibrary || activeLibraryFileOperations > 0) {
+      throw new Error('انتقال کتابخانه در حال انجام است.');
     }
-    for (const { dst } of planned) {
-      if (dst.exists) {
-        throw new Error('فایل مقصد از قبل وجود دارد؛ انتقال انجام نشد.');
-      }
+    if (!beginLibraryFileOperation()) {
+      throw new Error('انتقال کتابخانه در حال انجام است.');
     }
-
+    migratingLibrary = true;
+    const created: File[] = [];
+    const cleanupCreated = (): void => {
+      for (const dst of created) eraseQuiet(dst);
+    };
     try {
-      for (const { src, dst } of planned) {
-        created.push(dst);
-        await copyFileRobust(src, dst);
-        const srcHash = await hashOf(src);
-        const dstHash = await hashOf(dst);
-        if (!dst.exists || dst.size !== src.size || !srcHash || !dstHash || srcHash !== dstHash) {
-          throw new Error('بررسی فایل‌های منتقل‌شده ناموفق بود؛ انتقال انجام نشد.');
+      if (newRootUri === libraryRootUri) return;
+      throwIfCancelled();
+      const oldRootUri = libraryRootUri;
+      const target = dirsFor(newRootUri);
+      target.library.create({ intermediates: true, idempotent: true });
+      target.trash.create({ intermediates: true, idempotent: true });
+
+      // Pre-flight: plan the copies, then refuse when any destination
+      // already exists — nothing is copied or deleted in that case.
+      const planned: Array<{ record: LibraryFile; src: File; dst: File }> = [];
+      const plannedIds = new Set<number>();
+      for (const record of records) {
+        const src = fileForRecord(record, oldRootUri);
+        if (!src.exists) continue;
+        planned.push({ record, src, dst: fileForRecord(record, newRootUri) });
+        plannedIds.add(record.id);
+      }
+      for (const { dst } of planned) {
+        if (dst.exists) {
+          throw new Error('فایل مقصد از قبل وجود دارد؛ انتقال انجام نشد.');
         }
       }
-      await opts?.persistNewRoot?.();
-    } catch (e) {
-      cleanupCreated();
-      throw e;
+
+      try {
+        for (const { src, dst } of planned) {
+          throwIfCancelled();
+          created.push(dst);
+          await copyFileRobust(src, dst, opts?.token);
+          throwIfCancelled();
+          const srcHash = await hashOf(src);
+          const dstHash = await hashOf(dst);
+          if (!dst.exists || dst.size !== src.size || !srcHash || !dstHash || srcHash !== dstHash) {
+            throw new Error('بررسی فایل‌های منتقل‌شده ناموفق بود؛ انتقال انجام نشد.');
+          }
+        }
+        // Last cancellation point and final re-check, immediately
+        // before the new root is persisted: a record whose file
+        // appeared in the old root while copying was not part of
+        // the verified set, so the switch would strand it there.
+        throwIfCancelled();
+        for (const record of records) {
+          if (plannedIds.has(record.id)) continue;
+          if (fileForRecord(record, oldRootUri).exists) {
+            throw new Error('فهرست فایل‌ها هنگام انتقال تغییر کرد؛ انتقال انجام نشد.');
+          }
+        }
+        await opts?.persistNewRoot?.();
+      } catch (e) {
+        cleanupCreated();
+        throw e;
+      }
+      // The new root is persisted, so the switch is committed from
+      // here: deleting the just-created copies would strand the
+      // settings on a root whose files were removed.
+      libraryRootUri = newRootUri;
+      for (const { src } of planned) eraseQuiet(src);
+    } finally {
+      migratingLibrary = false;
+      endLibraryFileOperation();
     }
-    libraryRootUri = newRootUri;
-    for (const { src } of planned) eraseQuiet(src);
   } finally {
-    migratingLibrary = false;
-    endLibraryFileOperation();
+    releaseLibraryOperation(ownHandle);
   }
 }
 
@@ -715,14 +824,27 @@ export async function hashOf(file: File): Promise<string | null> {
   }
 }
 
-/** Move a record's stored file to trash (toTrash) or back to the library. */
+/**
+ * Move a record's stored file to trash (toTrash) or back to the
+ * library, under the file-operation gate. A copy already in the
+ * target folder is a success with nothing to move; when copies sit
+ * in both folders, the target-side copy is the stale duplicate and
+ * is removed first so the move never lands on itself or an
+ * existing destination.
+ */
 export async function moveRecordFile(file: LibraryFile, toTrash: boolean): Promise<void> {
-  ensureDirs();
-  const source = recordFile(file);
-  if (!source.exists) return;
-  const targetDir = toTrash ? trashDir() : libraryDir();
-  const dest = new File(targetDir, storedNameOf(file));
-  await source.move(dest);
+  beginLibraryFileOperationOrThrow();
+  try {
+    ensureDirs();
+    const source = recordFile(file);
+    if (!source.exists) return;
+    const targetDir = toTrash ? trashDir() : libraryDir();
+    const dest = new File(targetDir, storedNameOf(file));
+    if (dest.exists) dest.delete();
+    await source.move(dest);
+  } finally {
+    endLibraryFileOperation();
+  }
 }
 
 /**
@@ -744,13 +866,33 @@ export async function reconcileLibraryFiles(
       const oppositeDir = record.deletedAt ? dirs.library : dirs.trash;
       expectedFile = new File(expectedDir, storedNameOf(record));
       const oppositeFile = new File(oppositeDir, storedNameOf(record));
-      if (expectedFile.exists) {
+      const expectedExists = expectedFile.exists;
+      const oppositeExists = oppositeFile.exists;
+      if (expectedExists && oppositeExists) {
+        // Both folders hold a copy: the expected one stands and
+        // the opposite duplicate is removed explicitly, instead
+        // of lingering until a later sweep.
+        eraseQuiet(oppositeFile);
         results.push({ ...record, available: true });
         continue;
       }
-      if (oppositeFile.exists) {
-        ensureDirs();
-        await oppositeFile.move(expectedFile);
+      if (expectedExists) {
+        results.push({ ...record, available: true });
+        continue;
+      }
+      if (oppositeExists) {
+        // Moving across folders is a file operation: never during
+        // a migration, which owns both roots while it runs.
+        if (!beginLibraryFileOperation()) {
+          results.push({ ...record, available: false });
+          continue;
+        }
+        try {
+          ensureDirs();
+          await oppositeFile.move(expectedFile);
+        } finally {
+          endLibraryFileOperation();
+        }
         results.push({ ...record, available: true });
         continue;
       }
@@ -770,10 +912,28 @@ export async function reconcileLibraryFiles(
   return results;
 }
 
-/** Permanently delete a record's stored file. Missing files are fine; a failed delete throws. */
+/**
+ * Permanently delete a record's stored file from both folders, so
+ * an opposite-folder copy cannot survive an erase. Missing files
+ * are fine; a failed delete throws after both folders were tried.
+ */
 export function eraseRecordFile(file: LibraryFile): void {
-  const target = recordFile(file);
-  if (target.exists) target.delete();
+  beginLibraryFileOperationOrThrow();
+  try {
+    const dirs = dirsFor(libraryRootUri);
+    const storedName = storedNameOf(file);
+    let firstError: unknown = null;
+    for (const dir of [recordFile(file), new File(file.deletedAt ? dirs.library : dirs.trash, storedName)]) {
+      try {
+        if (dir.exists) dir.delete();
+      } catch (e) {
+        firstError ??= e;
+      }
+    }
+    if (firstError) throw firstError;
+  } finally {
+    endLibraryFileOperation();
+  }
 }
 
 /** Best-effort removal of one stored copy by name; true when a file was removed. */
@@ -1025,16 +1185,26 @@ export async function openStoredFileChunks(
 ): Promise<BackupEntrySource | null> {
   const target = recordFile(record);
   if (!target.exists) return null;
-  if (target.size > MAX_STORED_BYTES) {
+  const declaredSize = target.size;
+  if (declaredSize > MAX_STORED_BYTES) {
     throw new Error(STORED_TOO_LARGE_MESSAGE);
   }
   return {
-    size: target.size,
+    // A size reported as 0 is unknown, not empty: declaring 0 would
+    // make the archive writer reject the streamed bytes as a size
+    // change, so no size is declared in that case and the streamed
+    // total below enforces the cap instead.
+    size: declaredSize > 0 ? declaredSize : undefined,
     async *open(): AsyncIterable<Uint8Array> {
       const pull = chunkPullForFile(target, token);
+      let streamed = 0;
       for (;;) {
         const chunk = await pull();
         if (chunk === null) return;
+        streamed += chunk.length;
+        if (streamed > MAX_STORED_BYTES) {
+          throw new Error(STORED_TOO_LARGE_MESSAGE);
+        }
         yield chunk;
       }
     },
@@ -1065,8 +1235,7 @@ export async function storedFileChunkSource(
  * a promise chain so concurrent callers cannot move each other's
  * offset. A failed read closes the handle and the next read reopens.
  */
-export function fileRangeReader(file: File): BackupRangeReader {
-  const readerSize = file.size;
+function rangeReaderForSize(file: File, readerSize: number): BackupRangeReader {
   let handle: OpenFileHandle | null = null;
   let chain: Promise<void> = Promise.resolve();
   const doRead = async (offset: number, length: number): Promise<Uint8Array> => {
@@ -1105,6 +1274,69 @@ export function fileRangeReader(file: File): BackupRangeReader {
       return run;
     },
   };
+}
+
+/**
+ * Range reader trusting the file's declared size. Some providers
+ * report a size of 0 for a non-empty file; such a reader reports 0
+ * and its reads come back empty. Prefer `openFileRangeReader` when
+ * the declared size may be 0.
+ */
+export function fileRangeReader(file: File): BackupRangeReader {
+  return rangeReaderForSize(file, file.size);
+}
+
+/**
+ * Probe a file's true size by seeking: 1-byte reads binary-search
+ * the end of file, so the contents are never loaded whole. Stops
+ * one byte past the backup archive cap — a larger file reports
+ * that sentinel size and is refused by the archive reader's own
+ * cap check.
+ */
+async function probeFileSize(file: File): Promise<number> {
+  const handle = file.open(FileMode.ReadOnly) as OpenFileHandle;
+  const hasByteAt = async (offset: number): Promise<boolean> => {
+    handle.offset = offset;
+    const chunk = await handle.readBytes(1);
+    return chunk.length > 0;
+  };
+  try {
+    let present = 0; // bytes [0, present) are known to exist
+    let emptyAt = 1; // offset `emptyAt` is the current empty bound candidate
+    while (emptyAt <= MAX_BACKUP_BYTES && (await hasByteAt(emptyAt))) {
+      present = emptyAt + 1;
+      emptyAt *= 2;
+    }
+    if (emptyAt > MAX_BACKUP_BYTES) {
+      if (await hasByteAt(MAX_BACKUP_BYTES)) return MAX_BACKUP_BYTES + 1;
+      emptyAt = MAX_BACKUP_BYTES;
+    }
+    while (present < emptyAt) {
+      const mid = present + Math.floor((emptyAt - present) / 2);
+      if (await hasByteAt(mid)) present = mid + 1;
+      else emptyAt = mid;
+    }
+    return present;
+  } finally {
+    try {
+      handle.close();
+    } catch {
+      // Closing is best-effort; the probe result is already decided.
+    }
+  }
+}
+
+/**
+ * Range reader whose size is probed from the file itself when the
+ * declared size is 0 (unknown), so a picked backup from such a
+ * provider opens instead of being read as an empty archive.
+ */
+export async function openFileRangeReader(file: File): Promise<BackupRangeReader> {
+  const declared = file.size;
+  if (Number.isFinite(declared) && declared > 0) {
+    return rangeReaderForSize(file, Math.trunc(declared));
+  }
+  return rangeReaderForSize(file, await probeFileSize(file));
 }
 
 /**
