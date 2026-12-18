@@ -33,6 +33,14 @@ import {
   type LoadedCatalog,
 } from './library/catalogStorage';
 import { createCatalogStore, type CatalogStore } from './library/catalogMutations';
+import {
+  clearSweepHold,
+  decideBlockerRestoreOutcome,
+  evaluateCatalogLoad,
+  loadSweepHold,
+  setSweepHold,
+} from './library/catalogBoot';
+import { isLibraryOperationActive } from './library/libraryOperationLock';
 import type { Catalog } from './library/catalog';
 import { todayDateKey } from './core/jalali';
 import { loadTaskStoreDetailed, saveTaskStore } from './planner/tasksStorage';
@@ -95,6 +103,8 @@ import {
   trashDir,
   storedFileFor,
   sweepOrphanedStoredFiles,
+  listStoredEntryNames,
+  quarantineOrphanedStoredFiles,
 } from './library/files';
 import {
   applyMetaFillLocal,
@@ -126,6 +136,7 @@ import {
   saveHintVotes,
   saveLibraryUri,
   saveSyncAddress,
+  libraryUriReadFailed,
 } from './settings/appSettings';
 import {
   loadAiSettingsDetailed,
@@ -507,6 +518,10 @@ function AppShell(): JSX.Element {
   const [catalogRecoveredWarning, setCatalogRecoveredWarning] = useState(false);
   const [catalogCorruptOpen, setCatalogCorruptOpen] = useState(false);
   const catalogCorruptBlockedRef = useRef(false);
+  /** Whether unreferenced stored files await an explicit user decision. */
+  const [sweepHoldOpen, setSweepHoldOpen] = useState(false);
+  /** False when the configured library root could not be read at load. */
+  const libraryRootReliableRef = useRef(true);
   /**
    * Whether the loaded catalog accounts for every stored file, so
    * unreferenced files are safe to sweep. False whenever either
@@ -763,6 +778,7 @@ function AppShell(): JSX.Element {
     syncTokenRef.current !== null ||
     aiRunsRef.current.size > 0 ||
     isMigratingLibrary() ||
+    isLibraryOperationActive() ||
     isLibraryFileOperationActive();
 
   /**
@@ -785,23 +801,94 @@ function AppShell(): JSX.Element {
   const applyLoadedCatalog = async (
     detailed: LoadedCatalog,
     isCancelled?: () => boolean,
+    reliability?: { rootReliable?: boolean; chatRefsReliable?: boolean },
   ): Promise<void> => {
-    catalogSweepSafeRef.current =
-      detailed.status === 'ok' &&
-      !detailed.readFailed &&
-      !detailed.primaryCorrupt &&
-      !detailed.backupCorrupt &&
-      !detailed.slotsDisagree;
-    setCatalogRecoveredWarning(detailed.corrupt && detailed.recoveredFromBackup);
-    const catalogBlocked =
-      detailed.status === 'corrupt' ||
-      detailed.status === 'read-failed' ||
-      (detailed.source === 'none' && detailed.status !== 'missing');
-    catalogCorruptBlockedRef.current = catalogBlocked;
-    setCatalogCorruptOpen(catalogBlocked);
-    const files = await reconcileLibraryFiles(detailed.catalog.files);
+    const rootReliable = reliability?.rootReliable ?? libraryRootReliableRef.current;
+    const chatRefsReliable = reliability?.chatRefsReliable ?? !chatPersistenceBlockedRef.current;
+    const persistedHold = await loadSweepHold();
+    let missingHasLeftovers = false;
+    if (detailed.status === 'missing') {
+      const names = rootReliable ? listStoredEntryNames() : null;
+      const chatRefIds: number[] = [];
+      for (const chat of aiChatsRef.current) {
+        for (const message of chat.messages) {
+          if (typeof message.fileRefId === 'number') chatRefIds.push(message.fileRefId);
+        }
+      }
+      // An unlistable folder counts as unknown contents, not as empty.
+      missingHasLeftovers = names === null || names.length > 0 || chatRefIds.length > 0;
+    }
+    const evaluation = evaluateCatalogLoad({
+      loaded: detailed,
+      persistedHold: persistedHold !== null,
+      missingHasLeftovers,
+      rootReliable,
+      chatRefsReliable,
+    });
+    if (evaluation.holdReasons.length > 0) {
+      void setSweepHold(evaluation.holdReasons[0]);
+    }
+    catalogSweepSafeRef.current = evaluation.sweepSafe;
+    setCatalogRecoveredWarning(
+      detailed.corrupt && detailed.recoveredFromBackup && detailed.primaryPreserved !== false,
+    );
+    catalogCorruptBlockedRef.current = evaluation.blocked;
+    setCatalogCorruptOpen(evaluation.blocked);
+    setSweepHoldOpen(evaluation.holdActive && !evaluation.blocked);
+    // Availability is reconciled against the configured root only
+    // when that root was read reliably; against a fallback root the
+    // result would wrongly mark missing files and persist it.
+    const files = rootReliable
+      ? await reconcileLibraryFiles(detailed.catalog.files)
+      : detailed.catalog.files;
     if (isCancelled?.()) return;
-    catalogStore.replace({ files, nextId: detailed.catalog.nextId });
+    catalogStore.replace(
+      { files, nextId: detailed.catalog.nextId },
+      { persist: evaluation.persistBootCatalog },
+    );
+  };
+
+  /** Discard unreferenced stored files by explicit user decision. */
+  const handleSweepHoldDiscard = (): void => {
+    void (async () => {
+      if (isLibraryWorkActive()) return;
+      const cleared = await clearSweepHold();
+      if (!cleared) {
+        reportStorageError('برداشتن نگه‌داشت پاک‌سازی خودکار ناموفق بود؛ فایل‌ها دست‌نخورده ماندند.');
+        return;
+      }
+      catalogSweepSafeRef.current = true;
+      setSweepHoldOpen(false);
+      sweepOrphansIfIdle();
+    })();
+  };
+
+  /** Move unreferenced stored files to the holding folder by explicit user decision. */
+  const handleSweepHoldQuarantine = (): void => {
+    void (async () => {
+      if (isLibraryWorkActive()) return;
+      const report = await quarantineOrphanedStoredFiles(catalogStore.getSnapshot().files);
+      if (report.failed.length > 0) {
+        reportStorageError(
+          `همهٔ فایل‌های اضافی جابه‌جا نشدند؛ نگه‌داشت پاک‌سازی خودکار همچنان فعال است.\n\n${report.failed.slice(0, 5).join('\n')}`,
+        );
+        return;
+      }
+      const cleared = await clearSweepHold();
+      if (!cleared) {
+        reportStorageError('برداشتن نگه‌داشت پاک‌سازی خودکار ناموفق بود.');
+        return;
+      }
+      catalogSweepSafeRef.current = true;
+      setSweepHoldOpen(false);
+      if (report.moved.length > 0) {
+        Alert.alert(
+          'فایل‌های بدون سابقه',
+          `${persianDigits(String(report.moved.length))} فایل به پوشهٔ «نگه‌داری» منتقل شد و حذف نشد.`,
+        );
+      }
+      sweepOrphansIfIdle();
+    })();
   };
 
   /** A cancellation token that fires when the given signal aborts. */
@@ -874,6 +961,11 @@ function AppShell(): JSX.Element {
           if (appSettings.readFailed) {
             bootProblems.push('بعضی از تنظیمات برنامه خوانده نشد؛ برای آن‌ها مقدار پیش‌فرض در نظر گرفته شد.');
           }
+          if (libraryUriReadFailed(appSettings)) {
+            bootProblems.push(
+              'مسیر پوشهٔ کتابخانه خوانده نشد؛ تا تلاش دوباره، فهرست کتابخانه ذخیره نمی‌شود و پاک‌سازی خودکار انجام نمی‌شود.',
+            );
+          }
           if (hintVotesLoad.status === 'read-failed' || hintVotesLoad.corrupt) {
             bootProblems.push('داده‌های یادگیری دسته‌بندی خوانده نشد.');
           }
@@ -904,6 +996,15 @@ function AppShell(): JSX.Element {
               detailed.error ? `فهرست کتابخانه خوانده نشد: ${detailed.error}` : 'فهرست کتابخانه خوانده نشد.',
             );
           }
+          if (
+            detailed.corrupt &&
+            detailed.recoveredFromBackup &&
+            (detailed.primaryCorrupt && !detailed.primaryPreserved)
+          ) {
+            bootProblems.push(
+              'یک کپی خوانا‌نشدهٔ فهرست کتابخانه کنار گذاشته نشد و تا بازیابی موفق آن، روی همان کپی نوشته نمی‌شود.',
+            );
+          }
           if (detailed.repaired) {
             bootProblems.push('بعضی از پرونده‌های فهرست کتابخانه نیاز به اصلاح داشتند و اصلاح شدند؛ هیچ فایلی حذف نشد.');
           }
@@ -924,7 +1025,11 @@ function AppShell(): JSX.Element {
               });
             });
           }
-          await applyLoadedCatalog(detailed, () => cancelled);
+          libraryRootReliableRef.current = !libraryUriReadFailed(appSettings);
+          await applyLoadedCatalog(detailed, () => cancelled, {
+            rootReliable: libraryRootReliableRef.current,
+            chatRefsReliable: aiChatsLoad.status !== 'error',
+          });
           if (cancelled) return;
           sweepOrphansIfIdle();
         },
@@ -939,6 +1044,7 @@ function AppShell(): JSX.Element {
         // that may still hold the only readable copies.
         catalogCorruptBlockedRef.current = true;
         setCatalogCorruptOpen(true);
+        void setSweepHold('unknown');
         taskPersistenceBlockedRef.current = true;
         chatPersistenceBlockedRef.current = true;
       })
@@ -2137,13 +2243,13 @@ function AppShell(): JSX.Element {
   const retryCatalogLoad = (): void => {
     void (async () => {
       const detailed = await loadCatalogDetailed();
-      if (detailed.status !== 'ok') {
+      await applyLoadedCatalog(detailed);
+      if (catalogCorruptBlockedRef.current) {
         reportStorageError(
           'خواندن فهرست کتابخانه دوباره ناموفق بود؛ فایل‌های کتابخانه دست‌نخورده ماندند. می‌توانید بازیابی از پشتیبان یا شروع تازه را انتخاب کنید.',
         );
         return;
       }
-      await applyLoadedCatalog(detailed);
       sweepOrphansIfIdle();
       void drainPendingShares();
     })();
@@ -2161,15 +2267,20 @@ function AppShell(): JSX.Element {
     const consider = (id: number): void => {
       if (Number.isFinite(id) && Math.trunc(id) >= floor) floor = Math.trunc(id) + 1;
     };
-    for (const dir of [libraryDir(), trashDir()]) {
-      try {
-        for (const item of dir.list()) {
-          const match = /^(\d+)-/.exec(item.name);
-          if (match) consider(Number(match[1]));
+    // Folder names floor ids only when the configured root was
+    // read reliably; against a fallback root they say nothing
+    // about the real leftovers.
+    if (libraryRootReliableRef.current) {
+      for (const dir of [libraryDir(), trashDir()]) {
+        try {
+          for (const item of dir.list()) {
+            const match = /^(\d+)-/.exec(item.name);
+            if (match) consider(Number(match[1]));
+          }
+        } catch {
+          // An unlistable folder contributes no floor; the chat scan
+          // below still protects referenced ids.
         }
-      } catch {
-        // An unlistable folder contributes no floor; the chat scan
-        // below still protects referenced ids.
       }
     }
     for (const chat of aiChatsRef.current) {
@@ -2184,11 +2295,18 @@ function AppShell(): JSX.Element {
   const handleFreshStartCatalog = (): void => {
     const floor = catalogFloorNextId();
     clearCatalogWriteProtection();
+    void setSweepHold('fresh-start');
     catalogSweepSafeRef.current = false;
     catalogCorruptBlockedRef.current = false;
     setCatalogCorruptOpen(false);
     setCatalogRecoveredWarning(false);
     catalogStore.replace({ files: [], nextId: floor });
+    // Persist even when the replacement changed nothing in memory:
+    // otherwise the next launch finds no catalog at all again.
+    void saveCatalog(catalogStore.getSnapshot()).catch(() => {
+      reportStorageError(CATALOG_SAVE_ERROR);
+    });
+    setSweepHoldOpen(true);
     Alert.alert(
       'شروع تازه',
       'فهرست کتابخانه از ابتدا ساخته شد. فایل‌های روی گوشی دست‌نخورده ماندند و شمارهٔ فایل‌های جدید از ادامهٔ شماره‌های قبلی شروع می‌شود؛ فایل‌های قدیمی در فهرست تازه نمایش داده نمی‌شوند.',
@@ -2220,29 +2338,55 @@ function AppShell(): JSX.Element {
             opened,
             token,
           );
-          clearCatalogWriteProtection();
-          catalogSweepSafeRef.current = false;
-          catalogCorruptBlockedRef.current = false;
-          setCatalogCorruptOpen(false);
-          setCatalogRecoveredWarning(false);
-          try {
-            await saveCatalog(catalogRef.current);
-          } catch {
-            reportStorageError(CATALOG_SAVE_ERROR);
-          }
-          void drainPendingShares();
           const taskSuffix =
             restoredTasks > 0
               ? `\n${persianDigits(String(restoredTasks))} برنامه هم بازیابی شد.`
               : '';
-          Alert.alert(
-            'بازیابی پشتیبان',
-            cancelled
-              ? `بازیابی لغو شد؛ ${persianDigits(String(restored))} فایل تا اینجا بازیابی شده است.${taskSuffix}`
-              : failed > 0
-                ? `${persianDigits(String(restored))} فایل بازیابی شد؛ ${persianDigits(String(failed))} فایل ناقص یا خراب بود و جا ماند.${taskSuffix}`
-                : `${persianDigits(String(restored))} فایل با موفقیت بازیابی شد. فهرست کتابخانه از این پشتیبان ساخته شد.${taskSuffix}`,
-          );
+          // A cancelled or partially failed restore must not replace
+          // the blocked catalog: both stored slots stay untouched
+          // until the restore completes cleanly, or the user
+          // explicitly accepts the restored/failed counts.
+          const outcome = decideBlockerRestoreOutcome({ cancelled, failed });
+          const unblockAndPersist = (): void => {
+            clearCatalogWriteProtection();
+            void setSweepHold('blocker-restore');
+            catalogSweepSafeRef.current = false;
+            catalogCorruptBlockedRef.current = false;
+            setCatalogCorruptOpen(false);
+            setCatalogRecoveredWarning(false);
+            setSweepHoldOpen(true);
+            void saveCatalog(catalogRef.current).catch(() => {
+              reportStorageError(CATALOG_SAVE_ERROR);
+            });
+            void drainPendingShares();
+          };
+          if (outcome === 'unblock') {
+            unblockAndPersist();
+            Alert.alert(
+              'بازیابی پشتیبان',
+              `${persianDigits(String(restored))} فایل با موفقیت بازیابی شد. فهرست کتابخانه از این پشتیبان ساخته شد.${taskSuffix}`,
+            );
+          } else if (outcome === 'confirm-unblock') {
+            Alert.alert(
+              'بازیابی پشتیبان ناقص بود',
+              `${persianDigits(String(restored))} فایل بازیابی شد؛ ${persianDigits(String(failed))} فایل ناقص یا خراب بود و جا ماند.${taskSuffix}\n\nاگر با همین فهرست ناقص ادامه دهید، فهرست ذخیره‌شده جایگزین می‌شود.`,
+              [
+                {
+                  text: 'باقی ماندن مسدود',
+                  style: 'cancel',
+                },
+                {
+                  text: 'ادامه با همین فهرست',
+                  onPress: unblockAndPersist,
+                },
+              ],
+            );
+          } else {
+            Alert.alert(
+              'بازیابی پشتیبان',
+              `بازیابی لغو شد؛ ${persianDigits(String(restored))} فایل تا اینجا بازیابی شده است. فهرست ذخیره‌شده تغییر نکرد و می‌توانید دوباره تلاش کنید.${taskSuffix}`,
+            );
+          }
         } catch (e) {
           const message = e instanceof Error ? e.message : String(e);
           Alert.alert('بازیابی پشتیبان', `بازیابی ناموفق بود.\n\n${message.slice(0, 200)}`);
@@ -3540,6 +3684,34 @@ function AppShell(): JSX.Element {
               style={styles.storageBannerClose}
             >
               <X size={15} color={theme.muted} strokeWidth={2.2} />
+            </Pressable>
+          </View>
+        ) : null}
+        {sweepHoldOpen && !catalogCorruptOpen ? (
+          <View style={styles.storageBanner}>
+            <Text style={styles.storageBannerText}>
+              فایل‌هایی روی گوشی هست که در فهرست فعلی کتابخانه سابقه ندارند و پاک‌سازی خودکارشان متوقف است. می‌توانید آن‌ها را حذف کنید، به پوشهٔ «نگه‌داری» ببرید تا بمانند، یا تصمیم را بگذارید برای بعد.
+            </Text>
+            <Pressable
+              accessibilityRole="button"
+              onPress={handleSweepHoldDiscard}
+              style={styles.storageCardButton}
+            >
+              <Text style={styles.storageCardButtonText}>حذف فایل‌های بدون سابقه</Text>
+            </Pressable>
+            <Pressable
+              accessibilityRole="button"
+              onPress={handleSweepHoldQuarantine}
+              style={styles.storageCardButton}
+            >
+              <Text style={styles.storageCardButtonText}>بردن به پوشهٔ نگه‌داری</Text>
+            </Pressable>
+            <Pressable
+              accessibilityRole="button"
+              onPress={() => setSweepHoldOpen(false)}
+              style={styles.storageCardButton}
+            >
+              <Text style={styles.storageCardButtonText}>تصمیم بعدی</Text>
             </Pressable>
           </View>
         ) : null}

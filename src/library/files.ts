@@ -1016,6 +1016,86 @@ export async function sweepOrphanedStoredFiles(
   return { removed, failed, kept };
 }
 
+function holdingDir(): Directory {
+  return libraryRootUri
+    ? new Directory(new Directory(libraryRootUri), 'holding')
+    : new Directory(Paths.document, 'darspack', 'holding');
+}
+
+/**
+ * Names of the plain files currently in the library and trash
+ * folders, or null when either folder cannot be listed. Callers
+ * deciding whether a catalog load can be trusted treat null as
+ * "unknown contents", never as an empty folder.
+ */
+export function listStoredEntryNames(): string[] | null {
+  const names: string[] = [];
+  for (const dir of [libraryDir(), trashDir()]) {
+    try {
+      for (const item of dir.list()) {
+        if (item instanceof File) names.push(item.name);
+      }
+    } catch {
+      return null;
+    }
+  }
+  return names;
+}
+
+export interface QuarantineReport {
+  /** Unreferenced file names moved into the holding folder. */
+  moved: string[];
+  /** Names that could not be moved. */
+  failed: string[];
+}
+
+/**
+ * Move every stored file no record references out of the library
+ * and trash folders into a sibling holding folder, so a later
+ * orphan sweep cannot delete files whose catalog history is
+ * uncertain. Referenced files and subfolders are untouched; a
+ * name already present in the holding folder is kept there and
+ * the stored copy is reported as failed rather than overwritten.
+ */
+export async function quarantineOrphanedStoredFiles(
+  records: readonly LibraryFile[],
+): Promise<QuarantineReport> {
+  const referenced = new Set<string>();
+  for (const record of records) referenced.add(storedNameOf(record));
+  const moved: string[] = [];
+  const failed: string[] = [];
+  const targetDir = holdingDir();
+  try {
+    targetDir.create({ intermediates: true, idempotent: true });
+  } catch {
+    return { moved, failed: ['holding'] };
+  }
+  for (const dir of [libraryDir(), trashDir()]) {
+    let items: Array<File | Directory>;
+    try {
+      items = dir.list();
+    } catch {
+      failed.push(dir.name);
+      continue;
+    }
+    for (const item of items) {
+      if (!(item instanceof File) || referenced.has(item.name)) continue;
+      const dest = new File(targetDir, item.name);
+      try {
+        if (dest.exists) {
+          failed.push(item.name);
+          continue;
+        }
+        await item.move(dest);
+        moved.push(item.name);
+      } catch {
+        failed.push(item.name);
+      }
+    }
+  }
+  return { moved, failed };
+}
+
 /** The stored File for a record (current library root). */
 export function storedFileFor(record: LibraryFile): File {
   return recordFile(record);
