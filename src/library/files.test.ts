@@ -1155,11 +1155,13 @@ describe('exportBackupToDirectory / restoreBackupEntryToStored', () => {
     expect(isLibraryFileOperationActive()).toBe(false);
   });
 
-  it('fails the export on an oversize entry and cleans up reservation and partial', async () => {
+  it('skips an oversize entry, reports it as missing and cleans up the partial', async () => {
     setStored(`${DEFAULT_LIBRARY}/1-a.txt`, { size: MAX_STORED_BYTES + 1 });
     const catalog = { nextId: 2, files: [makeRecord({ size: MAX_STORED_BYTES + 1 })] };
-    await expect(exportBackupToDirectory(DIR, catalog, undefined, { now: WHEN })).rejects.toThrow();
-    expect(hasStored(`${DIR}/darspack-backup-2026-12-15-143022.zip`)).toBe(false);
+    const result = await exportBackupToDirectory(DIR, catalog, undefined, { now: WHEN });
+    expect(result.included).toBe(0);
+    expect(result.missing).toBe(1);
+    expect(hasStored(`${DIR}/darspack-backup-2026-12-15-143022.zip`)).toBe(true);
     expect(partialUris()).toEqual([]);
     expect(isLibraryFileOperationActive()).toBe(false);
   });

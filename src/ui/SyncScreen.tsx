@@ -71,6 +71,29 @@ export interface SyncScreenProps {
   /** Optional starting phase for preview harnesses; omitted in the app. */
   initialPhase?: SyncPhase;
   initialErrorText?: string;
+  /**
+   * Phase and checkbox selection held by the app shell across
+   * unmounts (the PIN is never held this way). Optional; omitted in
+   * previews. A held phase takes precedence over `initialPhase`.
+   */
+  initialSavedPhase?: SyncPhase | null;
+  initialCheckedDownloads?: readonly string[];
+  initialCheckedUploads?: readonly string[];
+  initialConnectedBaseUrl?: string;
+  onSavedPhaseChange?: (phase: SyncPhase) => void;
+  onSelectionChange?: (
+    checkedDownloads: readonly string[],
+    checkedUploads: readonly string[],
+    connectedBaseUrl: string,
+  ) => void;
+}
+
+/** Screen-local UI state the app shell can hold across unmounts. */
+export interface SyncScreenUiState {
+  phase: SyncPhase;
+  checkedDownloads: readonly string[];
+  checkedUploads: readonly string[];
+  connectedBaseUrl: string;
 }
 
 export type SyncPhase =
@@ -226,7 +249,9 @@ export function SyncScreen(props: SyncScreenProps): JSX.Element {
   const styles = useMemo(() => createStyles(theme), [theme]);
   const { initialAddress, initialAddressDraft, onAddressDraftChange, onBack, onConnect, onExecute, onCancel, onRememberAddress, initialPhase, initialErrorText } = props;
 
-  const [phase, setPhase] = useState<SyncPhase>(initialPhase ?? { kind: 'connect' });
+  const [phase, setPhase] = useState<SyncPhase>(
+    props.initialSavedPhase ?? initialPhase ?? { kind: 'connect' },
+  );
   const [address, setAddress] = useState(initialAddressDraft ?? initialAddress ?? '');
   const changeAddress = useCallback(
     (next: string): void => {
@@ -237,17 +262,44 @@ export function SyncScreen(props: SyncScreenProps): JSX.Element {
   );
   const [pin, setPin] = useState('');
   const [focus, setFocus] = useState<string | null>(null);
-  const [connectedBaseUrl, setConnectedBaseUrl] = useState('');
+  const [connectedBaseUrl, setConnectedBaseUrl] = useState(props.initialConnectedBaseUrl ?? '');
   const [connectBusy, setConnectBusy] = useState(false);
   const [errorText, setErrorText] = useState<string | null>(initialErrorText ?? null);
   const [scanning, setScanning] = useState(false);
   const [cameraPermission, requestCameraPermission] = useCameraPermissions();
   const scanHandledRef = useRef(false);
   const [checkedDownloads, setCheckedDownloads] = useState<ReadonlySet<string>>(() =>
-    initialPhase?.kind === 'preview' ? new Set(initialPhase.plan.downloads.map((d) => d.sha256)) : new Set(),
+    props.initialCheckedDownloads
+      ? new Set(props.initialCheckedDownloads)
+      : initialPhase?.kind === 'preview'
+        ? new Set(initialPhase.plan.downloads.map((d) => d.sha256))
+        : new Set(),
   );
   const [checkedUploads, setCheckedUploads] = useState<ReadonlySet<string>>(() =>
-    initialPhase?.kind === 'preview' ? new Set(initialPhase.plan.uploads.map((u) => u.sha256)) : new Set(),
+    props.initialCheckedUploads
+      ? new Set(props.initialCheckedUploads)
+      : initialPhase?.kind === 'preview'
+        ? new Set(initialPhase.plan.uploads.map((u) => u.sha256))
+        : new Set(),
+  );
+  // Held-state reporting goes through refs so an in-flight connect or
+  // execute that finishes after this screen unmounted still lands in
+  // the shell-held state instead of dropping its result.
+  const heldNotifyRef = useRef({ onSavedPhaseChange: props.onSavedPhaseChange, onSelectionChange: props.onSelectionChange });
+  heldNotifyRef.current.onSavedPhaseChange = props.onSavedPhaseChange;
+  heldNotifyRef.current.onSelectionChange = props.onSelectionChange;
+  const checkedDownloadsRef = useRef(checkedDownloads);
+  const checkedUploadsRef = useRef(checkedUploads);
+  const connectedBaseUrlRef = useRef(connectedBaseUrl);
+  const changePhase = useCallback((next: SyncPhase): void => {
+    setPhase(next);
+    heldNotifyRef.current.onSavedPhaseChange?.(next);
+  }, []);
+  const notifySelection = useCallback(
+    (downloads: ReadonlySet<string>, uploads: ReadonlySet<string>, baseUrl: string): void => {
+      heldNotifyRef.current.onSelectionChange?.([...downloads], [...uploads], baseUrl);
+    },
+    [],
   );
   const [showAllDownloads, setShowAllDownloads] = useState(false);
   const [showAllUploads, setShowAllUploads] = useState(false);
@@ -347,10 +399,16 @@ export function SyncScreen(props: SyncScreenProps): JSX.Element {
       const plan = await onConnect(baseUrl, normalizedPin);
       onRememberAddress(baseUrl);
       changeAddress(baseUrl);
+      connectedBaseUrlRef.current = baseUrl;
       setConnectedBaseUrl(baseUrl);
-      setCheckedDownloads(new Set(plan.downloads.map((d) => d.sha256)));
-      setCheckedUploads(new Set(plan.uploads.map((u) => u.sha256)));
-      setPhase({ kind: 'preview', plan });
+      const downloads = new Set(plan.downloads.map((d) => d.sha256));
+      const uploads = new Set(plan.uploads.map((u) => u.sha256));
+      checkedDownloadsRef.current = downloads;
+      checkedUploadsRef.current = uploads;
+      setCheckedDownloads(downloads);
+      setCheckedUploads(uploads);
+      notifySelection(downloads, uploads, baseUrl);
+      changePhase({ kind: 'preview', plan });
     } catch (e) {
       setErrorText(e instanceof SyncError ? syncErrorFa(e.code) : syncErrorFa('http'));
     } finally {
@@ -383,22 +441,28 @@ export function SyncScreen(props: SyncScreenProps): JSX.Element {
     }
   };
 
-  const toggleDownload = useCallback((sha: string): void => {
-    setCheckedDownloads((prev) => {
-      const next = new Set(prev);
+  const toggleDownload = useCallback(
+    (sha: string): void => {
+      const next = new Set(checkedDownloadsRef.current);
       if (next.has(sha)) next.delete(sha);
       else next.add(sha);
-      return next;
-    });
-  }, []);
-  const toggleUpload = useCallback((sha: string): void => {
-    setCheckedUploads((prev) => {
-      const next = new Set(prev);
+      checkedDownloadsRef.current = next;
+      setCheckedDownloads(next);
+      notifySelection(next, checkedUploadsRef.current, connectedBaseUrlRef.current);
+    },
+    [notifySelection],
+  );
+  const toggleUpload = useCallback(
+    (sha: string): void => {
+      const next = new Set(checkedUploadsRef.current);
       if (next.has(sha)) next.delete(sha);
       else next.add(sha);
-      return next;
-    });
-  }, []);
+      checkedUploadsRef.current = next;
+      setCheckedUploads(next);
+      notifySelection(checkedDownloadsRef.current, next, connectedBaseUrlRef.current);
+    },
+    [notifySelection],
+  );
 
   const doExecute = async (plan: SyncPlan): Promise<void> => {
     const selection: SyncSelection = {
@@ -412,16 +476,16 @@ export function SyncScreen(props: SyncScreenProps): JSX.Element {
       selection.downloads.length +
       selection.uploads.length +
       selection.metadata.filter((m) => !fillIsEmpty(m.toRemote) || !fillIsEmpty(m.toLocal)).length;
-    setPhase({
+    changePhase({
       kind: 'running',
       progress: { label: 'در حال آماده‌سازی…', done: 0, total, currentName: null },
     });
     setErrorText(null);
     try {
       const result = await onExecute(selection, (progress) =>
-        setPhase({ kind: 'running', progress }),
+        changePhase({ kind: 'running', progress }),
       );
-      setPhase({ kind: 'result', result });
+      changePhase({ kind: 'result', result });
     } catch (e) {
       const detail =
         e instanceof SyncError
@@ -430,7 +494,7 @@ export function SyncScreen(props: SyncScreenProps): JSX.Element {
             ? `${syncErrorFa('http')}\n${e.message.slice(0, 200)}`
             : syncErrorFa('http');
       setErrorText(detail);
-      setPhase({ kind: 'preview', plan });
+      changePhase({ kind: 'preview', plan });
     }
   };
 
@@ -521,7 +585,7 @@ export function SyncScreen(props: SyncScreenProps): JSX.Element {
         <View style={styles.footer}>
           <AnimatedPressable
             onPress={() => {
-              setPhase({ kind: 'connect' });
+              changePhase({ kind: 'connect' });
               void doConnect();
             }}
             style={styles.primaryButton}
@@ -562,6 +626,27 @@ export function SyncScreen(props: SyncScreenProps): JSX.Element {
             </Text>
             {errorText ? <Text style={styles.errorText}>{errorText}</Text> : null}
           </FadeRise>
+
+          {!validPin(pin) ? (
+            <FadeRise delay={20} style={styles.card}>
+              <Text style={styles.label}>رمز (PIN)</Text>
+              <TextInput
+                value={pin}
+                onChangeText={setPin}
+                placeholder="رمز ۶ رقمی"
+                placeholderTextColor={theme.faint}
+                style={[styles.input, styles.ltrInput]}
+                keyboardType="number-pad"
+                secureTextEntry
+                autoCapitalize="none"
+                autoCorrect={false}
+                returnKeyType="done"
+              />
+              <Text style={styles.hint}>
+                رمز ذخیره نمی‌شود؛ برای ادامهٔ همگام‌سازی، رمز رایانه را دوباره وارد کنید.
+              </Text>
+            </FadeRise>
+          ) : null}
 
           {nothingToDo ? (
             <FadeRise delay={40} style={styles.card}>

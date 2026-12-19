@@ -121,6 +121,16 @@ export async function loadAppSettings(): Promise<AppSettings> {
   return (await loadAppSettingsDetailed()).settings;
 }
 
+/**
+ * True when the library root URI itself could not be read. The
+ * setting then holds its default (the internal root), which may
+ * not be the configured root, so callers must not reconcile,
+ * sweep, persist availability, or floor ids against it.
+ */
+export function libraryUriReadFailed(loaded: LoadedAppSettings): boolean {
+  return loaded.failures.some((failure) => failure.key === LIBRARY_URI_KEY);
+}
+
 export async function saveDetectFromContent(enabled: boolean): Promise<boolean> {
   try {
     await AsyncStorage.setItem(DETECT_KEY, enabled ? '1' : '0');

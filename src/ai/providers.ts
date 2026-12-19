@@ -10,13 +10,14 @@
  * text streams over SSE for both when the caller asks; tool calls are
  * accumulated and delivered whole.
  */
-import { isSupportedDirectFileMime } from './mimeSniff';
+import { isSupportedDirectFileMime, sniffMimeType } from './mimeSniff';
 import { toGeminiDeclarations, toOpenAiTools } from './tools';
 import {
   capCodePoints,
   cleanSingleLineField,
   newAiId,
   stripBidiAndControlChars,
+  type AiAccessTier,
   type AiChatMessage,
   type AiModelOption,
   type AiProviderId,
@@ -27,6 +28,20 @@ import {
 export const PROVIDER_TURN_TIMEOUT_MS = 180_000;
 export const PROVIDER_TITLE_TIMEOUT_MS = 60_000;
 export const PROVIDER_MODELS_TIMEOUT_MS = 30_000;
+/** Persisted file parts replayed on one request: only the most recent. */
+export const MAX_REPLAYED_FILE_PARTS = 1;
+export const MAX_REPLAYED_FILE_PARTS_HARD = 4;
+/** Decoded bytes of replayed file parts allowed on one request. */
+export const MAX_REPLAYED_FILE_BYTES = 18 * 1024 * 1024;
+export const MAX_PROVIDER_JSON_BYTES = 4 * 1024 * 1024;
+export const MAX_PROVIDER_ERROR_BYTES = 256 * 1024;
+export const MAX_PROVIDER_MODELS_BYTES = 8 * 1024 * 1024;
+export const MAX_PROVIDER_TITLE_BYTES = 256 * 1024;
+export const MAX_SSE_BUFFER_CHARS = 1024 * 1024;
+export const MAX_SSE_TOTAL_CHARS = 8 * 1024 * 1024;
+export const MAX_STREAMED_TEXT_CHARS = 500_000;
+export const MAX_STREAMED_TOOL_ARGS_CHARS = 64_000;
+const PROVIDER_TOO_LARGE_MESSAGE = 'پاسخ ارائه‌دهنده بزرگ‌تر از حد مجاز بود.';
 
 const PROVIDER_TIMEOUT_MESSAGE = 'مهلت زمانی درخواست تمام شد؛ دوباره تلاش کنید.';
 
@@ -67,41 +82,121 @@ export interface SendTurnOptions {
    * request and never re-read from disk per round.
    */
   filePartCache?: Map<number, ResolvedFilePart | null>;
+  /** Access tier for this request; persisted file replay is stripped under strict. */
+  tier?: AiAccessTier;
+  /** Set false to strip persisted file parts (transient live parts still send). */
+  replayFileParts?: boolean;
+  maxReplayedFileParts?: number;
+  maxReplayedFileBytes?: number;
+  /** File ids known to be trashed; their parts are never replayed. */
+  trashedFileIds?: ReadonlySet<number> | ((fileId: number) => boolean);
+}
+
+export interface ReplayFilePartOptions {
+  provider?: AiProviderId;
+  model?: string;
+  tier?: AiAccessTier;
+  replayFileParts?: boolean;
+  maxReplayedFileParts?: number;
+  maxReplayedFileBytes?: number;
+  trashedFileIds?: ReadonlySet<number> | ((fileId: number) => boolean);
+}
+
+function isTrashedFileId(fileId: number, trashed?: ReplayFilePartOptions['trashedFileIds']): boolean {
+  if (!trashed) return false;
+  return typeof trashed === 'function' ? trashed(fileId) : trashed.has(fileId);
+}
+
+/** Decoded byte length of a base64 string, or null when malformed. */
+export function decodedBase64ApproxBytes(dataBase64: string): number | null {
+  if (typeof dataBase64 !== 'string' || dataBase64.length === 0) return null;
+  if (!/^[A-Za-z0-9+/]*={0,2}$/.test(dataBase64) || dataBase64.length % 4 !== 0) return null;
+  const padding = dataBase64.endsWith('==') ? 2 : dataBase64.endsWith('=') ? 1 : 0;
+  const bytes = Math.floor((dataBase64.length * 3) / 4) - padding;
+  return bytes >= 0 ? bytes : null;
 }
 
 /**
- * Collect the raw file parts referenced by history: transient parts
- * from the live run win; persisted fileRefIds are re-resolved through
- * the caller’s resolver so later turns replay the same attachment.
+ * Whether a persisted (previous-turn) file part may replay on this
+ * request: not under strict, not when replay is disabled, not for a
+ * trashed file, and only to the provider/model that originally
+ * received it. Live transient parts from this run are exempt: they
+ * were produced by a tool call in the current turn.
  */
-async function preloadFileParts(
+export function isPersistedReplayAllowed(
+  msg: AiChatMessage,
+  options: ReplayFilePartOptions = {},
+): boolean {
+  if (typeof msg.fileRefId === 'number' && isTrashedFileId(msg.fileRefId, options.trashedFileIds)) {
+    return false;
+  }
+  if (options.replayFileParts === false) return false;
+  if (options.tier === 'strict') return false;
+  if (!options.provider || !options.model) return false;
+  return msg.filePartProvider === options.provider && msg.filePartModel === options.model;
+}
+
+/**
+ * Collect the raw file parts referenced by history, capped: only the
+ * most recent parts (one by default), within a total decoded-byte
+ * budget, skipping trashed files. Transient parts from the live run
+ * win over re-resolution; persisted fileRefIds are re-resolved
+ * through the caller's resolver only when replay is allowed for this
+ * provider/model/tier (see `isPersistedReplayAllowed`), so a file
+ * read under another provider, model or a tighter tier is not sent
+ * again until the model reads it afresh.
+ */
+export async function preloadFileParts(
   messages: readonly AiChatMessage[],
   resolver?: SendTurnOptions['resolveFilePart'],
   cache?: Map<number, ResolvedFilePart | null>,
+  options: ReplayFilePartOptions = {},
 ): Promise<Map<number, ResolvedFilePart>> {
+  const wanted = Number.isFinite(options.maxReplayedFileParts)
+    ? Math.max(0, Math.min(MAX_REPLAYED_FILE_PARTS_HARD, Math.trunc(options.maxReplayedFileParts as number)))
+    : MAX_REPLAYED_FILE_PARTS;
+  const maxBytes = Number.isFinite(options.maxReplayedFileBytes)
+    ? Math.max(0, Math.trunc(options.maxReplayedFileBytes as number))
+    : MAX_REPLAYED_FILE_BYTES;
   const out = new Map<number, ResolvedFilePart>();
-  for (const msg of messages) {
+  if (wanted === 0 || maxBytes === 0) return out;
+  // Distinct file ids by their most recent message, newest first.
+  const latestById = new Map<number, { msg: AiChatMessage; index: number }>();
+  messages.forEach((msg, index) => {
+    const fileId = msg.filePart?.fileId ?? msg.fileRefId;
+    if (typeof fileId !== 'number' || !Number.isFinite(fileId)) return;
+    latestById.set(Math.trunc(fileId), { msg, index });
+  });
+  const ordered = [...latestById.entries()].sort((a, b) => b[1].index - a[1].index);
+  let totalBytes = 0;
+  for (const [fileId, { msg }] of ordered) {
+    if (out.size >= wanted) break;
+    if (isTrashedFileId(fileId, options.trashedFileIds)) continue;
+    let part: ResolvedFilePart | null = null;
     if (msg.filePart) {
-      out.set(msg.filePart.fileId, msg.filePart);
-      cache?.set(msg.filePart.fileId, msg.filePart);
-      continue;
-    }
-    if (typeof msg.fileRefId === 'number' && !out.has(msg.fileRefId)) {
-      const cached = cache?.get(msg.fileRefId);
+      part = msg.filePart;
+      cache?.set(fileId, part);
+    } else if (typeof msg.fileRefId === 'number') {
+      if (!isPersistedReplayAllowed(msg, options)) continue;
+      const cached = cache?.get(fileId);
       if (cached) {
-        out.set(msg.fileRefId, cached);
+        part = cached;
+      } else if (cache?.has(fileId)) {
         continue;
-      }
-      if (!resolver || cache?.has(msg.fileRefId)) continue;
-      try {
-        const resolved = await resolver(msg.fileRefId);
-        cache?.set(msg.fileRefId, resolved);
-        if (resolved) out.set(msg.fileRefId, resolved);
-      } catch {
-        cache?.set(msg.fileRefId, null);
-        // Unresolvable part: the turn replays without the attachment.
+      } else if (resolver) {
+        try {
+          part = (await resolver(fileId)) ?? null;
+        } catch {
+          part = null;
+        }
+        cache?.set(fileId, part);
       }
     }
+    if (!part) continue;
+    const bytes = decodedBase64ApproxBytes(part.dataBase64);
+    if (bytes === null || bytes > maxBytes - totalBytes) continue;
+    totalBytes += bytes;
+    out.set(fileId, part);
   }
   return out;
 }
@@ -123,11 +218,48 @@ export function delimitedFileNameForModel(name: string): string {
  * Replay goes through the same gate as the first send, so a part
  * resolved by any caller is checked before it can be attached.
  */
+const BASE64_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+
+/** Decode only the head of a base64 string (for content sniffing). */
+export function decodeBase64HeadBytes(dataBase64: string, maxBytes: number): Uint8Array | null {
+  if (typeof dataBase64 !== 'string' || dataBase64.length === 0) return null;
+  if (!Number.isFinite(maxBytes) || maxBytes <= 0) return new Uint8Array(0);
+  const wanted = Math.min(Math.trunc(maxBytes), 4096);
+  const take = Math.min(dataBase64.length, Math.ceil(wanted / 3) * 4);
+  const out: number[] = [];
+  for (let i = 0; i < take; i += 4) {
+    const c0 = dataBase64[i] ?? '';
+    const c1 = dataBase64[i + 1] ?? '';
+    const c2 = dataBase64[i + 2] ?? '';
+    const c3 = dataBase64[i + 3] ?? '';
+    if (c0 === '=' || c0 === '') break;
+    const v0 = BASE64_ALPHABET.indexOf(c0);
+    const v1 = c1 === '=' || c1 === '' ? 0 : BASE64_ALPHABET.indexOf(c1);
+    const v2 = c2 === '=' || c2 === '' ? 0 : BASE64_ALPHABET.indexOf(c2);
+    const v3 = c3 === '=' || c3 === '' ? 0 : BASE64_ALPHABET.indexOf(c3);
+    if (v0 < 0 || v1 < 0 || v2 < 0 || v3 < 0) return null;
+    out.push((v0 << 2) | (v1 >> 4));
+    if (c2 !== '=' && c2 !== '') out.push(((v1 & 15) << 4) | (v2 >> 2));
+    if (c3 !== '=' && c3 !== '') out.push(((v2 & 3) << 6) | v3);
+    if (out.length >= wanted) break;
+  }
+  return new Uint8Array(out.slice(0, wanted));
+}
+
 export function isAttachableFilePart(part: ResolvedFilePart): boolean {
   const mimeType = typeof part.mimeType === 'string' ? part.mimeType.trim().toLowerCase() : '';
   if (mimeType === 'image/svg+xml') return false;
   if (typeof part.name === 'string' && /\.svg$/i.test(part.name.trim())) return false;
-  return isSupportedDirectFileMime(mimeType);
+  if (!isSupportedDirectFileMime(mimeType)) return false;
+  // A sniffed type that disagrees with the declared MIME type is a
+  // mismatch: arbitrary bytes must not ride along under a trusted
+  // extension or MIME label.
+  const head = decodeBase64HeadBytes(part.dataBase64, 1024);
+  if (head) {
+    const sniffed = sniffMimeType(head);
+    if (sniffed && sniffed !== mimeType) return false;
+  }
+  return true;
 }
 
 export class ProviderError extends Error {
@@ -313,6 +445,58 @@ export function sseDataPayloads(block: string): string[] {
 }
 
 /**
+ * Read a JSON response body with a byte cap. Streams through the
+ * reader when available so an oversized body is refused while
+ * reading instead of after a whole-body allocation; otherwise falls
+ * back to text (still capped by length) and finally to `json()` for
+ * runtimes/test doubles without either.
+ */
+export async function readBoundedJson(response: Response, maxBytes: number): Promise<unknown> {
+  const cap = Number.isFinite(maxBytes) && maxBytes > 0 ? Math.trunc(maxBytes) : MAX_PROVIDER_JSON_BYTES;
+  const body = (response as unknown as { body?: { getReader?: unknown } }).body;
+  const getReader = body?.getReader as
+    | ((this: unknown) => { read: () => Promise<{ done: boolean; value?: Uint8Array }>; cancel?: () => Promise<void> })
+    | undefined;
+  if (typeof getReader === 'function') {
+    const reader = getReader.call(body);
+    const chunks: Uint8Array[] = [];
+    let total = 0;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value) {
+        total += value.length;
+        if (total > cap) {
+          try { await reader.cancel?.(); } catch { // best effort
+          }
+          throw new ProviderError(PROVIDER_TOO_LARGE_MESSAGE);
+        }
+        chunks.push(value);
+      }
+    }
+    const merged = new Uint8Array(total);
+    let offset = 0;
+    for (const chunk of chunks) { merged.set(chunk, offset); offset += chunk.length; }
+    return JSON.parse(new TextDecoder().decode(merged)) as unknown;
+  }
+  const textFn = (response as unknown as { text?: unknown }).text;
+  if (typeof textFn === 'function') {
+    const text = await (textFn.call(response) as Promise<string>);
+    if (typeof text === 'string' && text.length > cap) throw new ProviderError(PROVIDER_TOO_LARGE_MESSAGE);
+    return JSON.parse(text) as unknown;
+  }
+  return response.json() as Promise<unknown>;
+}
+
+async function readJsonUnderTimeout(
+  response: Response,
+  timeoutState: TimeoutSignalState,
+  maxBytes: number,
+): Promise<unknown> {
+  return timeoutState.guard(readBoundedJson(response, maxBytes));
+}
+
+/**
  * Read a fetch Response body as SSE events. Uses the streaming reader
  * when the runtime offers one; otherwise falls back to the whole text
  * so tool calls still arrive (just not incrementally).
@@ -324,6 +508,7 @@ async function readSse(
 ): Promise<void> {
   if (typeof TextDecoder === 'undefined') {
     const text = await response.text();
+    if (text.length > MAX_SSE_TOTAL_CHARS) throw new ProviderError(PROVIDER_TOO_LARGE_MESSAGE);
     for (const payload of sseDataPayloads(text)) onPayload(payload);
     return;
   }
@@ -333,6 +518,7 @@ async function readSse(
     | undefined;
   if (typeof getReader !== 'function') {
     const text = await response.text();
+    if (text.length > MAX_SSE_TOTAL_CHARS) throw new ProviderError(PROVIDER_TOO_LARGE_MESSAGE);
     for (const payload of sseDataPayloads(text)) onPayload(payload);
     return;
   }
@@ -345,12 +531,19 @@ async function readSse(
   }
   const decoder = new TextDecoder();
   let buffer = '';
+  let totalChars = 0;
   try {
     for (;;) {
       if (signal?.aborted) throw makeAbortError();
       const { done, value } = await reader.read();
       if (done) break;
       buffer += decoder.decode(value, { stream: true });
+      totalChars += value?.length ?? 0;
+      if (totalChars > MAX_SSE_TOTAL_CHARS || buffer.length > MAX_SSE_BUFFER_CHARS) {
+        try { await reader.cancel?.(); } catch { // best effort
+        }
+        throw new ProviderError(PROVIDER_TOO_LARGE_MESSAGE);
+      }
       let idx: number;
       while ((idx = buffer.indexOf('\n\n')) >= 0) {
         const block = buffer.slice(0, idx);
@@ -450,6 +643,18 @@ function openRouterToolCalls(message: Record<string, unknown>): ToolCall[] {
   return calls;
 }
 
+function replayOptionsFor(provider: AiProviderId, opts: SendTurnOptions): ReplayFilePartOptions {
+  return {
+    provider,
+    model: opts.model,
+    tier: opts.tier,
+    replayFileParts: opts.replayFileParts,
+    maxReplayedFileParts: opts.maxReplayedFileParts,
+    maxReplayedFileBytes: opts.maxReplayedFileBytes,
+    trashedFileIds: opts.trashedFileIds,
+  };
+}
+
 async function sendOpenRouterTurn(opts: SendTurnOptions): Promise<ProviderTurnResult> {
   const apiKey = providerApiKey(opts.apiKey);
   const stream = Boolean(opts.onTextDelta);
@@ -457,9 +662,10 @@ async function sendOpenRouterTurn(opts: SendTurnOptions): Promise<ProviderTurnRe
     model: opts.model,
     messages: toOpenRouterMessages(
       opts.messages,
-      await preloadFileParts(opts.messages, opts.resolveFilePart, opts.filePartCache),
+      await preloadFileParts(opts.messages, opts.resolveFilePart, opts.filePartCache, replayOptionsFor('openrouter', opts)),
     ),
     stream,
+    provider: { data_collection: 'deny' },
   };
   if (opts.toolsEnabled) {
     body.tools = toOpenAiTools();
@@ -488,7 +694,7 @@ async function sendOpenRouterTurn(opts: SendTurnOptions): Promise<ProviderTurnRe
       let detail = '';
       try {
         detail = redactApiKeyFromText(
-          errText((await timeoutState.guard(response.json())) as unknown),
+          errText((await readJsonUnderTimeout(response, timeoutState, MAX_PROVIDER_ERROR_BYTES)) as unknown),
           opts.apiKey,
         );
       } catch (e) {
@@ -502,7 +708,7 @@ async function sendOpenRouterTurn(opts: SendTurnOptions): Promise<ProviderTurnRe
       );
     }
     if (!stream) {
-      const json = (await timeoutState.guard(response.json())) as Record<string, unknown>;
+      const json = (await readJsonUnderTimeout(response, timeoutState, MAX_PROVIDER_JSON_BYTES)) as Record<string, unknown>;
       const choices = Array.isArray(json.choices) ? json.choices : [];
       const first = isRecord(choices[0]) ? choices[0] : {};
       const message = isRecord(first.message) ? first.message : {};
@@ -672,7 +878,7 @@ async function sendGeminiTurn(opts: SendTurnOptions): Promise<ProviderTurnResult
   const body: Record<string, unknown> = {
     contents: toGeminiContents(
       opts.messages,
-      await preloadFileParts(opts.messages, opts.resolveFilePart, opts.filePartCache),
+      await preloadFileParts(opts.messages, opts.resolveFilePart, opts.filePartCache, replayOptionsFor('google', opts)),
     ),
     systemInstruction: { parts: [{ text: SYSTEM_PROMPT }] },
   };
@@ -701,7 +907,7 @@ async function sendGeminiTurn(opts: SendTurnOptions): Promise<ProviderTurnResult
       let detail = '';
       try {
         detail = redactApiKeyFromText(
-          errText((await timeoutState.guard(response.json())) as unknown),
+          errText((await readJsonUnderTimeout(response, timeoutState, MAX_PROVIDER_ERROR_BYTES)) as unknown),
           opts.apiKey,
         );
       } catch (e) {
@@ -715,7 +921,7 @@ async function sendGeminiTurn(opts: SendTurnOptions): Promise<ProviderTurnResult
       );
     }
     if (!stream) {
-      const json = (await timeoutState.guard(response.json())) as Record<string, unknown>;
+      const json = (await readJsonUnderTimeout(response, timeoutState, MAX_PROVIDER_JSON_BYTES)) as Record<string, unknown>;
       const candidates = Array.isArray(json.candidates) ? json.candidates : [];
       const first = isRecord(candidates[0]) ? candidates[0] : {};
       const turn = geminiTurnParts(first);
@@ -842,6 +1048,7 @@ export async function generateChatTitle(opts: {
             ],
             max_tokens: 60,
             stream: false,
+            provider: { data_collection: 'deny' },
           }),
           signal: timeoutState.signal,
         });
@@ -850,7 +1057,7 @@ export async function generateChatTitle(opts: {
         throw e;
       }
       if (!response.ok) throw new ProviderError(`OpenRouter (${response.status})`, response.status);
-      const json = (await timeoutState.guard(response.json())) as Record<string, unknown>;
+      const json = (await readJsonUnderTimeout(response, timeoutState, MAX_PROVIDER_TITLE_BYTES)) as Record<string, unknown>;
       const choices = Array.isArray(json.choices) ? json.choices : [];
       const first = isRecord(choices[0]) ? choices[0] : {};
       const message = isRecord(first.message) ? first.message : {};
@@ -881,7 +1088,7 @@ export async function generateChatTitle(opts: {
       throw e;
     }
     if (!response.ok) throw new ProviderError(`Google AI (${response.status})`, response.status);
-    const json = (await timeoutState.guard(response.json())) as Record<string, unknown>;
+    const json = (await readJsonUnderTimeout(response, timeoutState, MAX_PROVIDER_TITLE_BYTES)) as Record<string, unknown>;
     const candidates = Array.isArray(json.candidates) ? json.candidates : [];
     const first = isRecord(candidates[0]) ? candidates[0] : {};
     return cleanTitle(geminiTurnParts(first).text);
@@ -913,7 +1120,7 @@ export async function fetchOpenRouterModels(
       throw new ProviderError('ارتباط با OpenRouter برقرار نشد؛ اینترنت را بررسی کنید.');
     }
     if (!response.ok) throw new ProviderError(`OpenRouter (${response.status})`, response.status);
-    const json = (await timeoutState.guard(response.json())) as Record<string, unknown>;
+    const json = (await readJsonUnderTimeout(response, timeoutState, MAX_PROVIDER_MODELS_BYTES)) as Record<string, unknown>;
   const data = Array.isArray(json.data) ? json.data : [];
   const out: AiModelOption[] = [];
   for (const entry of data) {
@@ -967,7 +1174,7 @@ export async function fetchGoogleModels(
         let detail = '';
         try {
           detail = redactApiKeyFromText(
-            errText((await timeoutState.guard(response.json())) as unknown),
+            errText((await readJsonUnderTimeout(response, timeoutState, MAX_PROVIDER_ERROR_BYTES)) as unknown),
             apiKey,
           );
         } catch (e) {

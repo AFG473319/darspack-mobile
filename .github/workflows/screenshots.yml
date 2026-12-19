@@ -16,13 +16,35 @@ on:
         type: string
   pull_request:
     paths:
-      - 'src/**'
+      # Only modules the shots build renders can change a capture:
+      # the UI screens, the harness, and the core/planner/library/
+      # AI modules they import. Dependency, entry and config
+      # changes are included because they change the built app.
+      - 'src/ui/**'
+      - 'src/shots/**'
+      - 'src/core/**'
+      - 'src/planner/**'
+      - 'src/settings/**'
+      - 'src/library/classify.ts'
+      - 'src/library/filenames.ts'
+      - 'src/library/syncPlan.ts'
+      - 'src/library/syncClient.ts'
+      - 'src/library/files.ts'
+      - 'src/ai/types.ts'
+      - 'src/ai/toolSummary.ts'
+      - 'src/ai/tools.ts'
+      - 'src/ai/modelCatalog.ts'
+      - 'src/ai/keyStore.ts'
       - 'shots/**'
       - '.github/workflows/screenshots.yml'
       - 'app.json'
       - 'assets/**'
       - 'babel.config.js'
       - 'plugins/**'
+      - 'package.json'
+      - 'package-lock.json'
+      - 'index.ts'
+      - 'tsconfig.json'
 
 permissions:
   contents: read
@@ -37,10 +59,14 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
 
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: package-lock.json
 
       - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
         with:
@@ -65,14 +91,8 @@ jobs:
           "$SDKMANAGER" "platform-tools" "platforms;android-36" "build-tools;36.0.0"
           "$SDKMANAGER" --channel=3 "platforms;android-37" "build-tools;37.0.0" || true
 
-      # npm ci when a lockfile is present, otherwise npm install.
       - name: Install dependencies
-        run: |
-          if [ -f package-lock.json ]; then
-            npm ci --no-audit --no-fund
-          else
-            npm install --no-audit --no-fund
-          fi
+        run: npm ci --no-audit --no-fund
 
       # The shots build replaces the app entry point with the harness
       # root (src/shots/ShotsApp). Production builds keep src/App;
@@ -117,6 +137,16 @@ jobs:
           gradle.write_text(text, encoding="utf-8")
           print("patched android/app/build.gradle: abiFilters set")
           PYEOF
+
+      - name: Cache Gradle
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-${{ runner.os }}-${{ hashFiles('android/gradle/wrapper/gradle-wrapper.properties', 'android/app/build.gradle', 'android/build.gradle', 'android/gradle.properties') }}
+          restore-keys: |
+            gradle-${{ runner.os }}-
 
       - name: Build release APK (embedded bundle, emulator ABIs)
         working-directory: android

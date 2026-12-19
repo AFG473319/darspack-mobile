@@ -2,10 +2,16 @@ name: CI
 
 on:
   push:
+    branches:
+      - '**'
   pull_request:
 
 permissions:
   contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   check:
@@ -13,26 +19,21 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
 
-      # npm caching is not enabled here: setup-node's npm cache
-      # requires a lockfile to key on and would fail when
-      # package-lock.json is absent.
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: package-lock.json
 
       - name: Check app and package versions agree
         run: |
           python3 -c 'import json; app=json.load(open("app.json"))["expo"]; pkg=json.load(open("package.json")); vc=app["android"]["versionCode"]; assert app["version"]==pkg["version"], "app.json version does not match package.json version"; assert isinstance(vc,int) and not isinstance(vc,bool) and vc>0, "android.versionCode must be a positive integer"'
 
-      # npm ci when a lockfile is present, otherwise npm install.
       - name: Install dependencies
-        run: |
-          if [ -f package-lock.json ]; then
-            npm ci --no-audit --no-fund
-          else
-            npm install --no-audit --no-fund
-          fi
+        run: npm ci --no-audit --no-fund
 
       - name: Audit dependencies
         run: npm audit --audit-level=high
@@ -42,13 +43,6 @@ jobs:
 
       - name: Test
         run: npm test
-
-      # Non-blocking: expo-doctor flags SDK/version mismatches we may want
-      # to review, but it must not fail the build on its own. Remove
-      # continue-on-error once the pinned versions are doctor-clean.
-      - name: Expo doctor (non-blocking)
-        continue-on-error: true
-        run: npx expo-doctor
 
       - name: Android bundle export (smoke check)
         env:
@@ -71,10 +65,14 @@ jobs:
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
 
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: package-lock.json
 
       - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
         with:
@@ -96,19 +94,31 @@ jobs:
           # during the build when licenses are accepted.
           "$SDKMANAGER" --channel=3 "platforms;android-37" "build-tools;37.0.0" || true
 
-      # npm ci when a lockfile is present, otherwise npm install.
       - name: Install dependencies
-        run: |
-          if [ -f package-lock.json ]; then
-            npm ci --no-audit --no-fund
-          else
-            npm install --no-audit --no-fund
-          fi
+        run: npm ci --no-audit --no-fund
 
       - name: Generate the native Android project (CI only)
         env:
           CI: 'true'
         run: npx expo prebuild --platform android --no-install
+
+      # Assert what landed in the generated manifest before building:
+      # cleartext stays enabled for user-entered LAN addresses, backup
+      # is off, and no network security config overrides cleartext.
+      - name: Assert generated Android manifest
+        run: |
+          MANIFEST=android/app/src/main/AndroidManifest.xml
+          if [ ! -f "$MANIFEST" ]; then
+            echo "generated AndroidManifest.xml not found" >&2
+            exit 1
+          fi
+          grep -q 'android:usesCleartextTraffic="true"' "$MANIFEST" || { echo "usesCleartextTraffic is not true in generated manifest" >&2; exit 1; }
+          grep -q 'android:allowBackup="false"' "$MANIFEST" || { echo "allowBackup is not false in generated manifest" >&2; exit 1; }
+          if grep -q 'android:networkSecurityConfig' "$MANIFEST"; then
+            echo "generated manifest must not set a network security config" >&2
+            exit 1
+          fi
+          echo "generated Android manifest: cleartext on, allowBackup off, no network security config"
 
       # Enable ABI splits + universal APK. The SDK 58 template already
       # debug-signs the release build, so artifacts install for testing.
@@ -145,6 +155,16 @@ jobs:
           print("patched android/app/build.gradle: ABI splits enabled")
           PYEOF
 
+      - name: Cache Gradle
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-${{ runner.os }}-${{ hashFiles('android/gradle/wrapper/gradle-wrapper.properties', 'android/app/build.gradle', 'android/build.gradle', 'android/gradle.properties') }}
+          restore-keys: |
+            gradle-${{ runner.os }}-
+
       - name: Build release APKs (arm64-v8a, armeabi-v7a, universal)
         working-directory: android
         run: ./gradlew assembleRelease --no-daemon --stacktrace
@@ -165,6 +185,47 @@ jobs:
             cp "$src" "dist-apk/darspack-mobile-${VERSION}-${abi}.apk"
           done
           ls -lh dist-apk
+
+      # Assert package id, versionCode/versionName, native ABIs and
+      # the non-debuggable release type from the APKs themselves, so
+      # a template or config drift fails here instead of on a phone.
+      - name: Assert APK package, version, ABIs and debuggable flag
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          AAPT2=$(find "$SDK_ROOT/build-tools" -name aapt2 -type f | sort -V | tail -n 1)
+          echo "Using $AAPT2"
+          EXPECTED_PACKAGE=$(python3 -c "import json; print(json.load(open('app.json'))['expo']['android']['package'])")
+          EXPECTED_VERSION_NAME=$(python3 -c "import json; print(json.load(open('app.json'))['expo']['version'])")
+          EXPECTED_VERSION_CODE=$(python3 -c "import json; print(json.load(open('app.json'))['expo']['android']['versionCode'])")
+          for apk in dist-apk/*.apk; do
+            BADGING=$("$AAPT2" dump badging "$apk")
+            case "$BADGING" in
+              *"package: name='$EXPECTED_PACKAGE' versionCode='$EXPECTED_VERSION_CODE' versionName='$EXPECTED_VERSION_NAME'"*)
+                ;;
+              *)
+                echo "badging package/version mismatch for $apk" >&2
+                printf '%s\n' "$BADGING" | head -n 1 >&2
+                exit 1
+                ;;
+            esac
+            if printf '%s' "$BADGING" | grep -q 'application-debuggable'; then
+              echo "debuggable APK: $apk" >&2
+              exit 1
+            fi
+            case "$apk" in
+              *arm64-v8a.apk)
+                printf '%s' "$BADGING" | grep -q "'arm64-v8a'" || { echo "missing arm64-v8a native code in $apk" >&2; exit 1; }
+                ;;
+              *armeabi-v7a.apk)
+                printf '%s' "$BADGING" | grep -q "'armeabi-v7a'" || { echo "missing armeabi-v7a native code in $apk" >&2; exit 1; }
+                ;;
+              *universal.apk)
+                printf '%s' "$BADGING" | grep -q "'arm64-v8a'" || { echo "missing arm64-v8a native code in $apk" >&2; exit 1; }
+                printf '%s' "$BADGING" | grep -q "'armeabi-v7a'" || { echo "missing armeabi-v7a native code in $apk" >&2; exit 1; }
+                ;;
+            esac
+            echo "OK (badging): $apk"
+          done
 
       # Fail the build here — not on the phone — when an APK is not
       # properly signed or the three APKs were signed by different keys

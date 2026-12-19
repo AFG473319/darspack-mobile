@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+  MAX_FILE_NAME_BYTES,
+  MAX_STORED_NAME_BYTES,
   baseName,
   ensureExtension,
   exportFileName,
@@ -15,6 +17,7 @@ import {
   sanitizeFileName,
   shareIntakeName,
   stemOf,
+  stripNameControls,
   storedNameFor,
   uniqueBackupFileName,
   uniqueExportName,
@@ -317,5 +320,41 @@ describe('uniqueBackupFileName', () => {
     expect(uniqueBackupFileName(new Date(Number.NaN), { taken: ['darspack-backup.zip'] })).toBe(
       'darspack-backup (2).zip',
     );
+  });
+});
+
+describe('intake name controls and length caps', () => {
+  const controls = '\u0001\u001F\u007F\u0085\u061C\u200E\u200F\u202A\u202E\u2066\u2069\uFEFF';
+
+  it('strips C0/C1 and bidi controls at intake but keeps ZWNJ', () => {
+    expect(stripNameControls(`a${controls}b`)).toBe('ab');
+    expect(recordNameFrom(`جزوه${controls} ریاضی.pdf`)).toBe('جزوه ریاضی.pdf');
+    expect(recordNameFrom('نمونه‌­سوال.pdf')).toBe('نمونه‌­سوال.pdf');
+    expect(baseName(`x${controls}y.pdf`)).toBe('xy.pdf');
+    expect(pickedFileName(`ن${controls}ام.pdf`, 'content://x/1')).toBe('نام.pdf');
+    expect(sanitizeFileName(`a${controls}b.pdf`)).not.toContain('\u202E');
+  });
+
+  it('caps the record name at the file name byte limit, extension kept', () => {
+    const clean = recordNameFrom(`${'ط'.repeat(400)}.pdf`);
+    expect(new TextEncoder().encode(clean).length).toBeLessThanOrEqual(MAX_FILE_NAME_BYTES);
+    expect(clean.endsWith('.pdf')).toBe(true);
+    expect(recordNameFrom(`${controls}`)).toBe('فایل');
+  });
+
+  it('stored names leave headroom for the partial-copy sibling', () => {
+    expect(MAX_STORED_NAME_BYTES).toBe(MAX_FILE_NAME_BYTES - 35);
+    const stored = storedNameFor(42, `${'ط'.repeat(300)}.docx`);
+    const bytes = new TextEncoder().encode(stored).length;
+    expect(bytes).toBeLessThanOrEqual(MAX_STORED_NAME_BYTES);
+    expect(bytes + 35).toBeLessThanOrEqual(MAX_FILE_NAME_BYTES);
+  });
+
+  it('uniqueExportName byte-caps the suffixed candidate', () => {
+    const taken = `${'a'.repeat(250)}.pdf`;
+    const unique = uniqueExportName(taken, (c) => c === taken);
+    expect(new TextEncoder().encode(unique).length).toBeLessThanOrEqual(MAX_FILE_NAME_BYTES);
+    expect(unique.endsWith('.pdf')).toBe(true);
+    expect(unique).toContain(' (2)');
   });
 });

@@ -35,9 +35,11 @@
  * - Persistence is handed off serialized and coalesced: at most one
  *   save runs at a time, changes made during a save collapse into a
  *   single follow-up save of the newest catalog, and a failed save
- *   is reported through `onSaveError` and retried with the newest
- *   catalog on the next commit. `flush` waits for queued jobs and
- *   pending save attempts to settle. `onChange` and subscribers
+ *   is reported through `onSaveError`, stays pending, and is
+ *   retried with the newest catalog on the next commit, on
+ *   `retryPendingSave`, or by `flush` (which rejects when the
+ *   retry still fails). `saveNow` forces a save of the current
+ *   catalog even when nothing changed. `onChange` and subscribers
  *   receive each committed snapshot synchronously, in commit order.
  */
 import type { LibraryFile } from '../core/types';
@@ -93,8 +95,11 @@ export interface CatalogStore {
    * Replace the catalog wholesale (initial load, restore). `nextId`
    * is still clamped upward so a stored counter can never make a
    * later reservation reuse an id this session already handed out.
+   * With `persist: false` the replacement is committed without
+   * scheduling a save (the deferred catalog is saved by the next
+   * persisting commit or by `saveNow`).
    */
-  replace: (catalog: Catalog) => Catalog;
+  replace: (catalog: Catalog, options?: { persist?: boolean }) => Catalog;
   /**
    * Apply `updater` to the latest committed catalog synchronously
    * and commit the result. The updater runs exactly once, at commit
@@ -141,11 +146,26 @@ export interface CatalogStore {
    */
   enqueue: <T>(job: () => Promise<T>) => Promise<T>;
   /**
-   * Resolve once queued jobs have run and pending save attempts have
-   * settled. A failed save stays pending until the next committed
-   * change schedules a new attempt with the newest catalog.
+   * Resolve once queued jobs have run and the latest catalog has
+   * been saved. A failed save is retried once with the newest
+   * catalog; if it still fails, `flush` rejects with the save error
+   * and the catalog stays pending (see `isSavePending`).
    */
   flush: () => Promise<void>;
+  /**
+   * Save the current catalog now, even when nothing changed since
+   * the last successful save (or the last commit deferred its
+   * save). Resolves true only when the saved catalog is current.
+   */
+  saveNow: () => Promise<boolean>;
+  /**
+   * Retry a failed save with the newest catalog, without requiring
+   * a new commit. Resolves false when the catalog is still unsaved.
+   * Commits that deferred their save are not retried here.
+   */
+  retryPendingSave: () => Promise<boolean>;
+  /** True when the latest committed catalog is not yet saved (in flight, failed, or deferred). */
+  isSavePending: () => boolean;
 }
 
 export function createCatalogStore(options: CatalogStoreOptions): CatalogStore {
@@ -157,6 +177,12 @@ export function createCatalogStore(options: CatalogStoreOptions): CatalogStore {
   let saveChain: Promise<void> = Promise.resolve();
   let saveInFlight = false;
   let saveDirty = false;
+  // The newest catalog has not been saved after a failed attempt;
+  // `flush`/`retryPendingSave` retry it. `saveDeferred` marks a
+  // commit made with `persist: false`, which retries must not save.
+  let saveFailedPending = false;
+  let saveDeferred = false;
+  let lastSaveError: unknown = null;
 
   const pumpSaves = async (): Promise<void> => {
     while (saveDirty) {
@@ -164,11 +190,22 @@ export function createCatalogStore(options: CatalogStoreOptions): CatalogStore {
       const snapshot = current;
       try {
         await options.save(snapshot);
+        if (current === snapshot) {
+          saveFailedPending = false;
+          saveDeferred = false;
+          lastSaveError = null;
+        }
       } catch (error) {
         // Retrying the same snapshot here would only spin. Stop until
-        // the next committed change — unless a newer catalog arrived
-        // while this save ran, which the loop saves next.
-        if (current === snapshot) saveDirty = false;
+        // the next committed change or an explicit retry — unless a
+        // newer catalog arrived while this save ran, which the loop
+        // saves next.
+        if (current === snapshot) {
+          saveDirty = false;
+          saveFailedPending = true;
+          saveDeferred = false;
+          lastSaveError = error;
+        }
         try {
           options.onSaveError?.(error);
         } catch {
@@ -187,7 +224,23 @@ export function createCatalogStore(options: CatalogStoreOptions): CatalogStore {
     }
   };
 
-  const apply = (next: Catalog): Catalog => {
+  const saveNow = async (): Promise<boolean> => {
+    while (saveInFlight) await saveChain;
+    if (!saveDirty) scheduleSave();
+    await saveChain;
+    return !saveFailedPending && !saveDirty && !saveDeferred;
+  };
+
+  const retryPendingSave = async (): Promise<boolean> => {
+    while (saveInFlight) await saveChain;
+    if (saveFailedPending && !saveDirty) {
+      scheduleSave();
+      await saveChain;
+    }
+    return !saveFailedPending && !saveDirty;
+  };
+
+  const apply = (next: Catalog, persist = true): Catalog => {
     if (next === current) return current;
     // The store's counter is the floor: a proposed catalog built
     // from an older snapshot can never roll `nextId` back.
@@ -202,7 +255,8 @@ export function createCatalogStore(options: CatalogStoreOptions): CatalogStore {
         // One broken observer must not stop the rest or the commit.
       }
     }
-    scheduleSave();
+    if (persist) scheduleSave();
+    else saveDeferred = true;
     return current;
   };
 
@@ -233,14 +287,14 @@ export function createCatalogStore(options: CatalogStoreOptions): CatalogStore {
         listeners.delete(listener);
       };
     },
-    replace: (catalog) => {
+    replace: (catalog, replaceOptions) => {
       // Replacing with the catalog already held (the usual startup
       // path, where reconciliation changed nothing) commits
       // nothing: no revision bump and no rewrite of both stored
       // slots with identical contents.
       const next = normalizeCatalog(catalog, current.nextId);
       if (serializeCatalog(next) === serializeCatalog(current)) return current;
-      return apply(next);
+      return apply(next, replaceOptions?.persist !== false);
     },
     update: (updater) => apply(updater(current)),
     mutateFiles: (mapper) => {
@@ -284,7 +338,14 @@ export function createCatalogStore(options: CatalogStoreOptions): CatalogStore {
       while (activeJobs > 0 || saveInFlight || saveDirty) {
         await Promise.all([tail, saveChain]);
       }
+      if (saveFailedPending) {
+        const saved = await retryPendingSave();
+        if (!saved) throw lastSaveError ?? new Error('Failed to save the catalog.');
+      }
     },
+    saveNow,
+    retryPendingSave,
+    isSavePending: () => saveInFlight || saveDirty || saveFailedPending || saveDeferred,
   };
   return store;
 }

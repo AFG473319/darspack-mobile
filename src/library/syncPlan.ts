@@ -41,6 +41,13 @@ export interface RemoteFile extends SyncMetaValues {
   id: number;
   name: string;
   size: number;
+  /**
+   * Whether `size` was declared by the desktop. A missing or invalid
+   * size coerces to 0 with `sizeKnown: false`; that 0 is unknown, not a
+   * known-empty file. Optional for literals that only carry positive
+   * sizes: absent means known exactly when `size > 0`.
+   */
+  sizeKnown?: boolean;
   /** Whether the desktop copy is present for download. */
   available: boolean;
   importedAt: string | null;
@@ -120,6 +127,8 @@ export interface DownloadCandidate {
   remoteId: number;
   name: string;
   size: number;
+  /** False when the manifest carried no usable size for this file. */
+  sizeKnown: boolean;
   remote: RemoteFile;
 }
 
@@ -155,6 +164,8 @@ export interface SyncPlan {
   /** Same content under different names (reported only; names never merge). */
   sameContentDifferentName: NameDifference[];
   downloadBytes: number;
+  /** Downloads whose declared size is unknown (excluded from `downloadBytes`). */
+  downloadUnknownSizeCount: number;
   uploadBytes: number;
   /** Hashes with at least one fill towards this device. */
   metaToLocalCount: number;
@@ -192,6 +203,150 @@ export interface SyncProgress {
   done: number;
   total: number;
   currentName: string | null;
+}
+
+/** Byte cap for a download whose declared size is unknown. */
+export const MAX_SYNC_UNKNOWN_SIZE_DOWNLOAD_BYTES = 32 * 1024 * 1024;
+
+/** Whether a remote entry's declared size can be trusted as exact. */
+export function downloadSizeKnown(value: {
+  size: number;
+  sizeKnown?: boolean;
+}): boolean {
+  return value.sizeKnown ?? value.size > 0;
+}
+
+export interface DownloadWriteGuard {
+  /**
+   * Exact byte count for the file writer. Present for every known
+   * declared size, including a known 0; absent only when the size is
+   * unknown, where `maxBytes` bounds the transfer instead.
+   */
+  expectedBytes?: number;
+  /** Upper bound enforced while the body is read. */
+  maxBytes: number;
+}
+
+/**
+ * Writer/download guard for one download candidate: a known size
+ * (0 included) must arrive exactly, an unknown size is capped at
+ * `MAX_SYNC_UNKNOWN_SIZE_DOWNLOAD_BYTES` rather than left unbounded.
+ */
+export function downloadWriteGuardFor(
+  candidate: Pick<DownloadCandidate, 'size' | 'sizeKnown'>,
+): DownloadWriteGuard {
+  if (candidate.sizeKnown) {
+    return { expectedBytes: candidate.size, maxBytes: candidate.size };
+  }
+  return { maxBytes: MAX_SYNC_UNKNOWN_SIZE_DOWNLOAD_BYTES };
+}
+
+export interface SyncBudgetLimits {
+  maxAggregateDownloadBytes?: number;
+  maxAggregateUploadBytes?: number;
+  maxDownloadFileBytes?: number;
+  maxUploadFileBytes?: number;
+  /** Free bytes on the device, when known. */
+  freeBytes?: number;
+}
+
+export interface SyncBudgetAssessment {
+  ok: boolean;
+  downloadBytes: number;
+  uploadBytes: number;
+  unknownSizeDownloadCount: number;
+  unknownSizeDownloadNames: string[];
+  overDownloadFileNames: string[];
+  overUploadFileNames: string[];
+  overAggregateDownloadBytes: number;
+  overAggregateUploadBytes: number;
+  insufficientFreeSpace: boolean;
+}
+
+function saneBudgetLimit(value: number | undefined): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0
+    ? Math.trunc(value)
+    : undefined;
+}
+
+/**
+ * Check a plan — or a confirmed selection subset, which has the same
+ * `downloads`/`uploads` shape — against aggregate and per-file byte
+ * budgets and, when supplied, the device's free space. Declared sizes
+ * are summed as known totals; downloads with an unknown size are
+ * listed separately and make the budget unverifiable whenever any
+ * download limit or the free-space check is in force.
+ */
+export function assessSyncBudget(
+  input: {
+    downloads: readonly DownloadCandidate[];
+    uploads: readonly UploadCandidate[];
+  },
+  limits: SyncBudgetLimits = {},
+): SyncBudgetAssessment {
+  const maxAggregateDownload = saneBudgetLimit(limits.maxAggregateDownloadBytes);
+  const maxAggregateUpload = saneBudgetLimit(limits.maxAggregateUploadBytes);
+  const maxDownloadFile = saneBudgetLimit(limits.maxDownloadFileBytes);
+  const maxUploadFile = saneBudgetLimit(limits.maxUploadFileBytes);
+  const freeBytes = saneBudgetLimit(limits.freeBytes);
+
+  let downloadBytes = 0;
+  const unknownSizeDownloadNames: string[] = [];
+  const overDownloadFileNames: string[] = [];
+  for (const candidate of input.downloads) {
+    if (candidate.sizeKnown) {
+      const size = Math.max(0, candidate.size);
+      downloadBytes += size;
+      if (maxDownloadFile !== undefined && size > maxDownloadFile) {
+        overDownloadFileNames.push(candidate.name);
+      }
+    } else {
+      unknownSizeDownloadNames.push(candidate.name);
+    }
+  }
+
+  let uploadBytes = 0;
+  const overUploadFileNames: string[] = [];
+  for (const candidate of input.uploads) {
+    const size = Math.max(0, candidate.size);
+    uploadBytes += size;
+    if (maxUploadFile !== undefined && size > maxUploadFile) {
+      overUploadFileNames.push(candidate.name);
+    }
+  }
+
+  const overAggregateDownloadBytes =
+    maxAggregateDownload !== undefined && downloadBytes > maxAggregateDownload
+      ? downloadBytes - maxAggregateDownload
+      : 0;
+  const overAggregateUploadBytes =
+    maxAggregateUpload !== undefined && uploadBytes > maxAggregateUpload
+      ? uploadBytes - maxAggregateUpload
+      : 0;
+  const insufficientFreeSpace = freeBytes !== undefined && downloadBytes > freeBytes;
+  const downloadBudgetInForce =
+    maxAggregateDownload !== undefined ||
+    maxDownloadFile !== undefined ||
+    freeBytes !== undefined;
+
+  return {
+    ok:
+      overAggregateDownloadBytes === 0 &&
+      overAggregateUploadBytes === 0 &&
+      overDownloadFileNames.length === 0 &&
+      overUploadFileNames.length === 0 &&
+      !insufficientFreeSpace &&
+      !(downloadBudgetInForce && unknownSizeDownloadNames.length > 0),
+    downloadBytes,
+    uploadBytes,
+    unknownSizeDownloadCount: unknownSizeDownloadNames.length,
+    unknownSizeDownloadNames,
+    overDownloadFileNames,
+    overUploadFileNames,
+    overAggregateDownloadBytes,
+    overAggregateUploadBytes,
+    insufficientFreeSpace,
+  };
 }
 
 /** Normalized content hash ('' when the record has none). */
@@ -517,6 +672,7 @@ export function planSync(
       remoteId: remoteFile.id,
       name: remoteFile.name,
       size: remoteFile.size,
+      sizeKnown: downloadSizeKnown(remoteFile),
       remote: remoteFile,
     });
   }
@@ -550,7 +706,11 @@ export function planSync(
     conflicts,
     skipped: sortedSkipped,
     sameContentDifferentName: sortedSameName,
-    downloadBytes: sortedDownloads.reduce((sum, c) => sum + Math.max(0, c.size), 0),
+    downloadBytes: sortedDownloads.reduce(
+      (sum, c) => sum + (c.sizeKnown ? Math.max(0, c.size) : 0),
+      0,
+    ),
+    downloadUnknownSizeCount: sortedDownloads.filter((c) => !c.sizeKnown).length,
     uploadBytes: sortedUploads.reduce((sum, c) => sum + Math.max(0, c.size), 0),
     metaToLocalCount,
     metaToRemoteCount,

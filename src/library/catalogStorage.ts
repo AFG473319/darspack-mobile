@@ -23,11 +23,16 @@
 //
 // Saves reject on failure so callers can surface a failed save
 // instead of believing the catalog was stored; saveCatalogDetailed
-// reports the same outcome without throwing. Load state is kept
-// for the session: a slot that could not be read at load is
-// re-read before the next save and is never overwritten blindly,
+// reports the same outcome without throwing. Saves are serialized
+// inside this module, so direct callers cannot interleave slot
+// writes with a queued save of a different snapshot. Load state is
+// kept for the session: a slot that could not be read at load, or
+// whose corrupt contents could not be preserved at load, is
+// re-read before the next save and is never overwritten blindly;
+// the re-read decodes the slot and quarantines it when corrupt,
+// so a readable-but-corrupt slot is preserved before any write,
 // and a save is refused outright when that re-read shows a newer
-// generation than the loaded copy (the unread slot may hold
+// valid generation than the loaded copy (the unread slot may hold
 // records the loaded copy does not know). Generations are issued
 // in-process monotonically seeded from the loaded slots, so a
 // later save always out-ranks every payload already on disk even
@@ -47,7 +52,7 @@ export const CATALOG_BACKUP_CORRUPT_KEY = 'darspack.catalog.v1.backup.corrupt';
  * on save, so a damaged or runaway value can neither be parsed as
  * the library nor amplified into both slots.
  */
-export const MAX_CATALOG_PAYLOAD_CHARS = 16 * 1024 * 1024;
+export const MAX_CATALOG_PAYLOAD_CHARS = 4 * 1024 * 1024;
 
 /** No stored value in either slot: a legitimately empty library. */
 export type CatalogLoadStatus = 'ok' | 'missing' | 'corrupt' | 'read-failed';
@@ -82,6 +87,15 @@ export interface LoadedCatalog {
   recoveredFromBackup: boolean;
   /** True when a corrupt slot copy was newly quarantined by this load. */
   quarantined: boolean;
+  /**
+   * True when the primary slot's corrupt contents (if any) are
+   * preserved in its quarantine key — already stored verbatim or
+   * written by this load. False only for a corrupt slot whose
+   * preservation failed; such a slot must not be overwritten.
+   */
+  primaryPreserved: boolean;
+  /** Backup-slot counterpart of `primaryPreserved`. */
+  backupPreserved: boolean;
   /** 'ok' when a valid copy was loaded, from whichever slot. */
   status: CatalogLoadStatus;
   source: CatalogLoadSource;
@@ -149,20 +163,6 @@ function catalogChecksum(core: string): string {
 
 function payloadCore(files: unknown, nextId: unknown, generation: number): string {
   return JSON.stringify({ files, nextId, [GENERATION_FIELD]: generation });
-}
-
-/** Generation tag of a stored payload; untagged legacy payloads count as 0. */
-function extractGeneration(text: string): number {
-  try {
-    const raw: unknown = JSON.parse(text);
-    if (isRecord(raw)) {
-      const gen = raw[GENERATION_FIELD];
-      if (typeof gen === 'number' && Number.isFinite(gen)) return Math.max(0, Math.trunc(gen));
-    }
-  } catch {
-    // Unparseable text carries no generation.
-  }
-  return 0;
 }
 
 /**
@@ -241,7 +241,15 @@ function decodeSlot(read: SlotRead): SlotData {
   const generation = generationOfValue(raw);
   const sumState = checksumState(raw, generation);
   const parsed = parseCatalogRaw(raw);
-  if (parsed.corrupt || sumState === 'mismatch') {
+  // A tagged payload (generation above 0) must carry a checksum: a
+  // removed or mistyped checksum field must not decay into legacy
+  // trust, or the copy could outrank a checksummed older one on
+  // its generation alone and propagate through the next save.
+  if (
+    parsed.corrupt ||
+    sumState === 'mismatch' ||
+    (generation > 0 && sumState === 'absent')
+  ) {
     return { read, corrupt: true, valid: false, generation: null, checksummed: false, catalog: emptyCatalog(), repaired: false };
   }
   return {
@@ -284,9 +292,10 @@ async function quarantineSlot(text: string, corruptKey: string): Promise<'writte
 }
 
 // Session load state (see the module header). `protected*` slots
-// could not be read at load; their contents are unknown and may be
-// newer than the loaded copy, so saves re-read them first and
-// never write them blindly. `trustedGeneration` is the newest
+// could not be read at load, or hold corrupt contents that could
+// not be preserved; their contents are unknown or unpreserved and
+// may be newer than the loaded copy, so saves re-read them first
+// and never write them blindly. `trustedGeneration` is the newest
 // generation this session has loaded or issued itself.
 let sessionLoaded = false;
 let protectedPrimary = false;
@@ -398,10 +407,11 @@ export async function loadCatalogDetailed(): Promise<LoadedCatalog> {
         : 'missing';
 
   // Seed the session state used by saves: slot generations, which
-  // slots were unreadable, and the newest trusted generation.
+  // slots were unreadable or hold unpreserved corrupt contents,
+  // and the newest trusted generation.
   sessionLoaded = true;
-  protectedPrimary = primaryReadFailed;
-  protectedBackup = backupReadFailed;
+  protectedPrimary = primaryReadFailed || (primary.corrupt && !primaryPreserved);
+  protectedBackup = backupReadFailed || (backup.corrupt && !backupPreserved);
   trustedGeneration = Math.max(
     primary.valid ? primary.generation ?? 0 : 0,
     backup.valid ? backup.generation ?? 0 : 0,
@@ -419,6 +429,8 @@ export async function loadCatalogDetailed(): Promise<LoadedCatalog> {
     slotsDisagree,
     recoveredFromBackup: source === 'backup',
     quarantined,
+    primaryPreserved,
+    backupPreserved,
     status,
     source,
     readFailed: primaryReadFailed || backupReadFailed,
@@ -481,21 +493,32 @@ async function saveCatalogAttempt(catalog: Catalog): Promise<SaveAttempt> {
 
   if (!sessionLoaded) {
     // No load this session: read both slots to seed the
-    // generation and to learn which slots are readable at all.
-    // An unreadable slot is not written (its contents are unknown).
+    // generation and to learn which slots are writable. An
+    // unreadable slot is not written (its contents are unknown);
+    // a corrupt slot is quarantined first and only written once
+    // its contents are preserved.
     const [primaryRead, backupRead] = await Promise.all([
       readSlot(CATALOG_KEY),
       readSlot(CATALOG_BACKUP_KEY),
     ]);
-    for (const [read, skip] of [
-      [primaryRead, skipPrimary],
-      [backupRead, skipBackup],
+    for (const [read, skip, corruptKey] of [
+      [primaryRead, skipPrimary, CATALOG_CORRUPT_KEY],
+      [backupRead, skipBackup, CATALOG_BACKUP_CORRUPT_KEY],
     ] as const) {
       if (read.readFailed) {
         skip.value = true;
         noteError(new Error(read.error ?? 'catalog slot unreadable'));
       } else if (read.text) {
-        baseMax = Math.max(baseMax, extractGeneration(read.text));
+        const slot = decodeSlot(read);
+        if (slot.corrupt) {
+          const outcome = await quarantineSlot(read.text, corruptKey);
+          if (outcome === 'failed') {
+            skip.value = true;
+            noteError(new Error('catalog slot is corrupt and could not be preserved'));
+          }
+        } else {
+          baseMax = Math.max(baseMax, slot.generation ?? 0);
+        }
       }
     }
     protectedPrimary = skipPrimary.value;
@@ -505,25 +528,45 @@ async function saveCatalogAttempt(catalog: Catalog): Promise<SaveAttempt> {
   } else {
     // Slots read cleanly at load are rewritten from session state
     // without re-reading them (this session is the only writer).
-    // Slots that were unreadable at load are re-read now: still
-    // unreadable stays unwritten; readable and not newer becomes
-    // writable; readable and newer refuses the whole save, since
-    // the in-memory catalog predates that copy.
+    // Protected slots are re-read now and decoded: still unreadable
+    // stays unwritten; corrupt contents are quarantined and the
+    // slot stays unwritten until preservation succeeds; a valid
+    // copy that is not newer becomes writable; a valid newer copy
+    // refuses the whole save, since the in-memory catalog predates
+    // that copy. Decoding (rather than trusting a generation tag
+    // alone) keeps a corrupt payload with a large tag from blocking
+    // every save or being overwritten unpreserved.
     const recheck = async (
       key: string,
+      corruptKey: string,
       isProtected: () => boolean,
       clearProtected: () => void,
       skip: { value: boolean },
     ): Promise<boolean> => {
       if (!isProtected()) return true;
       const read = await readSlot(key);
-      if (read.readFailed || (read.text !== null && read.text.length > MAX_CATALOG_PAYLOAD_CHARS)) {
+      if (read.readFailed) {
         skip.value = true;
         noteError(new Error(read.error ?? 'catalog slot unreadable'));
         return true;
       }
-      const slotGeneration = read.text ? extractGeneration(read.text) : 0;
-      if (read.text && slotGeneration > Math.max(trustedGeneration, lastIssuedGeneration)) {
+      if (!read.text) {
+        clearProtected();
+        return true;
+      }
+      const slot = decodeSlot(read);
+      if (slot.corrupt) {
+        const outcome = await quarantineSlot(read.text, corruptKey);
+        if (outcome === 'failed') {
+          skip.value = true;
+          noteError(new Error('catalog slot is corrupt and could not be preserved'));
+          return true;
+        }
+        clearProtected();
+        return true;
+      }
+      const slotGeneration = slot.generation ?? 0;
+      if (slotGeneration > Math.max(trustedGeneration, lastIssuedGeneration)) {
         trustedGeneration = slotGeneration;
         lastIssuedGeneration = Math.max(lastIssuedGeneration, slotGeneration);
         newerCopyBlocked = true;
@@ -536,6 +579,7 @@ async function saveCatalogAttempt(catalog: Catalog): Promise<SaveAttempt> {
     };
     const primaryOk = await recheck(
       CATALOG_KEY,
+      CATALOG_CORRUPT_KEY,
       () => protectedPrimary,
       () => {
         protectedPrimary = false;
@@ -545,6 +589,7 @@ async function saveCatalogAttempt(catalog: Catalog): Promise<SaveAttempt> {
     if (!primaryOk) return blockedSaveAttempt();
     const backupOk = await recheck(
       CATALOG_BACKUP_KEY,
+      CATALOG_BACKUP_CORRUPT_KEY,
       () => protectedBackup,
       () => {
         protectedBackup = false;
@@ -597,9 +642,23 @@ async function saveCatalogAttempt(catalog: Catalog): Promise<SaveAttempt> {
   };
 }
 
+// Saves are serialized in call order: a direct save cannot
+// interleave its slot writes with a queued save of a different
+// snapshot. Each attempt fully settles before the next begins.
+let saveWriteChain: Promise<void> = Promise.resolve();
+
+function enqueueSaveAttempt(catalog: Catalog): Promise<SaveAttempt> {
+  const run = saveWriteChain.then(() => saveCatalogAttempt(catalog));
+  saveWriteChain = run.then(
+    () => undefined,
+    () => undefined,
+  );
+  return run;
+}
+
 /** Persist the catalog to both slots, reporting the outcome without throwing. */
 export async function saveCatalogDetailed(catalog: Catalog): Promise<SaveCatalogResult> {
-  return (await saveCatalogAttempt(catalog)).result;
+  return (await enqueueSaveAttempt(catalog)).result;
 }
 
 /**
@@ -608,6 +667,6 @@ export async function saveCatalogDetailed(catalog: Catalog): Promise<SaveCatalog
  * and the primary error is then thrown.
  */
 export async function saveCatalog(catalog: Catalog): Promise<void> {
-  const { result, firstError } = await saveCatalogAttempt(catalog);
+  const { result, firstError } = await enqueueSaveAttempt(catalog);
   if (!result.ok) throw firstError ?? new Error('Failed to save the catalog.');
 }

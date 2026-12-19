@@ -537,6 +537,8 @@ export interface ZipEntryInfo {
   localOffset: number;
   /** CRC-32 recorded in the central directory (unsigned). */
   crc32: number;
+  /** General-purpose flag bits recorded in the central directory. */
+  flags: number;
 }
 
 export interface ZipEocd {
@@ -566,13 +568,22 @@ function u32le(view: DataView, offset: number): number {
 export function findZipEocd(tail: Uint8Array, tailBase: number): ZipEocd | null {
   if (tail.length < 22) return null;
   const view = new DataView(tail.buffer, tail.byteOffset, tail.byteLength);
+  // Scan from the end, but prefer a candidate whose declared comment
+  // ends exactly at the end of the slice: a signature occurring
+  // inside the archive comment itself must not shadow the real
+  // record. When no candidate ends the slice exactly (a truncated
+  // tail read), fall back to the last signature seen.
   let pos = -1;
+  let fallback = -1;
   for (let i = tail.length - 22; i >= 0; i -= 1) {
-    if (u32le(view, i) === ZIP_EOCD_SIG) {
+    if (u32le(view, i) !== ZIP_EOCD_SIG) continue;
+    if (fallback < 0) fallback = i;
+    if (i + 22 + u16le(view, i + 20) === tail.length) {
       pos = i;
       break;
     }
   }
+  if (pos < 0) pos = fallback;
   if (pos < 0) return null;
   const total16 = u16le(view, pos + 10);
   const cdSize32 = u32le(view, pos + 12);
@@ -634,6 +645,7 @@ export function parseZipCentralDirectory(
       if (strict) fail();
       break;
     }
+    const flags = u16le(view, pos + 8);
     const method = u16le(view, pos + 10);
     const crc32 = u32le(view, pos + 16);
     let uncompressedSize = u32le(view, pos + 24);
@@ -678,7 +690,7 @@ export function parseZipCentralDirectory(
       fail();
     }
     const name = decodeUtf8Lenient(cd.subarray(nameStart, nameStart + nameLen));
-    entries.push({ name, method, compressedSize, uncompressedSize, localOffset, crc32 });
+    entries.push({ name, method, compressedSize, uncompressedSize, localOffset, crc32, flags });
     pos = extraStart + extraLen + commentLen;
   }
   if (strict && pos !== cd.length) fail();

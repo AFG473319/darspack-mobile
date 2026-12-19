@@ -54,6 +54,10 @@ function bytesRes(bytes: Uint8Array): SyncFetchResponse {
   return {
     status: 200,
     ok: true,
+    headers: {
+      get: (name: string) =>
+        name.toLowerCase() === 'content-length' ? String(bytes.byteLength) : null,
+    },
     arrayBuffer: async () =>
       bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer,
   };
@@ -904,11 +908,22 @@ describe('uploadLocalFileFromSource', () => {
 });
 
 describe('PIN transport', () => {
-  it('falls back to the query PIN once when the header is rejected, then remembers it', async () => {
+  it('does not retry a wrong PIN in the other transport', async () => {
     let calls = 0;
     const fetchFn = vi.fn<SyncFetch>(async () => {
       calls += 1;
-      if (calls === 1) return jsonRes(403, { error: 'pin' });
+      return jsonRes(403, { error: 'pin' });
+    });
+    await expectCode(fetchManifest(BASE, '123456', { fetchFn }), 'wrong-pin');
+    expect(fetchFn).toHaveBeenCalledTimes(1);
+    expect(fetchFn.mock.calls[0]?.[0]).not.toContain('pin=');
+  });
+
+  it('falls back to the query PIN once when the header never saw it, then remembers it', async () => {
+    let calls = 0;
+    const fetchFn = vi.fn<SyncFetch>(async () => {
+      calls += 1;
+      if (calls === 1) return jsonRes(403, { error: 'pin-not-seen' });
       return jsonRes(200, { files: [], trashed: [] });
     });
     const manifest = await fetchManifest(BASE, '123456', { fetchFn });
