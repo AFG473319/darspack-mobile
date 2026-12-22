@@ -78,13 +78,13 @@ import {
   copyIntoLibrary,
   eraseRecordFile,
   exportBackupToDirectory,
-  fileRangeReader,
   hashOf,
   libraryDir,
   migrateLibrary,
   moveRecordFile,
   pickBackupFile,
   ensureDarsPackDownloadsDirectory,
+  openFileRangeReader,
   findDownloadsDirectory,
   isDarsPackDownloadsUri,
   pickDownloadsDirectory,
@@ -2239,7 +2239,7 @@ function AppShell(): JSX.Element {
           if (pickedFile.size > 512 * 1024 * 1024) {
             throw new Error('فایل پشتیبان بزرگ‌تر از حد مجاز (۵۱۲ مگابایت) است.');
           }
-          const opened = await openBackup(fileRangeReader(pickedFile), { token });
+          const opened = await openBackup(await openFileRangeReader(pickedFile), { token });
           const { restored, failed, restoredTasks, cancelled } = await applyBackupRestore(opened, token);
           const taskSuffix =
             restoredTasks > 0
@@ -2369,7 +2369,7 @@ function AppShell(): JSX.Element {
           if (pickedFile.size > 512 * 1024 * 1024) {
             throw new Error('فایل پشتیبان بزرگ‌تر از حد مجاز (۵۱۲ مگابایت) است.');
           }
-          const opened = await openBackup(fileRangeReader(pickedFile), { token });
+          const opened = await openBackup(await openFileRangeReader(pickedFile), { token });
           const { restored, failed, restoredTasks, cancelled } = await applyBackupRestore(
             opened,
             token,
@@ -3254,7 +3254,7 @@ function AppShell(): JSX.Element {
       if (pickedFile.size > 512 * 1024 * 1024) {
         throw new Error('فایل پشتیبان بزرگ‌تر از حد مجاز (۵۱۲ مگابایت) است.');
       }
-      const opened = await openBackup(fileRangeReader(pickedFile), { token });
+      const opened = await openBackup(await openFileRangeReader(pickedFile), { token });
       assertNotAborted(signal);
       const backupId = newAiId('backup');
       // Replace only this chat's earlier prepared backup; other
