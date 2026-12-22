@@ -18,6 +18,7 @@ import {
 } from 'react-native';
 import { Check, CheckCheck, RotateCcw, Trash2 } from 'lucide-react-native';
 import { formatBytes } from '../core/format';
+import { dateKeyFromDate, formatJalaliShort } from '../core/jalali';
 import { persianDigits } from '../core/normalize';
 import type { LibraryFile } from '../core/types';
 import { BackBar } from './BackBar';
@@ -66,11 +67,9 @@ function deletedLabel(iso: string | null | undefined): string | null {
   if (!iso) return null;
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) return null;
-  try {
-    return date.toLocaleDateString('fa-IR');
-  } catch {
-    return iso.slice(0, 10);
-  }
+  // The app's own Jalali formatter: Intl's fa-IR calendar depends on
+  // the device's ICU data and can print Gregorian dates instead.
+  return formatJalaliShort(dateKeyFromDate(date)) || iso.slice(0, 10);
 }
 
 /** Permanent-delete confirmation, shown in place where it was asked for. */
