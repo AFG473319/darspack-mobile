@@ -289,6 +289,8 @@ function AppShell(): JSX.Element {
   /** Which top-level section opened Settings, so Back returns there. */
   const settingsOriginRef = useRef<'home' | 'planner' | 'chat'>('home');
   const settingsChatIdRef = useRef<string | null>(null);
+  /** Which home section opened the trash, so Back returns there. */
+  const trashOriginRef = useRef<'home' | 'planner'>('home');
   // Screen-local library state, held across unmounts in a ref: the
   // change callbacks fire per keystroke and during scrolling, so they
   // must not set state.
@@ -3559,13 +3561,22 @@ function AppShell(): JSX.Element {
           return { name: 'home' };
         case 'edit':
           return findFile(current.id) ? { name: 'detail', id: current.id } : { name: 'home' };
-        case 'import':
         case 'trash':
+          return trashOriginRef.current === 'planner' ? { name: 'planner' } : { name: 'home' };
+        case 'import':
         case 'bulkEdit':
         case 'planner':
           return { name: 'home' };
         case 'settings':
-          return settingsOriginRef.current === 'planner' ? { name: 'planner' } : { name: 'home' };
+          if (settingsOriginRef.current === 'planner') return { name: 'planner' };
+          if (
+            settingsOriginRef.current === 'chat' &&
+            settingsChatIdRef.current &&
+            aiChatsRef.current.some((chat) => chat.id === settingsChatIdRef.current)
+          ) {
+            return { name: 'aiChat', id: settingsChatIdRef.current };
+          }
+          return { name: 'home' };
         case 'taskNew':
         case 'taskEdit':
           return { name: 'planner' };
@@ -3622,6 +3633,7 @@ function AppShell(): JSX.Element {
   goBackRef.current = goBack;
   const stableGoBack = useCallback((): void => goBackRef.current(), []);
   const openTrash = useCallback((): void => {
+    trashOriginRef.current = 'home';
     setScreen({ name: 'trash' });
   }, []);
   const openSettingsFromHome = useCallback((): void => {
@@ -3632,6 +3644,8 @@ function AppShell(): JSX.Element {
     setScreen({ name: 'planner' });
   }, []);
   const openSettingsFromChat = useCallback((): void => {
+    settingsOriginRef.current = 'chat';
+    settingsChatIdRef.current = screenRef.current.name === 'aiChat' ? screenRef.current.id : null;
     setScreen({ name: 'settings' });
   }, []);
   const selectLibraryFile = useCallback((file: LibraryFile): void => {
@@ -3718,6 +3732,18 @@ function AppShell(): JSX.Element {
           .map((id) => findFile(id))
           .filter((file): file is LibraryFile => Boolean(file))
       : [];
+  // A detail/edit/task screen whose record is gone must say so instead
+  // of falling through to the inactive list underneath it.
+  const missingKind = missingEntityKind(
+    screen.name,
+    screen.name === 'detail'
+      ? detailFile !== undefined
+      : screen.name === 'edit'
+        ? editFile !== undefined
+        : screen.name === 'taskEdit'
+          ? editTask !== undefined
+          : true,
+  );
 
   return (
       <SafeAreaView style={styles.root}>
@@ -3845,7 +3871,19 @@ function AppShell(): JSX.Element {
         ) : screen.name === 'aiChat' ? (
           (() => {
             const chat = aiChats.find((c) => c.id === screen.id);
-            if (!chat) return <View style={styles.loading}><Text style={styles.loadingText}>گفتگو پیدا نشد.</Text></View>;
+            if (!chat) {
+              // The chat was removed under this screen: never leave a
+              // dead end without a visible way back.
+              return (
+                <View style={styles.missingScreen}>
+                  <Text style={styles.missingTitle}>گفتگو پیدا نشد</Text>
+                  <Text style={styles.missingText}>این گفتگو حذف شده است.</Text>
+                  <Pressable accessibilityRole="button" onPress={goBack} style={styles.missingButton}>
+                    <Text style={styles.missingButtonText}>بازگشت</Text>
+                  </Pressable>
+                </View>
+              );
+            }
             const chatUiState = aiChatUiStateRef.current.get(chat.id);
             const bound = boundCallbacksForChat(chat.id);
             return (
@@ -4030,6 +4068,18 @@ function AppShell(): JSX.Element {
             onDelete={() => handleDeleteTask(editTask.id)}
             onBack={goBack}
           />
+        ) : missingKind !== null ? (
+          <View style={styles.missingScreen}>
+            <Text style={styles.missingTitle}>این مورد دیگر نیست</Text>
+            <Text style={styles.missingText}>
+              {missingKind === 'task'
+                ? 'این برنامه حذف شده است؛ ممکن است از جای دیگری پاک شده باشد.'
+                : 'این فایل حذف شده است؛ ممکن است از جای دیگری پاک شده باشد.'}
+            </Text>
+            <Pressable accessibilityRole="button" onPress={goBack} style={styles.missingButton}>
+              <Text style={styles.missingButtonText}>بازگشت</Text>
+            </Pressable>
+          </View>
         ) : (
           <View style={styles.sectionPager}>
             <Animated.View
@@ -4087,7 +4137,10 @@ function AppShell(): JSX.Element {
                   todayKey={todayKey}
                   plannerBadge={plannerBadge}
                   onOpenLibrary={() => setScreen({ name: 'home' })}
-                  onOpenTrash={() => setScreen({ name: 'trash' })}
+                  onOpenTrash={() => {
+                    trashOriginRef.current = 'planner';
+                    setScreen({ name: 'trash' });
+                  }}
                   onOpenSettings={() => {
                     settingsOriginRef.current = 'planner';
                     setScreen({ name: 'settings' });
@@ -4266,6 +4319,43 @@ function createStyles(theme: ThemeTokens) {
     alignItems: 'center',
     justifyContent: 'center',
     gap: theme.spacing.md,
+  },
+  missingScreen: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: theme.spacing.md,
+    paddingHorizontal: theme.spacing.xl,
+    backgroundColor: theme.background,
+  },
+  missingTitle: {
+    color: theme.text,
+    fontFamily: theme.font.bold,
+    fontSize: 19,
+    lineHeight: 32,
+    textAlign: 'center',
+  },
+  missingText: {
+    color: theme.muted,
+    fontFamily: theme.font.regular,
+    fontSize: 13.5,
+    lineHeight: 23,
+    textAlign: 'center',
+  },
+  missingButton: {
+    minHeight: 48,
+    minWidth: 160,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderRadius: theme.radius.md,
+    backgroundColor: theme.accent,
+    paddingHorizontal: theme.spacing.lg,
+  },
+  missingButtonText: {
+    color: theme.onAccent,
+    fontFamily: theme.font.semiBold,
+    fontSize: 14.5,
+    lineHeight: 24,
   },
   loadingTitle: {
     color: theme.text,
