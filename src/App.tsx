@@ -2349,24 +2349,36 @@ function AppShell(): JSX.Element {
 
   /** Explicit fresh start: empty catalog, stored files untouched. */
   const handleFreshStartCatalog = (): void => {
-    const floor = catalogFloorNextId();
-    clearCatalogWriteProtection();
-    void setSweepHold('fresh-start');
-    catalogSweepSafeRef.current = false;
-    catalogCorruptBlockedRef.current = false;
-    setCatalogCorruptOpen(false);
-    setCatalogRecoveredWarning(false);
-    catalogStore.replace({ files: [], nextId: floor });
-    // Persist even when the replacement changed nothing in memory:
-    // otherwise the next launch finds no catalog at all again.
-    void saveCatalog(catalogStore.getSnapshot()).catch(() => {
-      reportStorageError(CATALOG_SAVE_ERROR);
-    });
-    setSweepHoldOpen(true);
-    Alert.alert(
-      'شروع تازه',
-      'فهرست کتابخانه از ابتدا ساخته شد. فایل‌های روی گوشی دست‌نخورده ماندند و شمارهٔ فایل‌های جدید از ادامهٔ شماره‌های قبلی شروع می‌شود؛ فایل‌های قدیمی در فهرست تازه نمایش داده نمی‌شوند.',
-    );
+    void (async () => {
+      // The persisted hold is what stops the next launch from sweeping
+      // the stored files this fresh catalog no longer references. Without
+      // it durably stored, start nothing: an empty catalog plus leftover
+      // files would look sweepable.
+      const held = await setSweepHold('fresh-start');
+      if (!held) {
+        reportStorageError(
+          'ثبت نگه‌داشت پاک‌سازی ناموفق بود؛ شروع تازه انجام نشد و فهرست دست‌نخورده ماند.',
+        );
+        return;
+      }
+      const floor = catalogFloorNextId();
+      clearCatalogWriteProtection();
+      catalogSweepSafeRef.current = false;
+      catalogCorruptBlockedRef.current = false;
+      setCatalogCorruptOpen(false);
+      setCatalogRecoveredWarning(false);
+      catalogStore.replace({ files: [], nextId: floor });
+      // Persist even when the replacement changed nothing in memory:
+      // otherwise the next launch finds no catalog at all again.
+      void saveCatalog(catalogStore.getSnapshot()).catch(() => {
+        reportStorageError(CATALOG_SAVE_ERROR);
+      });
+      setSweepHoldOpen(true);
+      Alert.alert(
+        'شروع تازه',
+        'فهرست کتابخانه از ابتدا ساخته شد. فایل‌های روی گوشی دست‌نخورده ماندند و شمارهٔ فایل‌های جدید از ادامهٔ شماره‌های قبلی شروع می‌شود؛ فایل‌های قدیمی در فهرست تازه نمایش داده نمی‌شوند.',
+      );
+    })();
   };
 
   /**
@@ -2408,9 +2420,19 @@ function AppShell(): JSX.Element {
           // until the restore completes cleanly, or the user
           // explicitly accepts the restored/failed counts.
           const outcome = decideBlockerRestoreOutcome({ cancelled, failed });
-          const unblockAndPersist = (): void => {
+          // The hold must be durably stored before the blocked catalog is
+          // replaced: it is what keeps the next launch from sweeping files
+          // the restored catalog does not reference. Returns false (and
+          // keeps everything blocked) when the hold cannot be stored.
+          const unblockAndPersist = async (): Promise<boolean> => {
+            const held = await setSweepHold('blocker-restore');
+            if (!held) {
+              reportStorageError(
+                'ثبت نگه‌داشت پاک‌سازی ناموفق بود؛ فهرست همچنان مسدود ماند و چیزی جایگزین نشد.',
+              );
+              return false;
+            }
             clearCatalogWriteProtection();
-            void setSweepHold('blocker-restore');
             catalogSweepSafeRef.current = false;
             catalogCorruptBlockedRef.current = false;
             setCatalogCorruptOpen(false);
@@ -2420,13 +2442,15 @@ function AppShell(): JSX.Element {
               reportStorageError(CATALOG_SAVE_ERROR);
             });
             void drainPendingShares();
+            return true;
           };
           if (outcome === 'unblock') {
-            unblockAndPersist();
-            Alert.alert(
-              'بازیابی پشتیبان',
-              `${persianDigits(String(restored))} فایل با موفقیت بازیابی شد. فهرست کتابخانه از این پشتیبان ساخته شد.${taskSuffix}`,
-            );
+            if (await unblockAndPersist()) {
+              Alert.alert(
+                'بازیابی پشتیبان',
+                `${persianDigits(String(restored))} فایل با موفقیت بازیابی شد. فهرست کتابخانه از این پشتیبان ساخته شد.${taskSuffix}`,
+              );
+            }
           } else if (outcome === 'confirm-unblock') {
             Alert.alert(
               'بازیابی پشتیبان ناقص بود',
@@ -2438,7 +2462,9 @@ function AppShell(): JSX.Element {
                 },
                 {
                   text: 'ادامه با همین فهرست',
-                  onPress: unblockAndPersist,
+                  onPress: () => {
+                    void unblockAndPersist();
+                  },
                 },
               ],
             );
