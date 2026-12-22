@@ -1092,11 +1092,11 @@ function AppShell(): JSX.Element {
   const addSources = async (sources: PickedSource[]): Promise<ShareImportOutcome<PickedSource>> => {
     if (isMigratingLibrary()) {
       Alert.alert('انتقال کتابخانه', 'انتقال کتابخانه در حال انجام است؛ کمی صبر کنید.');
-      return { added: [], notAdded: [...sources], cancelled: false, blocked: true };
+      return { added: [], notAdded: [...sources], cancelled: false, blocked: true, blockedReason: 'migration' };
     }
     if (sources.length === 0) return { added: [], notAdded: [], cancelled: false, blocked: false };
     if (importingRef.current) {
-      return { added: [], notAdded: [...sources], cancelled: false, blocked: true };
+      return { added: [], notAdded: [...sources], cancelled: false, blocked: true, blockedReason: 'busy' };
     }
     if (catalogCorruptBlockedRef.current) {
       // Importing into the placeholder empty catalog would reuse
@@ -1105,11 +1105,11 @@ function AppShell(): JSX.Element {
         'فهرست کتابخانه',
         'فهرست کتابخانه خوانا نیست و تا حل این مشکل فایلی افزوده نمی‌شود. از گزینه‌های روی صفحه برای تلاش دوباره یا بازیابی فهرست استفاده کنید.',
       );
-      return { added: [], notAdded: [...sources], cancelled: false, blocked: true };
+      return { added: [], notAdded: [...sources], cancelled: false, blocked: true, blockedReason: 'corrupt' };
     }
     const importOperation = acquireLibraryOperation('import');
     if (!importOperation) {
-      return { added: [], notAdded: [...sources], cancelled: false, blocked: true };
+      return { added: [], notAdded: [...sources], cancelled: false, blocked: true, blockedReason: 'busy' };
     }
     importingRef.current = true;
     const token = { cancelled: false };
@@ -1450,11 +1450,24 @@ function AppShell(): JSX.Element {
     }
   };
 
+  /** Tell the user a picked import never started because the library is held. */
+  const reportBlockedImport = (outcome: ShareImportOutcome<PickedSource>): void => {
+    if (outcome.blocked && outcome.blockedReason === 'busy') {
+      Alert.alert(
+        'افزودن فایل',
+        'کتابخانه همین حالا در حال استفاده است (مثلاً دستیار در حال کار است)؛ کمی صبر کنید و دوباره تلاش کنید.',
+      );
+    }
+  };
+
   const handleAddFiles = (): void => {
     pickFiles()
-      .then((sources) => {
-        if (sources) return addSources(sources).then(() => drainPendingShares());
-        return undefined;
+      .then(async (sources) => {
+        if (!sources) return;
+        // The picks are only dropped silently when the import never
+        // started; say why instead.
+        reportBlockedImport(await addSources(sources));
+        await drainPendingShares();
       })
       .catch(() => {
         Alert.alert('افزودن فایل', 'انتخاب فایل ناموفق بود؛ دوباره تلاش کنید.');
@@ -1463,7 +1476,7 @@ function AppShell(): JSX.Element {
 
   const handleAddFolder = (): void => {
     pickFolderFilesDetailed()
-      .then((picked) => {
+      .then(async (picked) => {
         if (picked === null) return undefined;
         const sources = picked.sources;
         if (sources.length === 0) {
@@ -1482,7 +1495,9 @@ function AppShell(): JSX.Element {
             `${persianDigits(String(sources.length))} فایل از پوشه افزوده می‌شود؛ ${reasonText} و در این افزودن نیستند.`,
           );
         }
-        return addSources(sources).then(() => drainPendingShares());
+        reportBlockedImport(await addSources(sources));
+        await drainPendingShares();
+        return undefined;
       })
       .catch(() => {
         Alert.alert('افزودن پوشه', 'خواندن پوشه ناموفق بود؛ دوباره تلاش کنید.');

@@ -69,6 +69,13 @@ export interface ShareImportOutcome<S> {
   cancelled: boolean;
   /** The import never started (another import or a migration owns the library). */
   blocked: boolean;
+  /**
+   * Why a blocked import never started, when known: 'busy' (another
+   * import, the assistant, or a file operation), 'migration', or
+   * 'corrupt' (the catalog blocker). Callers that surface a blocked
+   * picker import can tell the user what to wait for.
+   */
+  blockedReason?: 'busy' | 'migration' | 'corrupt';
 }
 
 /**
