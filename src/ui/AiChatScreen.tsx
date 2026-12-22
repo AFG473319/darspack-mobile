@@ -1058,7 +1058,7 @@ function createStyles(theme: ThemeTokens) {
       paddingVertical: theme.spacing.sm,
     },
     userText: {
-      color: theme.text,
+      color: theme.onPrimary,
       fontFamily: theme.font.regular,
       fontSize: 14,
       lineHeight: 24,

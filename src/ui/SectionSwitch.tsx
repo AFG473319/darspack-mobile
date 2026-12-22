@@ -95,7 +95,9 @@ export function SectionSwitch({ active, onSelect, plannerBadge = 0 }: SectionSwi
         </Animated.Text>
         {badge > 0 ? (
           <View style={[styles.badge, isActive ? styles.badgeActive : null]}>
-            <Text style={styles.badgeText}>{persianDigits(String(badge))}</Text>
+            <Text style={[styles.badgeText, isActive ? null : styles.badgeTextInactive]}>
+              {persianDigits(String(badge))}
+            </Text>
           </View>
         ) : null}
       </Pressable>
@@ -182,11 +184,17 @@ function createStyles(theme: ThemeTokens) {
       backgroundColor: theme.onAccent,
     },
     badgeText: {
+      // The active badge sits on `onAccent` (always dark), so its text
+      // stays light; the inactive badge is `danger`-filled and uses
+      // the palette's own on-danger colour.
       color: '#ffffff',
       fontFamily: theme.font.bold,
       fontSize: 11,
       lineHeight: 15,
       textAlign: 'center',
+    },
+    badgeTextInactive: {
+      color: theme.onDanger,
     },
   });
 }

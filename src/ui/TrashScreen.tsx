@@ -526,7 +526,7 @@ function createStyles(theme: ThemeTokens) {
       opacity: 0.8,
     },
     confirmButtonText: {
-      color: theme.onAccent,
+      color: theme.onDanger,
       fontFamily: theme.font.semiBold,
       fontSize: 14,
       lineHeight: 24,

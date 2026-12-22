@@ -57,6 +57,10 @@ export interface ThemeTokens {
   accentDim: string;
   onAccent: string;
   primary: string;
+  /** Text and icons on a `danger`-filled surface. */
+  onDanger: string;
+  /** Text on a `primary`-filled surface (the assistant's user bubble). */
+  onPrimary: string;
   danger: string;
   dangerBg: string;
   warning: string;
@@ -102,6 +106,8 @@ export const PALETTES: Record<PaletteName, ThemeTokens> = {
     accentDim: '#3d2f16',
     onAccent: '#241703',
     primary: '#2d3f6e',
+    onDanger: '#241703',
+    onPrimary: '#fffdf7',
     danger: '#e08a84',
     dangerBg: '#3a2226',
     warning: '#f0c06a',
@@ -129,6 +135,8 @@ export const PALETTES: Record<PaletteName, ThemeTokens> = {
     accentDim: '#f3e3bc',
     onAccent: '#241703',
     primary: '#2d3f6e',
+    onDanger: '#fffdf7',
+    onPrimary: '#fffdf7',
     danger: '#b23a34',
     dangerBg: '#f9e8e4',
     warning: '#8a6410',
@@ -156,6 +164,8 @@ export const PALETTES: Record<PaletteName, ThemeTokens> = {
     accentDim: '#1e3a28',
     onAccent: '#0b1a10',
     primary: '#1e5b40',
+    onDanger: '#241703',
+    onPrimary: '#fffdf7',
     danger: '#e08a84',
     dangerBg: '#3a2226',
     warning: '#a8dcb0',
@@ -183,6 +193,8 @@ export const PALETTES: Record<PaletteName, ThemeTokens> = {
     accentDim: '#d9edda',
     onAccent: '#0b1f11',
     primary: '#1f5f43',
+    onDanger: '#fffdf7',
+    onPrimary: '#fffdf7',
     danger: '#b23a34',
     dangerBg: '#f9e8e4',
     warning: '#2a6b45',
@@ -210,6 +222,8 @@ export const PALETTES: Record<PaletteName, ThemeTokens> = {
     accentDim: '#3e2231',
     onAccent: '#220a14',
     primary: '#6e2d4a',
+    onDanger: '#241703',
+    onPrimary: '#fffdf7',
     danger: '#e08a84',
     dangerBg: '#3a2226',
     warning: '#f4b8cb',
@@ -237,6 +251,8 @@ export const PALETTES: Record<PaletteName, ThemeTokens> = {
     accentDim: '#f8dbe6',
     onAccent: '#300e1c',
     primary: '#8a3b5c',
+    onDanger: '#fffdf7',
+    onPrimary: '#fffdf7',
     danger: '#b23a34',
     dangerBg: '#f9e8e4',
     warning: '#9c3256',
@@ -264,6 +280,8 @@ export const PALETTES: Record<PaletteName, ThemeTokens> = {
     accentDim: '#3d3013',
     onAccent: '#241703',
     primary: '#6b4c1e',
+    onDanger: '#241703',
+    onPrimary: '#fffdf7',
     danger: '#e08a84',
     dangerBg: '#3a2226',
     warning: '#f0c56a',
@@ -291,6 +309,8 @@ export const PALETTES: Record<PaletteName, ThemeTokens> = {
     accentDim: '#f6e8bf',
     onAccent: '#241703',
     primary: '#6b4c1e',
+    onDanger: '#fffdf7',
+    onPrimary: '#fffdf7',
     danger: '#b23a34',
     dangerBg: '#f9e8e4',
     warning: '#8a6410',

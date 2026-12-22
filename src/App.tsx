@@ -4551,7 +4551,7 @@ function createStyles(theme: ThemeTokens) {
     paddingHorizontal: theme.spacing.md,
   },
   storageCardButtonText: {
-    color: theme.background,
+    color: theme.onAccent,
     fontFamily: theme.font.semiBold,
     fontSize: 14,
     lineHeight: 23,
