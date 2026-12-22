@@ -4176,7 +4176,12 @@ function AppShell(): JSX.Element {
         </Animated.View>
         {aiPinOpen ? (
           <View style={styles.aiOverlay}>
-            <AiPinCard address={aiPinAddress} onSubmit={(pin) => answerAiPin(pin)} onCancel={() => answerAiPin(null)} />
+            <AiPinCard
+              address={aiPinAddress}
+              chatTitle={aiPinChatTitle}
+              onSubmit={(pin) => answerAiPin(pin)}
+              onCancel={() => answerAiPin(null)}
+            />
           </View>
         ) : pendingAiConfirm ? (
           <View style={styles.aiOverlay}>

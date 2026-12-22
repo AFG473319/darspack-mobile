@@ -7,7 +7,15 @@
  */
 import { useMemo, useState } from 'react';
 import type { JSX } from 'react';
-import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import {
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TextInput,
+  useWindowDimensions,
+  View,
+} from 'react-native';
 import { Check, KeyRound, ShieldCheck, X } from 'lucide-react-native';
 import { syncErrorFa, validPin } from '../library/syncClient';
 import type { ToolCall } from '../ai/types';
@@ -33,48 +41,53 @@ export interface AiConfirmCardProps {
 export function AiConfirmCard(props: AiConfirmCardProps): JSX.Element {
   const { theme } = useTheme();
   const styles = useMemo(() => createStyles(theme), [theme]);
+  const { height: windowHeight } = useWindowDimensions();
   const lines = props.lines && props.lines.length > 0 ? props.lines : null;
   const contextLines =
     props.contextLines && props.contextLines.length > 0 ? props.contextLines : null;
   return (
-    <View style={styles.card}>
+    // A long confirmation scrolls its body instead of pushing the
+    // accept/decline buttons off the screen.
+    <View style={[styles.card, { maxHeight: Math.max(240, windowHeight * 0.72) }]}>
       <View style={styles.titleRow}>
         <ShieldCheck size={18} color={theme.accent} strokeWidth={2} />
         <Text style={styles.title}>{props.title}</Text>
       </View>
-      {contextLines
-        ? contextLines.map((line, i) => (
-            <Text key={`ctx-${i}`} selectable style={[styles.contextLine, { textAlign: alignFor(line) }]} numberOfLines={2}>
-              {line}
-            </Text>
-          ))
-        : null}
-      {props.riskLabel ? (
-        <Text selectable style={[styles.contextLine, styles.riskLine]} numberOfLines={3}>
-          {props.riskLabel}
-        </Text>
-      ) : null}
-      {lines
-        ? lines.map((line, i) => (
-            <Text
-              key={i}
-              selectable
-              style={[styles.line, { textAlign: alignFor(line) }]}
-              numberOfLines={6}
-            >
-              {line}
-            </Text>
-          ))
-        : props.fallbackText ? (
-            <Text selectable style={styles.fallback} numberOfLines={6}>
-              {ltr(props.fallbackText)}
-            </Text>
-          ) : null}
-      {props.egressNotice ? (
-        <Text selectable style={[styles.contextLine, styles.egressLine]} numberOfLines={4}>
-          {props.egressNotice}
-        </Text>
-      ) : null}
+      <ScrollView style={styles.bodyScroll} bounces={false} showsVerticalScrollIndicator={false}>
+        {contextLines
+          ? contextLines.map((line, i) => (
+              <Text key={`ctx-${i}`} selectable style={[styles.contextLine, { textAlign: alignFor(line) }]} numberOfLines={2}>
+                {line}
+              </Text>
+            ))
+          : null}
+        {props.riskLabel ? (
+          <Text selectable style={[styles.contextLine, styles.riskLine]} numberOfLines={3}>
+            {props.riskLabel}
+          </Text>
+        ) : null}
+        {lines
+          ? lines.map((line, i) => (
+              <Text
+                key={i}
+                selectable
+                style={[styles.line, { textAlign: alignFor(line) }]}
+                numberOfLines={6}
+              >
+                {line}
+              </Text>
+            ))
+          : props.fallbackText ? (
+              <Text selectable style={styles.fallback} numberOfLines={6}>
+                {ltr(props.fallbackText)}
+              </Text>
+            ) : null}
+        {props.egressNotice ? (
+          <Text selectable style={[styles.contextLine, styles.egressLine]} numberOfLines={4}>
+            {props.egressNotice}
+          </Text>
+        ) : null}
+      </ScrollView>
       <View style={styles.buttons}>
         <Pressable accessibilityRole="button" onPress={props.onAccept} style={[styles.buttonYes]}>
           <Check size={16} color={theme.onAccent} strokeWidth={2.4} />
@@ -197,6 +210,9 @@ function createStyles(theme: ThemeTokens) {
       shadowRadius: 16,
       shadowOffset: { width: 0, height: 6 },
       elevation: 8,
+    },
+    bodyScroll: {
+      flexShrink: 1,
     },
     titleRow: {
       flexDirection: 'row-reverse',
