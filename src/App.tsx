@@ -590,6 +590,10 @@ function AppShell(): JSX.Element {
   const [libraryBusy, setLibraryBusy] = useState<string | null>(null);
   const [detections, setDetections] = useState<Map<number, DetectionResult>>(new Map());
   const [hintVotes, setHintVotes] = useState<HintVotes>({});
+  // Mirror of hintVotes that is always current for event handlers: two
+  // confirmed saves in one tick must build on each other, not on the
+  // state captured by the render that started them.
+  const hintVotesRef = useRef<HintVotes>({});
   const importingRef = useRef(false);
   const importTokenRef = useRef<{ cancelled: boolean } | null>(null);
   const operationTokenRef = useRef<{ cancelled: boolean } | null>(null);
@@ -961,6 +965,7 @@ function AppShell(): JSX.Element {
           setDetectEnabled(settings.detectFromContent);
           setSyncAddress(settings.syncAddress);
           setShowOnboarding(!settings.onboardingDone);
+          hintVotesRef.current = hintVotesLoad.votes;
           setHintVotes(hintVotesLoad.votes);
           taskStoreRef.current = taskLoad.store;
           setTaskStore(taskLoad.store);
@@ -1593,14 +1598,15 @@ function AppShell(): JSX.Element {
 
   /** Confirmed saves teach the hint store (filename tokens → subject). */
   const learnFromSaves = (saved: LibraryFile[]): void => {
-    let next = hintVotes;
+    let next = hintVotesRef.current;
     for (const file of saved) {
       if (!file.subject) continue;
       for (const token of hintTokensFor(file.name)) {
         next = voteHint(next, token, file.subject);
       }
     }
-    if (next !== hintVotes) {
+    if (next !== hintVotesRef.current) {
+      hintVotesRef.current = next;
       setHintVotes(next);
       reportFailedSave(saveHintVotes(next), SETTINGS_SAVE_ERROR);
     }
@@ -3492,7 +3498,8 @@ function AppShell(): JSX.Element {
       return task;
     },
     updateTaskRecord: (id, values) => {
-      const existing = taskStoreRef.current.tasks.find((t) => t.id === id) as PlannerTask;
+      const existing = taskStoreRef.current.tasks.find((t) => t.id === id);
+      if (!existing) throw new Error(`no planner task with id ${id}`);
       const updated = applyTaskValues(existing, values);
       persistTasks({
         tasks: taskStoreRef.current.tasks.map((t) => (t.id === id ? updated : t)),
@@ -3502,7 +3509,8 @@ function AppShell(): JSX.Element {
     },
     setTaskDoneRecord: (id, done) => {
       const stamp = new Date().toISOString();
-      const existing = taskStoreRef.current.tasks.find((t) => t.id === id) as PlannerTask;
+      const existing = taskStoreRef.current.tasks.find((t) => t.id === id);
+      if (!existing) throw new Error(`no planner task with id ${id}`);
       const updated = withTaskDone(existing, done, stamp);
       persistTasks({
         tasks: taskStoreRef.current.tasks.map((t) => (t.id === id ? updated : t)),

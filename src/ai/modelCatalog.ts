@@ -67,7 +67,12 @@ export function parseModelCatalog(text: string | null | undefined): ModelCatalog
   } catch {
     return null;
   }
-  if (!isRecord(parsed) || typeof parsed.fetchedAt !== 'number' || !Array.isArray(parsed.models)) {
+  if (
+    !isRecord(parsed) ||
+    typeof parsed.fetchedAt !== 'number' ||
+    !Number.isFinite(parsed.fetchedAt) ||
+    !Array.isArray(parsed.models)
+  ) {
     return null;
   }
   const models: AiModelOption[] = [];
