@@ -42,6 +42,7 @@ import {
 } from './library/catalogBoot';
 import {
   acquireLibraryOperation,
+  activeLibraryOperationKind,
   cancelLibraryOperation,
   isLibraryOperationActive,
   releaseLibraryOperation,
@@ -114,6 +115,7 @@ import {
 } from './library/files';
 import {
   applyMetaFillLocal,
+  downloadWriteGuardFor,
   fillIsEmpty,
   metaValuesOfFile,
   normalizeHash,
@@ -2485,8 +2487,15 @@ function AppShell(): JSX.Element {
     if (isMigratingLibrary()) {
       throw new Error('انتقال کتابخانه در حال انجام است؛ کمی صبر کنید.');
     }
-    const syncOperation = acquireLibraryOperation('sync');
-    if (!syncOperation) {
+    // An assistant run already holds the operation registry while it
+    // executes this tool under that hold, so a second acquisition would
+    // always fail. Only a run-supplied signal qualifies: a manual sync
+    // started while the assistant is busy still has no signal and is
+    // refused by the acquire below.
+    const reuseAiHold =
+      externalSignal !== undefined && activeLibraryOperationKind() === 'ai';
+    const syncOperation = reuseAiHold ? null : acquireLibraryOperation('sync');
+    if (!reuseAiHold && !syncOperation) {
       throw new Error('کار دیگری روی کتابخانه در حال انجام است؛ هم‌زمان‌سازی شروع نشد.');
     }
     const token = { cancelled: false };
@@ -2553,11 +2562,16 @@ function AppShell(): JSX.Element {
           // display and original name; the stored name stays internal.
           const recordName = recordNameFrom(candidate.remote.name);
           const storedName = storedNameFor(id, recordName);
+          // A known size must arrive exactly (0 included); an unknown one
+          // is capped while the body is read instead of left unbounded.
+          const downloadGuard = downloadWriteGuardFor(candidate);
           const writer = await openStoredFileWriter(
             storedName,
             false,
             token,
-            candidate.size > 0 ? { expectedBytes: candidate.size } : undefined,
+            downloadGuard.expectedBytes !== undefined
+              ? { expectedBytes: downloadGuard.expectedBytes }
+              : undefined,
           );
           let dest: File;
           try {
@@ -2566,7 +2580,7 @@ function AppShell(): JSX.Element {
               selection.pin,
               candidate.remoteId,
               (chunk) => writer.write(chunk),
-              { signal },
+              { signal, maxBytes: downloadGuard.maxBytes },
             );
             dest = await writer.finish();
           } catch (e) {
