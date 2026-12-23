@@ -382,4 +382,20 @@ describe('bounded scans on adversarial input', () => {
     expect(() => parseZipCentralDirectory(truncated, { strict: true })).toThrow();
     expect(parseZipCentralDirectory(truncated)).toHaveLength(1);
   });
+
+  it('bounds-checks a truncated Zip64 extra field instead of reading past it', () => {
+    const name = strToU8('a.txt');
+    // Zip64 header declares 12 bytes of payload but carries only 4.
+    const extra = new Uint8Array([0x01, 0x00, 0x0c, 0x00, 0x04, 0x00, 0x00, 0x00]);
+    const cd = new Uint8Array(46 + name.length + extra.length);
+    const view = new DataView(cd.buffer);
+    view.setUint32(0, 0x02014b50, true);
+    view.setUint32(24, 0xffffffff, true);
+    view.setUint16(28, name.length, true);
+    view.setUint16(30, extra.length, true);
+    cd.set(name, 46);
+    cd.set(extra, 46 + name.length);
+    expect(() => parseZipCentralDirectory(cd, { strict: true })).toThrow();
+    expect(parseZipCentralDirectory(cd)).toHaveLength(1);
+  });
 });

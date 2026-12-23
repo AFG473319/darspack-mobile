@@ -645,6 +645,24 @@ describe('backup integrity validation', () => {
     await expect(openBackup(memoryBackupRangeReader(zip))).rejects.toThrow();
   });
 
+  it('rejects a manifest whose trashed flag disagrees with the catalog', async () => {
+    const catalog: Catalog = { nextId: 2, files: [record(1, { storedName: '1-a.txt' })] };
+    const zip = zipSync({
+      'manifest.json': strToU8(
+        JSON.stringify({
+          format: BACKUP_FORMAT,
+          version: 1,
+          createdAt: '',
+          files: [{ storedName: '1-a.txt', trashed: true }],
+        }),
+      ),
+      'catalog.json': strToU8(serializeCatalog(catalog)),
+      'files/1-a.txt': strToU8('data'),
+    });
+    expect(() => parseBackupZip(zip)).toThrow();
+    await expect(openBackup(memoryBackupRangeReader(zip))).rejects.toThrow();
+  });
+
   it('rejects a corrupt catalog.json instead of reading it as an empty library', async () => {
     const zip = zipSync({
       'manifest.json': strToU8(

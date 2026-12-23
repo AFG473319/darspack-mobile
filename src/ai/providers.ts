@@ -457,7 +457,7 @@ export async function readBoundedJson(response: Response, maxBytes: number): Pro
   const getReader = body?.getReader as
     | ((this: unknown) => { read: () => Promise<{ done: boolean; value?: Uint8Array }>; cancel?: () => Promise<void> })
     | undefined;
-  if (typeof getReader === 'function') {
+  if (typeof getReader === 'function' && typeof TextDecoder !== 'undefined') {
     const reader = getReader.call(body);
     const chunks: Uint8Array[] = [];
     let total = 0;
@@ -579,10 +579,18 @@ export function toOpenRouterMessages(
 ): unknown[] {
   const out: unknown[] = [{ role: 'system', content: SYSTEM_PROMPT }];
   const attachedFileIds = new Set<number>();
+  const pendingFiles: unknown[] = [];
+  const flushFiles = (): void => {
+    if (pendingFiles.length === 0) return;
+    out.push(...pendingFiles);
+    pendingFiles.length = 0;
+  };
   for (const msg of messages) {
     if (msg.role === 'user') {
+      flushFiles();
       out.push({ role: 'user', content: msg.content ?? '' });
     } else if (msg.role === 'assistant') {
+      flushFiles();
       const entry: Record<string, unknown> = { role: 'assistant', content: msg.content ?? '' };
       if (msg.toolCalls && msg.toolCalls.length > 0) {
         entry.tool_calls = msg.toolCalls.map((call) => ({
@@ -610,7 +618,7 @@ export function toOpenRouterMessages(
               type: 'file',
               file: { filename: cleanSingleLineField(resolved.name, 200), file_data: dataUri },
             };
-        out.push({
+        pendingFiles.push({
           role: 'user',
           content: [
             {
@@ -623,6 +631,7 @@ export function toOpenRouterMessages(
       }
     }
   }
+  flushFiles();
   return out;
 }
 
@@ -640,7 +649,7 @@ function openRouterToolCalls(message: Record<string, unknown>): ToolCall[] {
       args: parseToolArgs(entry.function.arguments),
     });
   }
-  return calls;
+  return assignUniqueCallIds(calls);
 }
 
 function replayOptionsFor(provider: AiProviderId, opts: SendTurnOptions): ReplayFilePartOptions {
@@ -760,12 +769,12 @@ async function sendOpenRouterTurn(opts: SendTurnOptions): Promise<ProviderTurnRe
     const toolCalls: ToolCall[] = order.map((index) => {
       const state = partial.get(index) as OpenAiToolState;
       return {
-        id: state.id || newAiId('call'),
+        id: state.id,
         name: state.name,
         args: parseToolArgs(state.argsText),
       };
     });
-    return { text, toolCalls: toolCalls.filter((c) => c.name) };
+    return { text, toolCalls: assignUniqueCallIds(toolCalls.filter((c) => c.name)) };
   } finally {
     timeoutState.cleanup();
   }
@@ -868,8 +877,78 @@ function geminiTurnParts(candidate: Record<string, unknown>): { text: string; to
   return { text, toolCalls, parts };
 }
 
-function assignGeneratedCallIds(calls: readonly ToolCall[]): ToolCall[] {
-  return calls.map((call) => (call.id ? call : { ...call, id: newAiId('call') }));
+function assignUniqueCallIds(calls: readonly ToolCall[]): ToolCall[] {
+  const used = new Set<string>();
+  return calls.map((call) => {
+    let id = call.id;
+    if (!id || used.has(id)) {
+      do {
+        id = newAiId('call');
+      } while (used.has(id));
+    }
+    used.add(id);
+    return id === call.id ? call : { ...call, id };
+  });
+}
+
+interface GeminiCallEntry {
+  call: ToolCall;
+  part: Record<string, unknown>;
+}
+
+/** Produce tool calls and matching replay parts with unique ids on both. */
+function normalizeGeminiCalls(entries: readonly GeminiCallEntry[]): {
+  toolCalls: ToolCall[];
+  parts: unknown[];
+} {
+  const toolCalls: ToolCall[] = [];
+  const parts: unknown[] = [];
+  const used = new Set<string>();
+  for (const { call, part } of entries) {
+    let id = call.id;
+    if (!id || used.has(id)) {
+      do {
+        id = newAiId('call');
+      } while (used.has(id));
+    }
+    used.add(id);
+    toolCalls.push({ ...call, id });
+    const fc = isRecord(part.functionCall) ? part.functionCall : {};
+    parts.push({ ...part, functionCall: { ...fc, id } });
+  }
+  return { toolCalls, parts };
+}
+
+function geminiCallEntries(parts: readonly unknown[]): GeminiCallEntry[] {
+  const entries: GeminiCallEntry[] = [];
+  for (const part of parts) {
+    if (!isRecord(part) || !isRecord(part.functionCall)) continue;
+    const fc = part.functionCall;
+    const name = typeof fc.name === 'string' ? fc.name : '';
+    if (!name) continue;
+    entries.push({
+      call: {
+        id: typeof fc.id === 'string' && fc.id ? fc.id : '',
+        name,
+        args: parseToolArgs(fc.args),
+      },
+      part,
+    });
+  }
+  return entries;
+}
+
+function withStampedGeminiCalls(
+  parts: readonly unknown[],
+  normalizedParts: readonly unknown[],
+): unknown[] {
+  let i = 0;
+  return parts.map((part) => {
+    if (isRecord(part) && isRecord(part.functionCall) && typeof part.functionCall.name === 'string' && part.functionCall.name) {
+      return normalizedParts[i++] ?? part;
+    }
+    return part;
+  });
 }
 
 async function sendGeminiTurn(opts: SendTurnOptions): Promise<ProviderTurnResult> {
@@ -925,14 +1004,20 @@ async function sendGeminiTurn(opts: SendTurnOptions): Promise<ProviderTurnResult
       const candidates = Array.isArray(json.candidates) ? json.candidates : [];
       const first = isRecord(candidates[0]) ? candidates[0] : {};
       const turn = geminiTurnParts(first);
-      return { text: turn.text, toolCalls: assignGeneratedCallIds(turn.toolCalls), geminiParts: turn.parts };
+      const normalized = normalizeGeminiCalls(geminiCallEntries(turn.parts));
+      return {
+        text: turn.text,
+        toolCalls: normalized.toolCalls,
+        geminiParts: withStampedGeminiCalls(turn.parts, normalized.parts),
+      };
     }
   let text = '';
-  // Accumulate by stream index (position within each chunk) first;
-  // generated ids are assigned only to the final returned array.
-  const byStreamIndex = new Map<number, ToolCall>();
-  const streamOrder: number[] = [];
-  const funcParts: unknown[] = [];
+  // Accumulate raw functionCall parts (with any thoughtSignature) keyed by
+  // server id when present, otherwise by position within the chunk. The
+  // final tool calls and replay parts are derived from one normalized list
+  // so their ids always match.
+  const byKey = new Map<string, GeminiCallEntry>();
+  const order: string[] = [];
   // Streaming reads stay under the timeout/caller signal until the
   // body is fully consumed.
   await timeoutState.guard(readSse(
@@ -953,33 +1038,25 @@ async function sendGeminiTurn(opts: SendTurnOptions): Promise<ProviderTurnResult
         text += turn.text;
         opts.onTextDelta?.(turn.text);
       }
-      // Accumulate raw functionCall parts (with any thoughtSignature)
-      // across chunks; text is rebuilt whole below so chunked text
-      // parts never duplicate on replay.
-      for (const part of turn.parts) {
-        if (isRecord(part) && isRecord(part.functionCall)) funcParts.push(part);
-      }
-      turn.toolCalls.forEach((call, chunkIndex) => {
-        let streamIndex = chunkIndex;
-        if (call.id) {
-          for (const [index, existing] of byStreamIndex) {
-            if (existing.id === call.id) {
-              streamIndex = index;
-              break;
-            }
-          }
-        }
-        if (!byStreamIndex.has(streamIndex)) streamOrder.push(streamIndex);
-        byStreamIndex.set(streamIndex, call);
+      turn.parts.forEach((part, chunkIndex) => {
+        if (!isRecord(part) || !isRecord(part.functionCall)) return;
+        const fc = part.functionCall;
+        const name = typeof fc.name === 'string' ? fc.name : '';
+        if (!name) return;
+        const id = typeof fc.id === 'string' && fc.id ? fc.id : '';
+        const key = id ? `id:${id}` : `slot:${chunkIndex}`;
+        if (!byKey.has(key)) order.push(key);
+        byKey.set(key, {
+          call: { id, name, args: parseToolArgs(fc.args) },
+          part,
+        });
       });
     },
     timeoutState.signal,
   ));
-  const toolCalls = assignGeneratedCallIds(
-    streamOrder.map((index) => byStreamIndex.get(index) as ToolCall),
-  );
-  const geminiParts: unknown[] = [...(text ? [{ text }] : []), ...funcParts];
-  return { text, toolCalls, geminiParts: geminiParts.length > 0 ? geminiParts : [] };
+  const normalized = normalizeGeminiCalls(order.map((key) => byKey.get(key) as GeminiCallEntry));
+  const geminiParts: unknown[] = [...(text ? [{ text }] : []), ...normalized.parts];
+  return { text, toolCalls: normalized.toolCalls, geminiParts };
   } finally {
     timeoutState.cleanup();
   }
@@ -1184,7 +1261,7 @@ export async function fetchGoogleModels(
         }
         throw new ProviderError(detail ? `Google AI (${response.status}): ${detail}` : `Google AI (${response.status})`, response.status);
       }
-      const json = (await timeoutState.guard(response.json())) as Record<string, unknown>;
+      const json = (await readJsonUnderTimeout(response, timeoutState, MAX_PROVIDER_MODELS_BYTES)) as Record<string, unknown>;
       const models = Array.isArray(json.models) ? json.models : [];
       for (const entry of models) {
         if (!isRecord(entry) || typeof entry.name !== 'string') continue;

@@ -1024,6 +1024,7 @@ async function callFetch(
   const abortPromise = new Promise<never>((_resolve, reject) => {
     rejectOnAbort = reject;
   });
+  void abortPromise.catch(() => undefined);
   const rejectAbort = (): void => {
     const err = new Error('aborted');
     err.name = 'AbortError';
@@ -1735,6 +1736,9 @@ export async function uploadLocalFileFromSource(
     return postUploadBody(baseUrl, pin, args, body, opts);
   }
 
+  if (source.size > MAX_SYNC_UPLOAD_BUFFERED_BYTES) {
+    throw new SyncError('too-large');
+  }
   const chunks: Uint8Array[] = [];
   let total = 0;
   for (;;) {
@@ -1742,7 +1746,7 @@ export async function uploadLocalFileFromSource(
     const chunk = await source.pull();
     if (chunk === null) break;
     total += chunk.length;
-    if (total > MAX_SYNC_UPLOAD_BYTES) throw new SyncError('too-large');
+    if (total > MAX_SYNC_UPLOAD_BUFFERED_BYTES) throw new SyncError('too-large');
     chunks.push(chunk);
   }
   return postUploadBody(baseUrl, pin, args, concatChunks(chunks).buffer, opts);

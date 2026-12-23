@@ -668,16 +668,43 @@ export function parseZipCentralDirectory(
       while (p + 4 <= extraEnd) {
         const tag = u16le(view, p);
         const size = u16le(view, p + 2);
+        const fieldEnd = p + 4 + size;
+        if (fieldEnd > extraEnd) {
+          if (strict) fail();
+          break;
+        }
         if (tag === 0x0001) {
           let q = p + 4;
-          const take = (): number => {
+          const take = (): number | null => {
+            if (q + 8 > fieldEnd) return null;
             const value = Number(view.getBigUint64(q, true));
             q += 8;
             return value;
           };
-          if (uncompressedSize === 0xffffffff) uncompressedSize = take();
-          if (compressedSize === 0xffffffff) compressedSize = take();
-          if (localOffset === 0xffffffff) localOffset = take();
+          if (uncompressedSize === 0xffffffff) {
+            const value = take();
+            if (value === null) {
+              if (strict) fail();
+              break;
+            }
+            uncompressedSize = value;
+          }
+          if (compressedSize === 0xffffffff) {
+            const value = take();
+            if (value === null) {
+              if (strict) fail();
+              break;
+            }
+            compressedSize = value;
+          }
+          if (localOffset === 0xffffffff) {
+            const value = take();
+            if (value === null) {
+              if (strict) fail();
+              break;
+            }
+            localOffset = value;
+          }
           break;
         }
         p += 4 + size;

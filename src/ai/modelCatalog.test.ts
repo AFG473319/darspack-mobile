@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import {
+  MAX_CACHED_MODELS,
   MODEL_CATALOG_FRESH_MS,
   catalogAgeLabel,
   createModelCatalogStore,
+  isModelCatalogFresh,
   parseModelCatalog,
   type ModelCatalogStorage,
 } from './modelCatalog';
@@ -45,6 +47,14 @@ describe('parseModelCatalog', () => {
         { id: 'b/two', label: 'b/two' },
       ],
     });
+  });
+
+  it('caps the number of cached models and rejects future timestamps as fresh', () => {
+    const many = Array.from({ length: MAX_CACHED_MODELS + 10 }, (_v, i) => ({ id: `m${i}` }));
+    const parsed = parseModelCatalog(JSON.stringify({ fetchedAt: 1000, models: many }));
+    expect(parsed?.models).toHaveLength(MAX_CACHED_MODELS);
+    expect(isModelCatalogFresh({ fetchedAt: 1000, models: [] }, 900)).toBe(false);
+    expect(isModelCatalogFresh({ fetchedAt: 1000, models: [] }, 1000)).toBe(true);
   });
 
   it('reads garbage and empty lists as absent', () => {

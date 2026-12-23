@@ -264,6 +264,20 @@ describe('settleDanglingToolCalls', () => {
     const input = [complete];
     expect(settleDanglingToolCalls(input)).toBe(input);
   });
+
+  it('drops orphan and duplicate tool results and emits one result per call', () => {
+    const messy: AiChat = {
+      ...chat,
+      messages: [
+        { id: 'm0', role: 'tool', toolCallId: 'orphan', name: 'get_file', content: '{}', ts: 0 },
+        ...chat.messages,
+        { id: 'm3', role: 'tool', toolCallId: 't1', name: 'search_files', content: '{"count":0}', ts: 3 },
+        { id: 'm4', role: 'tool', name: 'unknown', content: '{}', ts: 4 },
+      ],
+    };
+    const settled = settleDanglingToolCalls([messy])[0].messages;
+    expect(settled.filter((m) => m.role === 'tool').map((m) => m.toolCallId)).toEqual(['t1', 't2']);
+  });
 });
 
 describe('autoTitle', () => {

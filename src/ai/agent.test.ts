@@ -665,6 +665,45 @@ describe('runAgentTurn', () => {
     const parsed = JSON.parse(toolMsg?.content ?? '{}') as { truncated?: boolean };
     expect(parsed.truncated).toBe(true);
   });
+
+  it('settles pending tool calls when a provider turn fails', async () => {
+    mockSend
+      .mockResolvedValueOnce(turn('', [{ id: 'c1', name: 'search_files', args: {} }]))
+      .mockRejectedValueOnce(new Error('network down'));
+    const appended: AiChatMessage[] = [];
+    await expect(
+      runAgentTurn([userMsg], {
+        provider: 'openrouter',
+        model: 'm',
+        apiKey: 'k',
+        tier: 'full',
+        executeTool: vi.fn(async () => ({ ok: true })),
+        authorize: vi.fn(async () => true),
+        onAppend: (msg) => appended.push(msg),
+      }),
+    ).rejects.toThrow('network down');
+    expect(appended.filter((m) => m.role === 'tool').map((m) => m.toolCallId)).toEqual(['c1']);
+    expect(appended.find((m) => m.role === 'tool')?.content).toContain('provider error');
+  });
+
+  it('stamps the provider and model on persisted file parts', async () => {
+    mockSend
+      .mockResolvedValueOnce(turn('', [{ id: 'c1', name: 'read_file_content', args: { id: 1 } }]))
+      .mockResolvedValueOnce(turn('done'));
+    const result = await runAgentTurn([userMsg], {
+      provider: 'google',
+      model: 'gemini-test',
+      apiKey: 'k',
+      tier: 'full',
+      executeTool: vi.fn(async () => ({
+        filePart: { fileId: 1, name: 'a.pdf', mimeType: 'application/pdf', dataBase64: 'AA==' },
+      })),
+      authorize: vi.fn(async () => true),
+    });
+    const toolMsg = result.appended.find((m) => m.role === 'tool');
+    expect(toolMsg?.filePartProvider).toBe('google');
+    expect(toolMsg?.filePartModel).toBe('gemini-test');
+  });
 });
 
 describe('tool result capping helpers', () => {

@@ -457,6 +457,15 @@ describe('model-written fields', () => {
     expect(values.note).toContain('\n');
     expect(values.note).not.toContain('\u202E');
   });
+
+  it('accepts an empty note string to clear a task or file note', async () => {
+    const ctx = makeCtx();
+    const execute = createLibraryToolExecutor(ctx);
+    await expect(execute(call('update_task', { id: 1, note: '' }))).resolves.toMatchObject({ ok: true });
+    expect((ctx.updateTaskRecord.mock.calls[0]?.[1] as TaskValues).note).toBe('');
+    await expect(execute(call('update_file', { id: 1, note: '' }))).resolves.toMatchObject({ ok: true });
+    expect((ctx.updateFileMetadata.mock.calls[0]?.[1] as ClassifyValues).note).toBe('');
+  });
 });
 
 describe('confirmation lines', () => {

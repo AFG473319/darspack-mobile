@@ -682,50 +682,46 @@ export async function deleteAiChat(id: string): Promise<boolean> {
 export function settleDanglingToolCalls(chats: readonly AiChat[]): AiChat[] {
   let changed = false;
   const settled = chats.map((chat) => {
-    const answered = new Set(
-      chat.messages.filter((m) => m.role === 'tool' && m.toolCallId).map((m) => m.toolCallId as string),
-    );
-    const missing: AiChatMessage[] = [];
-    for (const msg of chat.messages) {
-      if (msg.role !== 'assistant' || !msg.toolCalls) continue;
-      for (const call of msg.toolCalls) {
-        if (!answered.has(call.id)) {
-          missing.push({
-            id: `settled-${call.id}`,
-            role: 'tool',
-            toolCallId: call.id,
-            name: call.name,
-            content: JSON.stringify({ error: 'interrupted: the app was closed before this finished' }),
-            ts: msg.ts,
-          });
-        }
-      }
-    }
-    if (missing.length === 0) return chat;
-    changed = true;
-    // Re-emit each assistant turn followed by its results in call
-    // order: existing results keep their place, synthetics fill the gaps.
+    // Each assistant turn is followed by exactly one result per unique
+    // call id: the stored result when present, a synthetic interruption
+    // result otherwise. Unclaimed, duplicate or id-less tool messages
+    // are dropped because providers reject them.
     const toolById = new Map<string, AiChatMessage>();
     for (const msg of chat.messages) {
-      if (msg.role === 'tool' && msg.toolCallId) toolById.set(msg.toolCallId, msg);
+      if (msg.role === 'tool' && msg.toolCallId && !toolById.has(msg.toolCallId)) {
+        toolById.set(msg.toolCallId, msg);
+      }
     }
-    const syntheticById = new Map(missing.map((m) => [m.toolCallId as string, m]));
-    const emitted = new Set<string>();
     const messages: AiChatMessage[] = [];
     for (const msg of chat.messages) {
-      if (msg.role === 'tool' && msg.toolCallId && emitted.has(msg.toolCallId)) continue;
+      if (msg.role === 'tool') continue;
       messages.push(msg);
-      if (msg.role === 'assistant' && msg.toolCalls) {
+      if (msg.role === 'assistant' && msg.toolCalls?.length) {
+        const seen = new Set<string>();
         for (const call of msg.toolCalls) {
-          if (emitted.has(call.id)) continue;
-          emitted.add(call.id);
+          if (seen.has(call.id)) continue;
+          seen.add(call.id);
           const existing = toolById.get(call.id);
-          if (existing) messages.push(existing);
-          const synthetic = syntheticById.get(call.id);
-          if (synthetic) messages.push(synthetic);
+          if (existing) {
+            messages.push(existing);
+          } else {
+            messages.push({
+              id: `settled-${call.id}`,
+              role: 'tool',
+              toolCallId: call.id,
+              name: call.name,
+              content: JSON.stringify({ error: 'interrupted: the app was closed before this finished' }),
+              ts: msg.ts,
+            });
+          }
         }
       }
     }
+    const same =
+      messages.length === chat.messages.length &&
+      messages.every((msg, index) => msg === chat.messages[index]);
+    if (same) return chat;
+    changed = true;
     return { ...chat, messages };
   });
   return changed ? settled : (chats as AiChat[]);
