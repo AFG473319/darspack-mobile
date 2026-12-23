@@ -382,7 +382,8 @@ describe('streaming turns', () => {
       onTextDelta: () => undefined,
     });
     expect(turn.toolCalls).toHaveLength(2);
-    const replayCalls = (turn.geminiParts ?? []).filter((p: any) => p.functionCall) as Array<Record<string, any>>;
+    const replayParts: unknown[] = Array.isArray(turn.geminiParts) ? turn.geminiParts : [];
+    const replayCalls = replayParts.filter((p: any) => p.functionCall) as Array<Record<string, any>>;
     expect(replayCalls).toHaveLength(2);
     expect(replayCalls.map((p) => p.functionCall.id)).toEqual(turn.toolCalls.map((c) => c.id));
     expect(replayCalls[0].thoughtSignature).toBe('sig-a');
@@ -414,7 +415,8 @@ describe('streaming turns', () => {
       toolsEnabled: true,
     });
     expect(turn.toolCalls).toHaveLength(2);
-    const replayCalls = (turn.geminiParts ?? []).filter((p: any) => p.functionCall) as Array<Record<string, any>>;
+    const replayParts: unknown[] = Array.isArray(turn.geminiParts) ? turn.geminiParts : [];
+    const replayCalls = replayParts.filter((p: any) => p.functionCall) as Array<Record<string, any>>;
     expect(replayCalls.map((p) => p.functionCall.id)).toEqual(turn.toolCalls.map((c) => c.id));
     expect(new Set(turn.toolCalls.map((c) => c.id)).size).toBe(2);
   });
