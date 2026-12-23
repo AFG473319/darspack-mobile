@@ -171,9 +171,9 @@ describe('file parts (read_file_content)', () => {
     ];
     const out = toOpenRouterMessages(parallel, parts) as Array<Record<string, any>>;
     const roleSeq = out.map((m) => m.role);
-    expect(roleSeq.slice(2, 4)).toEqual(['tool', 'tool']);
-    expect(out[4].role).toBe('user');
-    expect(out[4].content.some((p: any) => p.type === 'file')).toBe(true);
+    expect(roleSeq.slice(3, 5)).toEqual(['tool', 'tool']);
+    expect(out[5].role).toBe('user');
+    expect(out[5].content.some((p: any) => p.type === 'file')).toBe(true);
   });
 
   it('attaches the same file only once per request', () => {

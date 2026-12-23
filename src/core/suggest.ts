@@ -319,10 +319,14 @@ export type HintVotes = Record<string, Record<string, number>>;
 /** Record one confirmed token→subject vote. Returns a new votes object. */
 export function voteHint(votes: HintVotes, token: string, subjectName: string): HintVotes {
   const key = matchKey(token);
-  if (isHintStopword(key)) return votes;
+  if (isHintStopword(key) || key === '__proto__' || key === 'constructor' || key === 'prototype') {
+    return votes;
+  }
   const subject = subjectName.trim();
-  if (!subject) return votes;
-  const forToken = votes[key] ?? {};
+  if (!subject || subject === '__proto__' || subject === 'constructor' || subject === 'prototype') {
+    return votes;
+  }
+  const forToken = Object.prototype.hasOwnProperty.call(votes, key) ? votes[key] ?? {} : {};
   const nextForToken = { ...forToken, [subject]: (forToken[subject] ?? 0) + 1 };
   return { ...votes, [key]: nextForToken };
 }
@@ -334,7 +338,10 @@ export function voteHint(votes: HintVotes, token: string, subjectName: string): 
 export function loadHintsFromVotes(votes: HintVotes): Record<string, LearnedHint> {
   const out: Record<string, LearnedHint> = {};
   for (const [token, tally] of Object.entries(votes)) {
-    const entries = Object.entries(tally).sort((a, b) => b[1] - a[1]);
+    if (token === '__proto__' || token === 'constructor' || token === 'prototype') continue;
+    const entries = Object.entries(tally)
+      .filter(([subject]) => subject !== '__proto__' && subject !== 'constructor' && subject !== 'prototype')
+      .sort((a, b) => b[1] - a[1]);
     const top = entries[0];
     if (!top) continue;
     const runnerUp = entries[1];

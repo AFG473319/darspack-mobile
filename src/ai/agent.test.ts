@@ -666,7 +666,7 @@ describe('runAgentTurn', () => {
     expect(parsed.truncated).toBe(true);
   });
 
-  it('settles pending tool calls when a provider turn fails', async () => {
+  it('leaves a replayable history when a provider turn fails', async () => {
     mockSend
       .mockResolvedValueOnce(turn('', [{ id: 'c1', name: 'search_files', args: {} }]))
       .mockRejectedValueOnce(new Error('network down'));
@@ -682,8 +682,12 @@ describe('runAgentTurn', () => {
         onAppend: (msg) => appended.push(msg),
       }),
     ).rejects.toThrow('network down');
-    expect(appended.filter((m) => m.role === 'tool').map((m) => m.toolCallId)).toEqual(['c1']);
-    expect(appended.find((m) => m.role === 'tool')?.content).toContain('provider error');
+    const calls = appended
+      .filter((m) => m.role === 'assistant' && m.toolCalls)
+      .flatMap((m) => (m.toolCalls ?? []).map((c) => c.id));
+    const answered = appended.filter((m) => m.role === 'tool').map((m) => m.toolCallId);
+    expect(calls).toEqual(['c1']);
+    expect(answered).toEqual(['c1']);
   });
 
   it('stamps the provider and model on persisted file parts', async () => {

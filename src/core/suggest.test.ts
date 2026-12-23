@@ -208,7 +208,7 @@ describe('learned hint votes', () => {
     const out: Record<string, LearnedHint> = loadHintsFromVotes(
       JSON.parse('{"__proto__": {"ریاضی": 5}}'),
     );
-    expect(Object.prototype.hasOwnProperty.call(out, '__proto__')).toBe(true);
-    expect(out['__proto__']).toEqual({ subject: 'ریاضی', hits: 5 });
+    expect(Object.prototype.hasOwnProperty.call(out, '__proto__')).toBe(false);
+    expect(({} as Record<string, unknown>).ریاضی).toBeUndefined();
   });
 });
