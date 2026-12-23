@@ -119,7 +119,8 @@ export function trimMessagesToTurnBoundary(
 function coerceChat(raw: unknown): AiChat | null {
   if (!isRecord(raw)) return null;
   const id = strOrNull(raw.id);
-  const createdAt = typeof raw.createdAt === 'number' ? raw.createdAt : null;
+  const createdAt =
+    typeof raw.createdAt === 'number' && Number.isFinite(raw.createdAt) ? raw.createdAt : null;
   if (!id || createdAt === null) return null;
   const messages = Array.isArray(raw.messages)
     ? raw.messages.map(coerceMessage).filter((m): m is AiChatMessage => m !== null)
@@ -131,7 +132,10 @@ function coerceChat(raw: unknown): AiChat | null {
     id,
     title: typeof raw.title === 'string' && raw.title.trim() ? raw.title : 'گفتگوی تازه',
     createdAt,
-    updatedAt: typeof raw.updatedAt === 'number' ? raw.updatedAt : createdAt,
+    updatedAt:
+      typeof raw.updatedAt === 'number' && Number.isFinite(raw.updatedAt)
+        ? raw.updatedAt
+        : createdAt,
     tier,
     messages: trimMessagesToTurnBoundary(messages, MAX_MESSAGES_PER_CHAT),
   };

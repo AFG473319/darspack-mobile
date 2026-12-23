@@ -42,6 +42,7 @@ import {
 } from './library/catalogBoot';
 import {
   acquireLibraryOperation,
+  activeLibraryOperationKind,
   cancelLibraryOperation,
   isLibraryOperationActive,
   releaseLibraryOperation,
@@ -78,13 +79,13 @@ import {
   copyIntoLibrary,
   eraseRecordFile,
   exportBackupToDirectory,
-  fileRangeReader,
   hashOf,
   libraryDir,
   migrateLibrary,
   moveRecordFile,
   pickBackupFile,
   ensureDarsPackDownloadsDirectory,
+  openFileRangeReader,
   findDownloadsDirectory,
   isDarsPackDownloadsUri,
   pickDownloadsDirectory,
@@ -114,6 +115,7 @@ import {
 } from './library/files';
 import {
   applyMetaFillLocal,
+  downloadWriteGuardFor,
   fillIsEmpty,
   metaValuesOfFile,
   normalizeHash,
@@ -287,6 +289,8 @@ function AppShell(): JSX.Element {
   /** Which top-level section opened Settings, so Back returns there. */
   const settingsOriginRef = useRef<'home' | 'planner' | 'chat'>('home');
   const settingsChatIdRef = useRef<string | null>(null);
+  /** Which home section opened the trash, so Back returns there. */
+  const trashOriginRef = useRef<'home' | 'planner'>('home');
   // Screen-local library state, held across unmounts in a ref: the
   // change callbacks fire per keystroke and during scrolling, so they
   // must not set state.
@@ -586,6 +590,10 @@ function AppShell(): JSX.Element {
   const [libraryBusy, setLibraryBusy] = useState<string | null>(null);
   const [detections, setDetections] = useState<Map<number, DetectionResult>>(new Map());
   const [hintVotes, setHintVotes] = useState<HintVotes>({});
+  // Mirror of hintVotes that is always current for event handlers: two
+  // confirmed saves in one tick must build on each other, not on the
+  // state captured by the render that started them.
+  const hintVotesRef = useRef<HintVotes>({});
   const importingRef = useRef(false);
   const importTokenRef = useRef<{ cancelled: boolean } | null>(null);
   const operationTokenRef = useRef<{ cancelled: boolean } | null>(null);
@@ -957,6 +965,7 @@ function AppShell(): JSX.Element {
           setDetectEnabled(settings.detectFromContent);
           setSyncAddress(settings.syncAddress);
           setShowOnboarding(!settings.onboardingDone);
+          hintVotesRef.current = hintVotesLoad.votes;
           setHintVotes(hintVotesLoad.votes);
           taskStoreRef.current = taskLoad.store;
           setTaskStore(taskLoad.store);
@@ -1090,11 +1099,11 @@ function AppShell(): JSX.Element {
   const addSources = async (sources: PickedSource[]): Promise<ShareImportOutcome<PickedSource>> => {
     if (isMigratingLibrary()) {
       Alert.alert('انتقال کتابخانه', 'انتقال کتابخانه در حال انجام است؛ کمی صبر کنید.');
-      return { added: [], notAdded: [...sources], cancelled: false, blocked: true };
+      return { added: [], notAdded: [...sources], cancelled: false, blocked: true, blockedReason: 'migration' };
     }
     if (sources.length === 0) return { added: [], notAdded: [], cancelled: false, blocked: false };
     if (importingRef.current) {
-      return { added: [], notAdded: [...sources], cancelled: false, blocked: true };
+      return { added: [], notAdded: [...sources], cancelled: false, blocked: true, blockedReason: 'busy' };
     }
     if (catalogCorruptBlockedRef.current) {
       // Importing into the placeholder empty catalog would reuse
@@ -1103,11 +1112,11 @@ function AppShell(): JSX.Element {
         'فهرست کتابخانه',
         'فهرست کتابخانه خوانا نیست و تا حل این مشکل فایلی افزوده نمی‌شود. از گزینه‌های روی صفحه برای تلاش دوباره یا بازیابی فهرست استفاده کنید.',
       );
-      return { added: [], notAdded: [...sources], cancelled: false, blocked: true };
+      return { added: [], notAdded: [...sources], cancelled: false, blocked: true, blockedReason: 'corrupt' };
     }
     const importOperation = acquireLibraryOperation('import');
     if (!importOperation) {
-      return { added: [], notAdded: [...sources], cancelled: false, blocked: true };
+      return { added: [], notAdded: [...sources], cancelled: false, blocked: true, blockedReason: 'busy' };
     }
     importingRef.current = true;
     const token = { cancelled: false };
@@ -1448,11 +1457,24 @@ function AppShell(): JSX.Element {
     }
   };
 
+  /** Tell the user a picked import never started because the library is held. */
+  const reportBlockedImport = (outcome: ShareImportOutcome<PickedSource>): void => {
+    if (outcome.blocked && outcome.blockedReason === 'busy') {
+      Alert.alert(
+        'افزودن فایل',
+        'کتابخانه همین حالا در حال استفاده است (مثلاً دستیار در حال کار است)؛ کمی صبر کنید و دوباره تلاش کنید.',
+      );
+    }
+  };
+
   const handleAddFiles = (): void => {
     pickFiles()
-      .then((sources) => {
-        if (sources) return addSources(sources).then(() => drainPendingShares());
-        return undefined;
+      .then(async (sources) => {
+        if (!sources) return;
+        // The picks are only dropped silently when the import never
+        // started; say why instead.
+        reportBlockedImport(await addSources(sources));
+        await drainPendingShares();
       })
       .catch(() => {
         Alert.alert('افزودن فایل', 'انتخاب فایل ناموفق بود؛ دوباره تلاش کنید.');
@@ -1461,7 +1483,7 @@ function AppShell(): JSX.Element {
 
   const handleAddFolder = (): void => {
     pickFolderFilesDetailed()
-      .then((picked) => {
+      .then(async (picked) => {
         if (picked === null) return undefined;
         const sources = picked.sources;
         if (sources.length === 0) {
@@ -1480,7 +1502,9 @@ function AppShell(): JSX.Element {
             `${persianDigits(String(sources.length))} فایل از پوشه افزوده می‌شود؛ ${reasonText} و در این افزودن نیستند.`,
           );
         }
-        return addSources(sources).then(() => drainPendingShares());
+        reportBlockedImport(await addSources(sources));
+        await drainPendingShares();
+        return undefined;
       })
       .catch(() => {
         Alert.alert('افزودن پوشه', 'خواندن پوشه ناموفق بود؛ دوباره تلاش کنید.');
@@ -1574,14 +1598,15 @@ function AppShell(): JSX.Element {
 
   /** Confirmed saves teach the hint store (filename tokens → subject). */
   const learnFromSaves = (saved: LibraryFile[]): void => {
-    let next = hintVotes;
+    let next = hintVotesRef.current;
     for (const file of saved) {
       if (!file.subject) continue;
       for (const token of hintTokensFor(file.name)) {
         next = voteHint(next, token, file.subject);
       }
     }
-    if (next !== hintVotes) {
+    if (next !== hintVotesRef.current) {
+      hintVotesRef.current = next;
       setHintVotes(next);
       reportFailedSave(saveHintVotes(next), SETTINGS_SAVE_ERROR);
     }
@@ -2239,7 +2264,7 @@ function AppShell(): JSX.Element {
           if (pickedFile.size > 512 * 1024 * 1024) {
             throw new Error('فایل پشتیبان بزرگ‌تر از حد مجاز (۵۱۲ مگابایت) است.');
           }
-          const opened = await openBackup(fileRangeReader(pickedFile), { token });
+          const opened = await openBackup(await openFileRangeReader(pickedFile), { token });
           const { restored, failed, restoredTasks, cancelled } = await applyBackupRestore(opened, token);
           const taskSuffix =
             restoredTasks > 0
@@ -2324,24 +2349,36 @@ function AppShell(): JSX.Element {
 
   /** Explicit fresh start: empty catalog, stored files untouched. */
   const handleFreshStartCatalog = (): void => {
-    const floor = catalogFloorNextId();
-    clearCatalogWriteProtection();
-    void setSweepHold('fresh-start');
-    catalogSweepSafeRef.current = false;
-    catalogCorruptBlockedRef.current = false;
-    setCatalogCorruptOpen(false);
-    setCatalogRecoveredWarning(false);
-    catalogStore.replace({ files: [], nextId: floor });
-    // Persist even when the replacement changed nothing in memory:
-    // otherwise the next launch finds no catalog at all again.
-    void saveCatalog(catalogStore.getSnapshot()).catch(() => {
-      reportStorageError(CATALOG_SAVE_ERROR);
-    });
-    setSweepHoldOpen(true);
-    Alert.alert(
-      'شروع تازه',
-      'فهرست کتابخانه از ابتدا ساخته شد. فایل‌های روی گوشی دست‌نخورده ماندند و شمارهٔ فایل‌های جدید از ادامهٔ شماره‌های قبلی شروع می‌شود؛ فایل‌های قدیمی در فهرست تازه نمایش داده نمی‌شوند.',
-    );
+    void (async () => {
+      // The persisted hold is what stops the next launch from sweeping
+      // the stored files this fresh catalog no longer references. Without
+      // it durably stored, start nothing: an empty catalog plus leftover
+      // files would look sweepable.
+      const held = await setSweepHold('fresh-start');
+      if (!held) {
+        reportStorageError(
+          'ثبت نگه‌داشت پاک‌سازی ناموفق بود؛ شروع تازه انجام نشد و فهرست دست‌نخورده ماند.',
+        );
+        return;
+      }
+      const floor = catalogFloorNextId();
+      clearCatalogWriteProtection();
+      catalogSweepSafeRef.current = false;
+      catalogCorruptBlockedRef.current = false;
+      setCatalogCorruptOpen(false);
+      setCatalogRecoveredWarning(false);
+      catalogStore.replace({ files: [], nextId: floor });
+      // Persist even when the replacement changed nothing in memory:
+      // otherwise the next launch finds no catalog at all again.
+      void saveCatalog(catalogStore.getSnapshot()).catch(() => {
+        reportStorageError(CATALOG_SAVE_ERROR);
+      });
+      setSweepHoldOpen(true);
+      Alert.alert(
+        'شروع تازه',
+        'فهرست کتابخانه از ابتدا ساخته شد. فایل‌های روی گوشی دست‌نخورده ماندند و شمارهٔ فایل‌های جدید از ادامهٔ شماره‌های قبلی شروع می‌شود؛ فایل‌های قدیمی در فهرست تازه نمایش داده نمی‌شوند.',
+      );
+    })();
   };
 
   /**
@@ -2369,7 +2406,7 @@ function AppShell(): JSX.Element {
           if (pickedFile.size > 512 * 1024 * 1024) {
             throw new Error('فایل پشتیبان بزرگ‌تر از حد مجاز (۵۱۲ مگابایت) است.');
           }
-          const opened = await openBackup(fileRangeReader(pickedFile), { token });
+          const opened = await openBackup(await openFileRangeReader(pickedFile), { token });
           const { restored, failed, restoredTasks, cancelled } = await applyBackupRestore(
             opened,
             token,
@@ -2383,9 +2420,19 @@ function AppShell(): JSX.Element {
           // until the restore completes cleanly, or the user
           // explicitly accepts the restored/failed counts.
           const outcome = decideBlockerRestoreOutcome({ cancelled, failed });
-          const unblockAndPersist = (): void => {
+          // The hold must be durably stored before the blocked catalog is
+          // replaced: it is what keeps the next launch from sweeping files
+          // the restored catalog does not reference. Returns false (and
+          // keeps everything blocked) when the hold cannot be stored.
+          const unblockAndPersist = async (): Promise<boolean> => {
+            const held = await setSweepHold('blocker-restore');
+            if (!held) {
+              reportStorageError(
+                'ثبت نگه‌داشت پاک‌سازی ناموفق بود؛ فهرست همچنان مسدود ماند و چیزی جایگزین نشد.',
+              );
+              return false;
+            }
             clearCatalogWriteProtection();
-            void setSweepHold('blocker-restore');
             catalogSweepSafeRef.current = false;
             catalogCorruptBlockedRef.current = false;
             setCatalogCorruptOpen(false);
@@ -2395,13 +2442,15 @@ function AppShell(): JSX.Element {
               reportStorageError(CATALOG_SAVE_ERROR);
             });
             void drainPendingShares();
+            return true;
           };
           if (outcome === 'unblock') {
-            unblockAndPersist();
-            Alert.alert(
-              'بازیابی پشتیبان',
-              `${persianDigits(String(restored))} فایل با موفقیت بازیابی شد. فهرست کتابخانه از این پشتیبان ساخته شد.${taskSuffix}`,
-            );
+            if (await unblockAndPersist()) {
+              Alert.alert(
+                'بازیابی پشتیبان',
+                `${persianDigits(String(restored))} فایل با موفقیت بازیابی شد. فهرست کتابخانه از این پشتیبان ساخته شد.${taskSuffix}`,
+              );
+            }
           } else if (outcome === 'confirm-unblock') {
             Alert.alert(
               'بازیابی پشتیبان ناقص بود',
@@ -2413,7 +2462,9 @@ function AppShell(): JSX.Element {
                 },
                 {
                   text: 'ادامه با همین فهرست',
-                  onPress: unblockAndPersist,
+                  onPress: () => {
+                    void unblockAndPersist();
+                  },
                 },
               ],
             );
@@ -2485,8 +2536,15 @@ function AppShell(): JSX.Element {
     if (isMigratingLibrary()) {
       throw new Error('انتقال کتابخانه در حال انجام است؛ کمی صبر کنید.');
     }
-    const syncOperation = acquireLibraryOperation('sync');
-    if (!syncOperation) {
+    // An assistant run already holds the operation registry while it
+    // executes this tool under that hold, so a second acquisition would
+    // always fail. Only a run-supplied signal qualifies: a manual sync
+    // started while the assistant is busy still has no signal and is
+    // refused by the acquire below.
+    const reuseAiHold =
+      externalSignal !== undefined && activeLibraryOperationKind() === 'ai';
+    const syncOperation = reuseAiHold ? null : acquireLibraryOperation('sync');
+    if (!reuseAiHold && !syncOperation) {
       throw new Error('کار دیگری روی کتابخانه در حال انجام است؛ هم‌زمان‌سازی شروع نشد.');
     }
     const token = { cancelled: false };
@@ -2553,11 +2611,16 @@ function AppShell(): JSX.Element {
           // display and original name; the stored name stays internal.
           const recordName = recordNameFrom(candidate.remote.name);
           const storedName = storedNameFor(id, recordName);
+          // A known size must arrive exactly (0 included); an unknown one
+          // is capped while the body is read instead of left unbounded.
+          const downloadGuard = downloadWriteGuardFor(candidate);
           const writer = await openStoredFileWriter(
             storedName,
             false,
             token,
-            candidate.size > 0 ? { expectedBytes: candidate.size } : undefined,
+            downloadGuard.expectedBytes !== undefined
+              ? { expectedBytes: downloadGuard.expectedBytes }
+              : undefined,
           );
           let dest: File;
           try {
@@ -2566,7 +2629,7 @@ function AppShell(): JSX.Element {
               selection.pin,
               candidate.remoteId,
               (chunk) => writer.write(chunk),
-              { signal },
+              { signal, maxBytes: downloadGuard.maxBytes },
             );
             dest = await writer.finish();
           } catch (e) {
@@ -3254,7 +3317,7 @@ function AppShell(): JSX.Element {
       if (pickedFile.size > 512 * 1024 * 1024) {
         throw new Error('فایل پشتیبان بزرگ‌تر از حد مجاز (۵۱۲ مگابایت) است.');
       }
-      const opened = await openBackup(fileRangeReader(pickedFile), { token });
+      const opened = await openBackup(await openFileRangeReader(pickedFile), { token });
       assertNotAborted(signal);
       const backupId = newAiId('backup');
       // Replace only this chat's earlier prepared backup; other
@@ -3461,7 +3524,8 @@ function AppShell(): JSX.Element {
       return task;
     },
     updateTaskRecord: (id, values) => {
-      const existing = taskStoreRef.current.tasks.find((t) => t.id === id) as PlannerTask;
+      const existing = taskStoreRef.current.tasks.find((t) => t.id === id);
+      if (!existing) throw new Error(`no planner task with id ${id}`);
       const updated = applyTaskValues(existing, values);
       persistTasks({
         tasks: taskStoreRef.current.tasks.map((t) => (t.id === id ? updated : t)),
@@ -3471,7 +3535,8 @@ function AppShell(): JSX.Element {
     },
     setTaskDoneRecord: (id, done) => {
       const stamp = new Date().toISOString();
-      const existing = taskStoreRef.current.tasks.find((t) => t.id === id) as PlannerTask;
+      const existing = taskStoreRef.current.tasks.find((t) => t.id === id);
+      if (!existing) throw new Error(`no planner task with id ${id}`);
       const updated = withTaskDone(existing, done, stamp);
       persistTasks({
         tasks: taskStoreRef.current.tasks.map((t) => (t.id === id ? updated : t)),
@@ -3530,13 +3595,22 @@ function AppShell(): JSX.Element {
           return { name: 'home' };
         case 'edit':
           return findFile(current.id) ? { name: 'detail', id: current.id } : { name: 'home' };
-        case 'import':
         case 'trash':
+          return trashOriginRef.current === 'planner' ? { name: 'planner' } : { name: 'home' };
+        case 'import':
         case 'bulkEdit':
         case 'planner':
           return { name: 'home' };
         case 'settings':
-          return settingsOriginRef.current === 'planner' ? { name: 'planner' } : { name: 'home' };
+          if (settingsOriginRef.current === 'planner') return { name: 'planner' };
+          if (
+            settingsOriginRef.current === 'chat' &&
+            settingsChatIdRef.current &&
+            aiChatsRef.current.some((chat) => chat.id === settingsChatIdRef.current)
+          ) {
+            return { name: 'aiChat', id: settingsChatIdRef.current };
+          }
+          return { name: 'home' };
         case 'taskNew':
         case 'taskEdit':
           return { name: 'planner' };
@@ -3593,6 +3667,7 @@ function AppShell(): JSX.Element {
   goBackRef.current = goBack;
   const stableGoBack = useCallback((): void => goBackRef.current(), []);
   const openTrash = useCallback((): void => {
+    trashOriginRef.current = 'home';
     setScreen({ name: 'trash' });
   }, []);
   const openSettingsFromHome = useCallback((): void => {
@@ -3603,6 +3678,8 @@ function AppShell(): JSX.Element {
     setScreen({ name: 'planner' });
   }, []);
   const openSettingsFromChat = useCallback((): void => {
+    settingsOriginRef.current = 'chat';
+    settingsChatIdRef.current = screenRef.current.name === 'aiChat' ? screenRef.current.id : null;
     setScreen({ name: 'settings' });
   }, []);
   const selectLibraryFile = useCallback((file: LibraryFile): void => {
@@ -3689,6 +3766,18 @@ function AppShell(): JSX.Element {
           .map((id) => findFile(id))
           .filter((file): file is LibraryFile => Boolean(file))
       : [];
+  // A detail/edit/task screen whose record is gone must say so instead
+  // of falling through to the inactive list underneath it.
+  const missingKind = missingEntityKind(
+    screen.name,
+    screen.name === 'detail'
+      ? detailFile !== undefined
+      : screen.name === 'edit'
+        ? editFile !== undefined
+        : screen.name === 'taskEdit'
+          ? editTask !== undefined
+          : true,
+  );
 
   return (
       <SafeAreaView style={styles.root}>
@@ -3816,7 +3905,19 @@ function AppShell(): JSX.Element {
         ) : screen.name === 'aiChat' ? (
           (() => {
             const chat = aiChats.find((c) => c.id === screen.id);
-            if (!chat) return <View style={styles.loading}><Text style={styles.loadingText}>گفتگو پیدا نشد.</Text></View>;
+            if (!chat) {
+              // The chat was removed under this screen: never leave a
+              // dead end without a visible way back.
+              return (
+                <View style={styles.missingScreen}>
+                  <Text style={styles.missingTitle}>گفتگو پیدا نشد</Text>
+                  <Text style={styles.missingText}>این گفتگو حذف شده است.</Text>
+                  <Pressable accessibilityRole="button" onPress={goBack} style={styles.missingButton}>
+                    <Text style={styles.missingButtonText}>بازگشت</Text>
+                  </Pressable>
+                </View>
+              );
+            }
             const chatUiState = aiChatUiStateRef.current.get(chat.id);
             const bound = boundCallbacksForChat(chat.id);
             return (
@@ -4001,6 +4102,18 @@ function AppShell(): JSX.Element {
             onDelete={() => handleDeleteTask(editTask.id)}
             onBack={goBack}
           />
+        ) : missingKind !== null ? (
+          <View style={styles.missingScreen}>
+            <Text style={styles.missingTitle}>این مورد دیگر نیست</Text>
+            <Text style={styles.missingText}>
+              {missingKind === 'task'
+                ? 'این برنامه حذف شده است؛ ممکن است از جای دیگری پاک شده باشد.'
+                : 'این فایل حذف شده است؛ ممکن است از جای دیگری پاک شده باشد.'}
+            </Text>
+            <Pressable accessibilityRole="button" onPress={goBack} style={styles.missingButton}>
+              <Text style={styles.missingButtonText}>بازگشت</Text>
+            </Pressable>
+          </View>
         ) : (
           <View style={styles.sectionPager}>
             <Animated.View
@@ -4058,7 +4171,10 @@ function AppShell(): JSX.Element {
                   todayKey={todayKey}
                   plannerBadge={plannerBadge}
                   onOpenLibrary={() => setScreen({ name: 'home' })}
-                  onOpenTrash={() => setScreen({ name: 'trash' })}
+                  onOpenTrash={() => {
+                    trashOriginRef.current = 'planner';
+                    setScreen({ name: 'trash' });
+                  }}
                   onOpenSettings={() => {
                     settingsOriginRef.current = 'planner';
                     setScreen({ name: 'settings' });
@@ -4094,7 +4210,12 @@ function AppShell(): JSX.Element {
         </Animated.View>
         {aiPinOpen ? (
           <View style={styles.aiOverlay}>
-            <AiPinCard address={aiPinAddress} onSubmit={(pin) => answerAiPin(pin)} onCancel={() => answerAiPin(null)} />
+            <AiPinCard
+              address={aiPinAddress}
+              chatTitle={aiPinChatTitle}
+              onSubmit={(pin) => answerAiPin(pin)}
+              onCancel={() => answerAiPin(null)}
+            />
           </View>
         ) : pendingAiConfirm ? (
           <View style={styles.aiOverlay}>
@@ -4237,6 +4358,43 @@ function createStyles(theme: ThemeTokens) {
     alignItems: 'center',
     justifyContent: 'center',
     gap: theme.spacing.md,
+  },
+  missingScreen: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: theme.spacing.md,
+    paddingHorizontal: theme.spacing.xl,
+    backgroundColor: theme.background,
+  },
+  missingTitle: {
+    color: theme.text,
+    fontFamily: theme.font.bold,
+    fontSize: 19,
+    lineHeight: 32,
+    textAlign: 'center',
+  },
+  missingText: {
+    color: theme.muted,
+    fontFamily: theme.font.regular,
+    fontSize: 13.5,
+    lineHeight: 23,
+    textAlign: 'center',
+  },
+  missingButton: {
+    minHeight: 48,
+    minWidth: 160,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderRadius: theme.radius.md,
+    backgroundColor: theme.accent,
+    paddingHorizontal: theme.spacing.lg,
+  },
+  missingButtonText: {
+    color: theme.onAccent,
+    fontFamily: theme.font.semiBold,
+    fontSize: 14.5,
+    lineHeight: 24,
   },
   loadingTitle: {
     color: theme.text,
@@ -4432,7 +4590,7 @@ function createStyles(theme: ThemeTokens) {
     paddingHorizontal: theme.spacing.md,
   },
   storageCardButtonText: {
-    color: theme.background,
+    color: theme.onAccent,
     fontFamily: theme.font.semiBold,
     fontSize: 14,
     lineHeight: 23,

@@ -73,7 +73,9 @@ export function ConfirmSheet({
               onPress={onConfirm}
               style={[styles.confirmButton, danger ? styles.confirmButtonDanger : styles.confirmButtonAccent]}
             >
-              <Text style={styles.confirmText}>{confirmLabel}</Text>
+              <Text style={[styles.confirmText, danger ? styles.confirmTextDanger : null]}>
+                {confirmLabel}
+              </Text>
             </AnimatedPressable>
             <AnimatedPressable onPress={onClose} style={styles.cancelButton}>
               <Text style={styles.cancelText}>{cancelLabel}</Text>
@@ -181,6 +183,9 @@ function createStyles(theme: ThemeTokens) {
       fontFamily: theme.font.bold,
       fontSize: 15,
       lineHeight: 25,
+    },
+    confirmTextDanger: {
+      color: theme.onDanger,
     },
     cancelButton: {
       flex: 1,

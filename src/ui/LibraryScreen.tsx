@@ -992,7 +992,7 @@ function createStyles(theme: ThemeTokens) {
       paddingHorizontal: 4,
     },
     trashBadgeText: {
-      color: '#ffffff',
+      color: theme.onDanger,
       fontFamily: theme.font.bold,
       fontSize: 10,
       lineHeight: 14,

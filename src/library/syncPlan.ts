@@ -507,7 +507,9 @@ function filledScore(values: SyncMetaValues): number {
 function representative(group: LibraryFile[], usableOnly: boolean): LibraryFile {
   const pool = usableOnly ? group.filter((f) => f.available !== false) : group;
   const candidates = pool.length > 0 ? pool : group;
-  let best = candidates[0] as LibraryFile;
+  const first = candidates[0];
+  if (!first) throw new Error('representative() needs at least one file');
+  let best = first;
   let bestScore = -1;
   for (const file of candidates) {
     const score = filledScore(metaValuesOfFile(file));
