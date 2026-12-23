@@ -541,7 +541,7 @@ function createStyles(theme: ThemeTokens) {
       backgroundColor: theme.accent,
       borderRadius: theme.radius.pill,
       minHeight: 40,
-      marginStart: theme.spacing.sm,
+      marginRight: theme.spacing.sm,
     },
     addButtonInner: {
       flexDirection: 'row-reverse',
@@ -633,7 +633,7 @@ function createStyles(theme: ThemeTokens) {
     trashBadge: {
       position: 'absolute',
       top: 2,
-      end: 2,
+      right: 2,
       minWidth: 18,
       height: 18,
       borderRadius: 999,

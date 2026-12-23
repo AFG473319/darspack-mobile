@@ -29,8 +29,8 @@ export interface AiSettingsSectionProps {
   onDefaultTierChange: (tier: AiAccessTier) => void;
   onTitleProviderChange: (provider: AiProviderId) => void;
   onTitleModelChange: (model: string | null) => void;
-  /** Persist (or clear, with null) the API key in secure storage. */
-  onSaveKey: (provider: AiProviderId, key: string | null) => Promise<void>;
+  /** Persist (or clear, with null) the API key; resolves false on failure. */
+  onSaveKey: (provider: AiProviderId, key: string | null) => Promise<boolean>;
   /** Reports unsaved typed input (key/model drafts) so leaving can ask first. */
   onDraftDirtyChange?: (dirty: boolean) => void;
 }
@@ -160,7 +160,11 @@ export function AiSettingsSection(props: AiSettingsSectionProps): JSX.Element {
   const saveKey = async (key: string | null): Promise<void> => {
     setKeyBusy(true);
     try {
-      await props.onSaveKey(provider, key);
+      const ok = await props.onSaveKey(provider, key);
+      if (!ok) {
+        setKeyError('ذخیرهٔ کلید ناموفق بود؛ دوباره تلاش کنید.');
+        return;
+      }
       setKeyDraft('');
       setKeyError(null);
     } catch {
@@ -361,7 +365,7 @@ export function AiSettingsSection(props: AiSettingsSectionProps): JSX.Element {
         ) : null}
         {settings.titleModel ? <Text style={styles.rowHint}>{TITLE_MODEL_NOTICE_FA}</Text> : null}
         <Text style={styles.rowHint}>
-          این سطح را می‌شود برای هر گفتگو از نوار نوشتن در صفحهٔ گفتگو عوض کرد. خواندن و جست‌وجو همیشه خودکار است؛ پنجره‌های خود اندروید (انتخاب فایل و اشتراک‌گذاری) هم همیشه از کاربر می‌پرسند.
+          این سطح را می‌شود برای هر گفتگو از نوار نوشتن در صفحهٔ گفتگو عوض کرد. در سطح سخت‌گیرانه، خواندن و جست‌وجو هم پیش از ارسال به ارائه‌دهنده تأیید می‌خواهند؛ پنجره‌های خود اندروید (انتخاب فایل و اشتراک‌گذاری) هم همیشه از کاربر می‌پرسند.
         </Text>
       </View>
     </FadeRise>

@@ -45,6 +45,11 @@ export function ClassifyForm({ values, onChange, subjects, showName, showSchoolY
   const [subjectText, setSubjectText] = useState(values.subject ?? '');
   const [tagsText, setTagsText] = useState(values.tags.join('، '));
   const [yearText, setYearText] = useState(values.schoolYear ?? '');
+  // Keep the digits being typed locally: parseChapterLesson returns
+  // null for an intermediate or out-of-range value, and writing that
+  // null back to the input would clear it mid-edit.
+  const [chapterText, setChapterText] = useState(values.chapter == null ? '' : String(values.chapter));
+  const [lessonText, setLessonText] = useState(values.lesson == null ? '' : String(values.lesson));
 
   const patch = (partial: Partial<ClassifyValues>): void => {
     onChange({ ...values, ...partial });
@@ -120,13 +125,20 @@ export function ClassifyForm({ values, onChange, subjects, showName, showSchoolY
         <View style={[styles.field, styles.halfField]}>
           <Text style={styles.label}>فصل</Text>
           <TextInput
-            value={values.chapter == null ? '' : String(values.chapter)}
-            onChangeText={(text) => patch({ chapter: parseChapterLesson(text) })}
+            value={chapterText}
+            onChangeText={(text) => {
+              setChapterText(text);
+              patch({ chapter: parseChapterLesson(text) });
+            }}
             placeholder="—"
             placeholderTextColor={theme.faint}
             keyboardType="number-pad"
             onFocus={handleFieldFocus('chapter')}
-            onBlur={() => setFocus(null)}
+            onBlur={() => {
+              setFocus(null);
+              const parsed = parseChapterLesson(chapterText);
+              setChapterText(parsed == null ? '' : String(parsed));
+            }}
             style={[styles.input, styles.centerInput]}
           />
           <FocusBar active={focus === 'chapter'} />
@@ -134,13 +146,20 @@ export function ClassifyForm({ values, onChange, subjects, showName, showSchoolY
         <View style={[styles.field, styles.halfField]}>
           <Text style={styles.label}>درس کتاب</Text>
           <TextInput
-            value={values.lesson == null ? '' : String(values.lesson)}
-            onChangeText={(text) => patch({ lesson: parseChapterLesson(text) })}
+            value={lessonText}
+            onChangeText={(text) => {
+              setLessonText(text);
+              patch({ lesson: parseChapterLesson(text) });
+            }}
             placeholder="—"
             placeholderTextColor={theme.faint}
             keyboardType="number-pad"
             onFocus={handleFieldFocus('lesson')}
-            onBlur={() => setFocus(null)}
+            onBlur={() => {
+              setFocus(null);
+              const parsed = parseChapterLesson(lessonText);
+              setLessonText(parsed == null ? '' : String(parsed));
+            }}
             style={[styles.input, styles.centerInput]}
           />
           <FocusBar active={focus === 'lesson'} />

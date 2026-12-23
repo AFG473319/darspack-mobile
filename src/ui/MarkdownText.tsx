@@ -17,6 +17,7 @@ import type { ThemeTokens } from './theme';
 
 // No lookbehind: Hermes (React Native's JS engine) does not support it.
 const INLINE_RE = /(\*\*[^*\n]+\*\*|__[^_\n]+__|`[^`\n]+`|\*[^*\n]+\*|_[^_\n]+_|\[[^\]]+\]\([^)]+\))/g;
+const WORD_CHAR_RE = /[A-Za-z0-9_\u0600-\u06FF]/;
 
 function renderInline(text: string, theme: ThemeTokens, keyPrefix: string): ReactNode {
   const parts: ReactNode[] = [];
@@ -32,6 +33,15 @@ function renderInline(text: string, theme: ThemeTokens, keyPrefix: string): Reac
     const token = m[0];
     const key = `${keyPrefix}-${n}`;
     n += 1;
+    // Underscores inside identifiers (read_file_text, foo_bar) are
+    // literal, not italic markers.
+    const before = m.index > 0 ? text[m.index - 1] : '';
+    const after = m.index + token.length < text.length ? text[m.index + token.length] : '';
+    if (token.startsWith('_') && (WORD_CHAR_RE.test(before) || WORD_CHAR_RE.test(after))) {
+      push(token);
+      last = m.index + token.length;
+      continue;
+    }
     if (token.startsWith('**') || token.startsWith('__')) {
       push(
         <Text key={key} style={{ fontFamily: theme.font.semiBold }}>
@@ -90,7 +100,7 @@ const ListItemView = memo(function ListItemView({
   styles: Styles;
 }): JSX.Element {
   return (
-    <View style={[styles.listItem, { paddingStart: depth * 14 }]}>
+    <View style={[styles.listItem, { paddingRight: depth * 14 }]}>
       <Text style={styles.listMarker}>
         {ordered ? `${persianDigits(String(index + 1))}.` : '•'}
       </Text>
@@ -142,22 +152,33 @@ const BlockView = memo(function BlockView({ block, theme, styles }: { block: MdB
           </Text>
         </View>
       );
-    case 'list':
+    case 'list': {
+      // Ordering restarts per depth and when a shallower item begins a
+      // new parent, so nested items do not inflate the parent number.
+      const counters = new Map<number, number>();
       return (
         <View style={styles.list}>
-          {block.items.map((item, i) => (
-            <ListItemView
-              key={i}
-              text={item.text}
-              depth={item.depth}
-              ordered={block.ordered}
-              index={i}
-              theme={theme}
-              styles={styles}
-            />
-          ))}
+          {block.items.map((item, i) => {
+            for (const depth of [...counters.keys()]) {
+              if (depth > item.depth) counters.delete(depth);
+            }
+            const number = (counters.get(item.depth) ?? 0) + 1;
+            counters.set(item.depth, number);
+            return (
+              <ListItemView
+                key={i}
+                text={item.text}
+                depth={item.depth}
+                ordered={block.ordered}
+                index={number - 1}
+                theme={theme}
+                styles={styles}
+              />
+            );
+          })}
         </View>
       );
+    }
     default:
       return null;
   }

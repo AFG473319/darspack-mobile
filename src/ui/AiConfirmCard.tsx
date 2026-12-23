@@ -221,6 +221,7 @@ function createStyles(theme: ThemeTokens) {
       marginBottom: theme.spacing.xs,
     },
     title: {
+      flex: 1,
       color: theme.text,
       fontFamily: theme.font.semiBold,
       fontSize: 14.5,

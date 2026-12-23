@@ -55,18 +55,23 @@ export function useFocusedInputScroll(
   const scrollToFocused = (): void => {
     const target = focusedRef.current;
     const scrollView = scrollRef.current;
-    if (!target || !scrollView) return;
-    target.measureInWindow((_x, y, _width, height) => {
-      const visibleBottom = Dimensions.get('window').height - keyboardHeightRef.current;
-      const margin = 16;
-      const bottom = y + height;
-      if (bottom > visibleBottom - margin) {
-        scrollView.scrollTo({
-          y: Math.max(0, offsetRef.current + (bottom - (visibleBottom - margin))),
-          animated: true,
-        });
-      }
-    });
+    if (!target || !scrollView || typeof target.measureInWindow !== 'function') return;
+    try {
+      target.measureInWindow((_x, y, _width, height) => {
+        const visibleBottom = Dimensions.get('window').height - keyboardHeightRef.current;
+        const margin = 16;
+        const bottom = y + height;
+        if (bottom > visibleBottom - margin) {
+          scrollView.scrollTo({
+            y: Math.max(0, offsetRef.current + (bottom - (visibleBottom - margin))),
+            animated: true,
+          });
+        }
+      });
+    } catch {
+      // Focus scrolling is best-effort; a failed measurement must not
+      // break the input's onFocus handler.
+    }
   };
 
   // Focus fires before the keyboard finishes animating in; follow up

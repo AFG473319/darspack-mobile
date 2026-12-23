@@ -982,7 +982,7 @@ function createStyles(theme: ThemeTokens) {
     trashBadge: {
       position: 'absolute',
       top: 2,
-      end: 2,
+      right: 2,
       minWidth: 18,
       height: 18,
       borderRadius: 999,
@@ -1002,7 +1002,7 @@ function createStyles(theme: ThemeTokens) {
       backgroundColor: theme.accent,
       borderRadius: theme.radius.pill,
       minHeight: 40,
-      marginStart: theme.spacing.sm,
+      marginRight: theme.spacing.sm,
     },
     addButtonInner: {
       flexDirection: 'row-reverse',
@@ -1092,6 +1092,7 @@ function createStyles(theme: ThemeTokens) {
       paddingTop: theme.spacing.md,
     },
     busyText: {
+      flex: 1,
       color: theme.muted,
       fontFamily: theme.font.regular,
       fontSize: 13,
@@ -1105,7 +1106,6 @@ function createStyles(theme: ThemeTokens) {
       minHeight: 40,
       justifyContent: 'center',
       paddingHorizontal: theme.spacing.md,
-      marginStart: theme.spacing.md,
       borderRadius: theme.radius.pill,
       backgroundColor: theme.dangerBg,
     },

@@ -225,7 +225,7 @@ function createStyles(theme: ThemeTokens) {
       fontFamily: theme.font.semiBold,
       fontSize: 13,
       lineHeight: 22,
-      marginStart: theme.spacing.xs,
+      marginRight: theme.spacing.xs,
     },
     divider: {
       width: 1,
