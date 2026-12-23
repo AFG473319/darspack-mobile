@@ -8,6 +8,7 @@ import {
   MAX_MANIFEST_TEXT,
   MAX_MANIFEST_TRASHED,
   MAX_SYNC_DOWNLOAD_BYTES,
+  MAX_SYNC_UPLOAD_BUFFERED_BYTES,
   MAX_SYNC_UPLOAD_BYTES,
   SYNC_MANIFEST_TIMEOUT_MS,
   SYNC_TRANSFER_TIMEOUT_MS,
@@ -862,6 +863,21 @@ describe('uploadLocalFileFromSource', () => {
     expect(pull).not.toHaveBeenCalled();
     expect(fetchFn).not.toHaveBeenCalled();
     expect(MAX_SYNC_UPLOAD_BYTES).toBe(200 * 1024 * 1024);
+  });
+
+  it('enforces the buffered upload cap before pulling by default', async () => {
+    const fetchFn = vi.fn<SyncFetch>(async () => jsonRes(200, okBody));
+    const pull = vi.fn(async () => new Uint8Array([1]));
+    await expectCode(
+      uploadLocalFileFromSource(BASE, '123456', args, {
+        size: MAX_SYNC_UPLOAD_BUFFERED_BYTES + 1,
+        pull,
+      }, { fetchFn }),
+      'too-large',
+    );
+    expect(pull).not.toHaveBeenCalled();
+    expect(fetchFn).not.toHaveBeenCalled();
+    expect(MAX_SYNC_UPLOAD_BUFFERED_BYTES).toBeLessThan(MAX_SYNC_UPLOAD_BYTES);
   });
 
   it('rejects when the streamed total crosses the upload cap', async () => {

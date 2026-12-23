@@ -866,13 +866,11 @@ function parseBackupTasks(text: string): { store: TaskStore; droppedTasks: numbe
 }
 
 /**
- * Cross-check the three name sets of an opened backup: the manifest,
- * the catalog, and the `files/…` entries. Every manifest name must
- * be a catalog record with a matching trashed flag, every file entry
- * must be listed in the manifest, and a catalog record absent from
- * the manifest must be one of the counted missing entries (older
- * manifests list only the files they carry). Returns the missing
- * count: catalog records with no entry in the archive.
+ * Cross-check the manifest against the catalog and the `files/…` entries.
+ * Every manifest name must be a catalog record with a matching trashed
+ * flag. Older manifests list only the files they carry, so extra file
+ * entries are allowed. Returns the missing count: catalog records with
+ * no entry in the archive.
  */
 function crossCheckBackupSets(
   manifest: BackupManifest,
@@ -885,17 +883,9 @@ function crossCheckBackupSets(
     if (byStoredName.has(storedName)) throw new Error(BACKUP_UNREADABLE_MESSAGE);
     byStoredName.set(storedName, record);
   }
-  const manifestNames = new Set<string>();
   for (const file of manifest.files) {
-    manifestNames.add(file.storedName);
     const record = byStoredName.get(file.storedName);
     if (!record || Boolean(record.deletedAt) !== file.trashed) {
-      throw new Error(BACKUP_UNREADABLE_MESSAGE);
-    }
-  }
-  for (const name of entryNames) {
-    if (!name.startsWith('files/')) continue;
-    if (!manifestNames.has(name.slice('files/'.length))) {
       throw new Error(BACKUP_UNREADABLE_MESSAGE);
     }
   }
@@ -1276,11 +1266,7 @@ export async function openBackup(
   const tasks = parsedTasks ? parsedTasks.store : null;
   const droppedTasks = parsedTasks ? parsedTasks.droppedTasks : 0;
 
-  let missing = 0;
-  for (const record of catalog.files) {
-    const storedName = record.storedName ?? `${record.id}-file`;
-    if (!byName.has(`files/${storedName}`)) missing += 1;
-  }
+  const missing = crossCheckBackupSets(manifest, catalog, new Set(byName.keys()));
 
   const withToken = (token: BackupCancelToken | undefined): ResolvedOpenOptions =>
     token ? { ...resolved, token } : resolved;
@@ -1464,7 +1450,7 @@ export function parseBackupZip(bytes: Uint8Array): ParsedBackup {
   if (!manifestInfo) {
     throw new Error('این فایل پشتیبان درس‌پک نیست (manifest پیدا نشد).');
   }
-  parseBackupManifest(strFromU8(collectMetadataEntrySync(bytes, manifestInfo)));
+  const manifest = parseBackupManifest(strFromU8(collectMetadataEntrySync(bytes, manifestInfo)));
 
   const catalogInfo = byName.get('catalog.json');
   if (!catalogInfo) {
@@ -1473,16 +1459,13 @@ export function parseBackupZip(bytes: Uint8Array): ParsedBackup {
   const parsedCatalog = parseBackupCatalog(strFromU8(collectMetadataEntrySync(bytes, catalogInfo)));
   const catalog = parsedCatalog.catalog;
   const droppedRecords = parsedCatalog.droppedRecords;
+  const missing = crossCheckBackupSets(manifest, catalog, new Set(byName.keys()));
 
   const files = new Map<string, Uint8Array>();
-  let missing = 0;
   for (const record of catalog.files) {
     const storedName = record.storedName ?? `${record.id}-file`;
     const info = byName.get(`files/${storedName}`);
-    if (!info) {
-      missing += 1;
-      continue;
-    }
+    if (!info) continue;
     files.set(storedName, collectEntrySync(bytes, info, BACKUP_CHUNK_BYTES));
   }
 

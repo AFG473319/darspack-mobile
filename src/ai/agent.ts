@@ -13,6 +13,7 @@
  *   cannot blow up every later request.
  */
 import { sendAiTurn, type ProviderTurnResult } from './providers';
+import { settleDanglingToolCalls } from './chatStore';
 import {
   egressKindForTool,
   needsConfirmationForCall,
@@ -252,7 +253,12 @@ function resultSummary(result: unknown): string {
   }
 }
 
-function toolMessage(call: ToolCall, result: unknown): AiChatMessage {
+function toolMessage(
+  call: ToolCall,
+  result: unknown,
+  provider: AiProviderId,
+  model: string,
+): AiChatMessage {
   // read_file_content returns {filePart, ...summary}: the raw bytes
   // ride along transiently for the live request; the stored content
   // is only the small summary plus a persisted file reference.
@@ -270,7 +276,14 @@ function toolMessage(call: ToolCall, result: unknown): AiChatMessage {
     toolCallId: call.id,
     name: call.name,
     content,
-    ...(filePart ? { filePart, fileRefId: filePart.fileId } : {}),
+    ...(filePart
+      ? {
+          filePart,
+          fileRefId: filePart.fileId,
+          filePartProvider: provider,
+          filePartModel: model,
+        }
+      : {}),
     ts: Date.now(),
   };
 }
@@ -343,18 +356,18 @@ const DENIED_RESULT = {
 
 /**
  * Run one user turn to completion. `history` must already end with the
- * user message; returned `appended` messages are persisted by the caller.
- * Provider errors propagate to the caller (history keeps whatever tool
- * results were already appended by the caller via onAppend? — no: the
- * caller persists only on success, so a provider failure mid-turn loses
- * that turn’s tool results but keeps the user message; the next send
- * replays cleanly because no dangling tool calls remain).
+ * user message; returned `appended` messages are persisted by the caller,
+ * and `onAppend` reports each message as it is produced. Any assistant
+ * toolCalls turn left without results is closed out before the run ends
+ * or a provider error propagates, so stored history stays replayable.
  */
 export async function runAgentTurn(
   history: readonly AiChatMessage[],
   deps: AgentDeps,
 ): Promise<AgentRunResult> {
-  const messages: AiChatMessage[] = [...history];
+  const messages: AiChatMessage[] = settleDanglingToolCalls([
+    { id: '', title: '', createdAt: 0, updatedAt: 0, tier: null, messages: [...history] },
+  ])[0].messages;
   const appended: AiChatMessage[] = [];
   const maxRounds = deps.maxRounds ?? MAX_TOOL_ROUNDS;
   const maxToolCalls =
@@ -448,17 +461,18 @@ export async function runAgentTurn(
     deps.onAppend?.(msg);
   };
 
+  const toolMsg = (call: ToolCall, result: unknown): AiChatMessage =>
+    toolMessage(call, result, deps.provider, deps.model);
+
   const settlePending = (reason: string): void => {
-    // Close any assistant toolCalls turn that lacks results (stop/error
-    // mid-round) so the stored history is always replayable.
-    for (let i = appended.length - 1; i >= 0; i -= 1) {
-      const msg = appended[i];
+    // Close every assistant toolCalls turn that lacks results (stop or
+    // error mid-round) so the stored history is always replayable.
+    for (const msg of [...appended]) {
       if (msg.role !== 'assistant' || !msg.toolCalls?.length) continue;
       for (const call of msg.toolCalls) {
         const answered = appended.some((m) => m.role === 'tool' && m.toolCallId === call.id);
-        if (!answered) push(toolMessage(call, { error: reason }));
+        if (!answered) push(toolMsg(call, { error: reason }));
       }
-      return;
     }
   };
 
@@ -484,6 +498,7 @@ export async function runAgentTurn(
         settlePending('cancelled by user');
         return { appended, stopReason: 'cancelled' };
       }
+      settlePending('provider error');
       throw e;
     }
     push(assistantMessage(turn));
@@ -493,7 +508,7 @@ export async function runAgentTurn(
     for (const call of turn.toolCalls) {
       toolCallsThisTurn += 1;
       if (deps.signal?.aborted) {
-        push(toolMessage(call, { error: 'cancelled by user' }));
+        push(toolMsg(call, { error: 'cancelled by user' }));
         deps.onEvent?.({ type: 'tool-denied', call });
         continue;
       }
@@ -502,14 +517,14 @@ export async function runAgentTurn(
           error: 'tool-call limit reached for this turn',
           note: 'Do not call more tools in this turn; answer from the results already gathered.',
         };
-        push(toolMessage(call, result));
+        push(toolMsg(call, result));
         deps.onEvent?.({ type: 'tool-denied', call });
         continue;
       }
       const def = TOOL_MAP.get(call.name);
       if (!def) {
         const result = { error: `unknown tool: ${call.name}` };
-        push(toolMessage(call, result));
+        push(toolMsg(call, result));
         deps.onEvent?.({ type: 'tool-done', call, ok: false, summary: resultSummary(result) });
         continue;
       }
@@ -519,21 +534,21 @@ export async function runAgentTurn(
         // A denial binds for the rest of the turn: the identical call,
         // and any other egress read of a denied kind, is refused
         // without asking again and without executing.
-        push(toolMessage(call, DENIED_RESULT));
+        push(toolMsg(call, DENIED_RESULT));
         deps.onEvent?.({ type: 'tool-denied', call });
         continue;
       }
       if (needsConfirmationForCall(resolveTier(), call, egressState)) {
         const allowed = await awaitAuthorize(call);
         if (deps.signal?.aborted) {
-          push(toolMessage(call, { error: 'cancelled by user' }));
+          push(toolMsg(call, { error: 'cancelled by user' }));
           deps.onEvent?.({ type: 'tool-denied', call });
           continue;
         }
         if (!allowed) {
           deniedCallKeys.add(callKey);
           if (egressKind !== null) deniedEgressKinds.add(egressKind);
-          push(toolMessage(call, DENIED_RESULT));
+          push(toolMsg(call, DENIED_RESULT));
           deps.onEvent?.({ type: 'tool-denied', call });
           continue;
         }
@@ -545,23 +560,23 @@ export async function runAgentTurn(
           // The run was cancelled while the tool ran (its executor
           // may not honor the signal); record the cancellation
           // rather than a success the user asked to stop.
-          push(toolMessage(call, { error: 'cancelled by user' }));
+          push(toolMsg(call, { error: 'cancelled by user' }));
           deps.onEvent?.({ type: 'tool-denied', call });
           continue;
         }
         if (egressKind !== null && !resultHasError(result)) {
           egressState[egressKind] = true;
         }
-        push(toolMessage(call, result));
+        push(toolMsg(call, result));
         deps.onEvent?.({ type: 'tool-done', call, ok: !resultHasError(result), summary: resultSummary(result) });
       } catch (e) {
         if (isAbort(e) || deps.signal?.aborted) {
-          push(toolMessage(call, { error: 'cancelled by user' }));
+          push(toolMsg(call, { error: 'cancelled by user' }));
           deps.onEvent?.({ type: 'tool-denied', call });
           continue;
         }
         const result = { error: errorText(e) };
-        push(toolMessage(call, result));
+        push(toolMsg(call, result));
         deps.onEvent?.({ type: 'tool-done', call, ok: false, summary: resultSummary(result) });
       }
     }
@@ -594,6 +609,10 @@ export async function runAgentTurn(
       settlePending('cancelled by user');
       return { appended, stopReason: 'cancelled' };
     }
+  }
+  if (deps.signal?.aborted) {
+    settlePending('cancelled by user');
+    return { appended, stopReason: 'cancelled' };
   }
   return { appended, stopReason: 'max-rounds' };
 }

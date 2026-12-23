@@ -307,7 +307,7 @@ function createStyles(theme: ThemeTokens) {
       height: 44,
       alignItems: 'center',
       justifyContent: 'center',
-      marginStart: theme.spacing.xs,
+      marginRight: theme.spacing.xs,
     },
     deleteWrap: {
       borderTopColor: theme.borderSoft,

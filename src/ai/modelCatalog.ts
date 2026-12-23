@@ -23,6 +23,7 @@ import { fetchProviderModels } from './providers';
 import { cleanSingleLineField, type AiModelOption, type AiProviderId } from './types';
 
 export const MODEL_CATALOG_FRESH_MS = 6 * 60 * 60 * 1000;
+export const MAX_CACHED_MODELS = 2000;
 
 const KEYS: Record<AiProviderId, string> = {
   openrouter: 'darspack.aiModels.openrouter.v1',
@@ -87,13 +88,15 @@ export function parseModelCatalog(text: string | null | undefined): ModelCatalog
       label: label || id,
       ...(detail ? { detail } : {}),
     });
+    if (models.length >= MAX_CACHED_MODELS) break;
   }
   if (models.length === 0) return null;
   return { fetchedAt: parsed.fetchedAt, models };
 }
 
 export function isModelCatalogFresh(entry: ModelCatalogEntry, now: number, freshMs: number = MODEL_CATALOG_FRESH_MS): boolean {
-  return now - entry.fetchedAt < freshMs;
+  const age = now - entry.fetchedAt;
+  return age >= 0 && age < freshMs;
 }
 
 /** Short Persian age label for a cache entry («۲ ساعت پیش», «هم‌اکنون»). */
@@ -179,7 +182,7 @@ export function createModelCatalogStore(deps: ModelCatalogDeps): ModelCatalogSto
         if (stale) return { ...stale, fresh: false };
         return { fetchedAt: now(), models, fresh: true };
       }
-      const entry: ModelCatalogEntry = { fetchedAt: now(), models };
+      const entry: ModelCatalogEntry = { fetchedAt: now(), models: models.slice(0, MAX_CACHED_MODELS) };
       store(provider, entry);
       return { ...entry, fresh: true };
     } catch (error) {

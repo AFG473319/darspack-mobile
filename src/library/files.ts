@@ -839,10 +839,18 @@ export async function moveRecordFile(file: LibraryFile, toTrash: boolean): Promi
   beginLibraryFileOperationOrThrow();
   try {
     ensureDirs();
-    const source = recordFile(file);
-    if (!source.exists) return;
+    // The source folder is derived from the requested direction, not
+    // from the record's current `deletedAt`: callers commit the new
+    // state before moving the file, so using `deletedAt` would resolve
+    // source and destination to the same folder and delete the only
+    // copy before the move.
+    const sourceDir = toTrash ? libraryDir() : trashDir();
     const targetDir = toTrash ? trashDir() : libraryDir();
-    const dest = new File(targetDir, storedNameOf(file));
+    const name = storedNameOf(file);
+    const source = new File(sourceDir, name);
+    if (!source.exists) return;
+    const dest = new File(targetDir, name);
+    if (source.uri === dest.uri) return;
     if (dest.exists) dest.delete();
     await source.move(dest);
   } finally {

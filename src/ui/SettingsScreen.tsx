@@ -230,7 +230,7 @@ export function SettingsScreen(props: SettingsScreenProps): JSX.Element {
               <Text style={styles.rowTitle}>پوشهٔ ذخیرهٔ فایل‌ها</Text>
               <Text style={styles.rowHint}>
                 وقتی «ذخیره در دانلودها» می‌زنی، فایل در پوشهٔ {ltr('DarsPack')} داخل دانلودها قرار می‌گیرد؛
-                همچنین آن را می‌تونی از تنظیمات گوشی‌ات هم پیدا کنی.
+                همچنین آن را می‌تونی از برنامهٔ فایل‌ها هم پیدا کنی.
               </Text>
             </View>
           </FadeRise>
@@ -297,7 +297,7 @@ export function SettingsScreen(props: SettingsScreenProps): JSX.Element {
             <View style={styles.rowTextWrap}>
               <Text style={styles.rowTitle}>تشخیص از متن فایل</Text>
               <Text style={styles.rowHint}>
-                درس، فصل و نوع از چند صفحهٔ اول فایل پیشنهاد داده می‌شود؛ هیچ‌چیز بدون تأیید شما ذخیره نمی‌شود. توجه: روشن بودن آن خواندن چند صفحهٔ اول هر فایل را به افزودن اضافه می‌کند و واردات را کندتر می‌کند؛ به همین دلیل پیش‌فرض خاموش است.
+                درس، فصل و نوع از چند صفحهٔ اول فایل پیشنهاد داده می‌شود؛ فصل و نوع با اطمینان بالا از همان ابتدا ذخیره می‌شوند و بقیه تنها پس از تأیید شما در صفحهٔ دسته‌بندی ذخیره می‌شوند. توجه: روشن بودن آن خواندن چند صفحهٔ اول هر فایل را به افزودن اضافه می‌کند و واردات را کندتر می‌کند؛ به همین دلیل پیش‌فرض خاموش است.
               </Text>
             </View>
             <Switch
@@ -310,6 +310,26 @@ export function SettingsScreen(props: SettingsScreenProps): JSX.Element {
         </View>
         </FadeRise>
 
+        {libraryBusy ? (
+          <FadeRise delay={150}>
+            <View style={styles.card}>
+              <View style={[styles.busyRow, styles.busyRowStandalone]}>
+                <ActivityIndicator color={theme.accent} />
+                <Text style={styles.busyText}>{libraryBusy}</Text>
+                {onCancelBusy ? (
+                  <Pressable
+                    accessibilityRole="button"
+                    onPress={onCancelBusy}
+                    style={({ pressed }) => [styles.busyCancel, pressed ? styles.busyCancelPressed : null]}
+                  >
+                    <Text style={styles.busyCancelText}>لغو</Text>
+                  </Pressable>
+                ) : null}
+              </View>
+            </View>
+          </FadeRise>
+        ) : null}
+
         <FadeRise delay={180}>
         <Text style={styles.sectionTitle}>پوشهٔ کتابخانه</Text>
         <View style={styles.card}>
@@ -321,41 +341,25 @@ export function SettingsScreen(props: SettingsScreenProps): JSX.Element {
               ? 'فایل‌های کتابخانه در این پوشه نگه‌داری می‌شوند.'
               : 'فایل‌های کتابخانه در فضای خصوصی برنامه نگه‌داری می‌شوند.'}
           </Text>
-          {libraryBusy ? (
-            <View style={styles.busyRow}>
-              <ActivityIndicator color={theme.accent} />
-              <Text style={styles.busyText}>{libraryBusy}</Text>
-              {onCancelBusy ? (
-                <Pressable
-                  accessibilityRole="button"
-                  onPress={onCancelBusy}
-                  style={({ pressed }) => [styles.busyCancel, pressed ? styles.busyCancelPressed : null]}
-                >
-                  <Text style={styles.busyCancelText}>لغو</Text>
-                </Pressable>
-              ) : null}
-            </View>
-          ) : (
-            <View style={styles.buttonRow}>
+          <View style={styles.buttonRow}>
+            <AnimatedPressable
+              onPress={onChangeLibraryDirectory}
+              style={styles.actionButton}
+              innerStyle={styles.actionButtonInner}
+            >
+              <FolderOpen size={18} color={theme.text} strokeWidth={2} />
+              <Text style={styles.actionText}>تغییر پوشه</Text>
+            </AnimatedPressable>
+            {libraryUri ? (
               <AnimatedPressable
-                onPress={onChangeLibraryDirectory}
+                onPress={onResetLibraryDirectory}
                 style={styles.actionButton}
                 innerStyle={styles.actionButtonInner}
               >
-                <FolderOpen size={18} color={theme.text} strokeWidth={2} />
-                <Text style={styles.actionText}>تغییر پوشه</Text>
+                <Text style={styles.actionText}>بازگشت به فضای داخلی</Text>
               </AnimatedPressable>
-              {libraryUri ? (
-                <AnimatedPressable
-                  onPress={onResetLibraryDirectory}
-                  style={styles.actionButton}
-                  innerStyle={styles.actionButtonInner}
-                >
-                  <Text style={styles.actionText}>بازگشت به فضای داخلی</Text>
-                </AnimatedPressable>
-              ) : null}
-            </View>
-          )}
+            ) : null}
+          </View>
         </View>
         </FadeRise>
 
@@ -544,7 +548,11 @@ function createStyles(theme: ThemeTokens) {
       marginTop: theme.spacing.md,
       minHeight: 48,
     },
+    busyRowStandalone: {
+      marginTop: 0,
+    },
     busyText: {
+      flex: 1,
       color: theme.muted,
       fontFamily: theme.font.regular,
       fontSize: 13,
@@ -555,7 +563,6 @@ function createStyles(theme: ThemeTokens) {
       minHeight: 40,
       justifyContent: 'center',
       paddingHorizontal: theme.spacing.sm,
-      marginStart: theme.spacing.md,
     },
     busyCancelPressed: {
       backgroundColor: theme.dangerBg,

@@ -34,6 +34,9 @@ export function useModelCatalog(
   const getKeyRef = useRef(getKey);
   getKeyRef.current = getKey;
   const aliveRef = useRef(true);
+  const enabledRef = useRef(enabled);
+  enabledRef.current = enabled;
+  const cancelled = useCallback(() => !aliveRef.current || !enabledRef.current, []);
   useEffect(() => () => {
     aliveRef.current = false;
   }, []);
@@ -44,7 +47,8 @@ export function useModelCatalog(
   const [error, setError] = useState<string | null>(null);
 
   const load = useCallback(
-    async (forceRefresh: boolean, cancelled: () => boolean): Promise<void> => {
+    async (forceRefresh: boolean): Promise<void> => {
+      if (cancelled()) return;
       setError(null);
       if (forceRefresh || peekModelCatalog(provider)) {
         setRefreshing(true);
@@ -69,25 +73,20 @@ export function useModelCatalog(
         }
       }
     },
-    [provider],
+    [provider, cancelled],
   );
 
   useEffect(() => {
-    let cancelled = false;
     const cached = peekModelCatalog(provider);
     setEntry(cached);
     setError(null);
     if (!enabled) {
       setLoading(false);
       setRefreshing(false);
-      return () => {
-        cancelled = true;
-      };
+      return undefined;
     }
-    void load(false, () => cancelled);
-    return () => {
-      cancelled = true;
-    };
+    void load(false);
+    return undefined;
   }, [provider, load, enabled]);
 
   // Stay in sync with other consumers of the shared cache: adopt a
@@ -103,12 +102,12 @@ export function useModelCatalog(
       }
       setEntry(null);
       setError(null);
-      void load(false, () => !aliveRef.current);
+      void load(false);
     });
   }, [provider, load, enabled]);
 
   const refresh = useCallback(() => {
-    void load(true, () => !aliveRef.current);
+    void load(true);
   }, [load]);
 
   return {

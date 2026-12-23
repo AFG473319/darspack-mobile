@@ -236,6 +236,7 @@ import {
   isLibraryFileOperationActive,
   isMigratingLibrary,
   migrateLibrary,
+  moveRecordFile,
   openDirectoryFileWriter,
   openStoredFileChunks,
   openStoredFileWriter,
@@ -482,6 +483,38 @@ describe('eraseRecordFile', () => {
   it('throws when the delete fails', () => {
     setStored(`${DEFAULT_LIBRARY}/1-a.txt`, { size: 3, deleteFails: true });
     expect(() => eraseRecordFile(makeRecord())).toThrow();
+  });
+});
+
+describe('moveRecordFile', () => {
+  it('moves an active file into the trash regardless of the record state', async () => {
+    setStored(`${DEFAULT_LIBRARY}/1-a.txt`, { size: 3 });
+    await moveRecordFile(makeRecord(), true);
+    expect(hasStored(`${DEFAULT_LIBRARY}/1-a.txt`)).toBe(false);
+    expect(hasStored(`${DEFAULT_TRASH}/1-a.txt`)).toBe(true);
+    expect(isLibraryFileOperationActive()).toBe(false);
+  });
+
+  it('moves a trashed file back into the library regardless of the record state', async () => {
+    setStored(`${DEFAULT_TRASH}/1-a.txt`, { size: 3 });
+    await moveRecordFile(makeRecord({ deletedAt: '2026-01-01T00:00:00.000Z' }), false);
+    expect(hasStored(`${DEFAULT_TRASH}/1-a.txt`)).toBe(false);
+    expect(hasStored(`${DEFAULT_LIBRARY}/1-a.txt`)).toBe(true);
+  });
+
+  it('never deletes the only copy when the file already sits in the destination folder', async () => {
+    setStored(`${DEFAULT_TRASH}/1-a.txt`, { size: 3 });
+    await moveRecordFile(makeRecord({ deletedAt: '2026-01-01T00:00:00.000Z' }), true);
+    expect(hasStored(`${DEFAULT_TRASH}/1-a.txt`)).toBe(true);
+    expect(hasStored(`${DEFAULT_LIBRARY}/1-a.txt`)).toBe(false);
+  });
+
+  it('removes a stale duplicate in the destination before moving', async () => {
+    setStored(`${DEFAULT_LIBRARY}/1-a.txt`, { size: 3 });
+    setStored(`${DEFAULT_TRASH}/1-a.txt`, { size: 9 });
+    await moveRecordFile(makeRecord(), true);
+    expect(hasStored(`${DEFAULT_LIBRARY}/1-a.txt`)).toBe(false);
+    expect(hasStored(`${DEFAULT_TRASH}/1-a.txt`)).toBe(true);
   });
 });
 

@@ -155,6 +155,27 @@ describe('file parts (read_file_content)', () => {
     expect(attach.content[1].type).toBe('image_url');
   });
 
+  it('OpenRouter keeps consecutive tool results contiguous when attaching a file', () => {
+    const parallel = [
+      msg({ content: 'بخوان' }),
+      msg({
+        role: 'assistant',
+        content: '',
+        toolCalls: [
+          { id: 'c1', name: 'read_file_content', args: { id: 7 } },
+          { id: 'c2', name: 'list_subjects', args: {} },
+        ],
+      }),
+      msg({ role: 'tool', toolCallId: 'c1', name: 'read_file_content', content: '{"id":7}', fileRefId: 7 }),
+      msg({ role: 'tool', toolCallId: 'c2', name: 'list_subjects', content: '{"subjects":[]}' }),
+    ];
+    const out = toOpenRouterMessages(parallel, parts) as Array<Record<string, any>>;
+    const roleSeq = out.map((m) => m.role);
+    expect(roleSeq.slice(3, 5)).toEqual(['tool', 'tool']);
+    expect(out[5].role).toBe('user');
+    expect(out[5].content.some((p: any) => p.type === 'file')).toBe(true);
+  });
+
   it('attaches the same file only once per request', () => {
     const doubled = [
       ...history,
@@ -338,6 +359,67 @@ describe('streaming turns', () => {
     expect(turn.toolCalls[0].id).toMatch(/^call-/);
     expect(turn.toolCalls[0].id).not.toBe('call-0');
   });
+
+  it('Gemini streamed parallel calls produce matching ids in toolCalls and replay parts', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () =>
+        sseResponse([
+          JSON.stringify({
+            candidates: [{ content: { parts: [
+              { functionCall: { name: 'search_files', args: { query: 'a' } }, thoughtSignature: 'sig-a' },
+              { functionCall: { name: 'list_subjects', args: {} }, thoughtSignature: 'sig-b' },
+            ] } }],
+          }),
+        ]),
+      ),
+    );
+    const turn = await sendAiTurn('google', {
+      model: 'gemini-x',
+      apiKey: 'k',
+      messages: [msg({ content: 'hi' })],
+      toolsEnabled: true,
+      onTextDelta: () => undefined,
+    });
+    expect(turn.toolCalls).toHaveLength(2);
+    const replayParts: unknown[] = Array.isArray(turn.geminiParts) ? turn.geminiParts : [];
+    const replayCalls = replayParts.filter((p: any) => p.functionCall) as Array<Record<string, any>>;
+    expect(replayCalls).toHaveLength(2);
+    expect(replayCalls.map((p) => p.functionCall.id)).toEqual(turn.toolCalls.map((c) => c.id));
+    expect(replayCalls[0].thoughtSignature).toBe('sig-a');
+    expect(new Set(turn.toolCalls.map((c) => c.id)).size).toBe(2);
+  });
+
+  it('Gemini non-streaming stamps unique ids on replay functionCall parts', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => ({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          candidates: [{
+            content: {
+              parts: [
+                { functionCall: { name: 'search_files', args: { query: 'a' }, id: 'dup' } },
+                { functionCall: { name: 'list_subjects', args: {}, id: 'dup' } },
+              ],
+            },
+          }],
+        }),
+      })),
+    );
+    const turn = await sendAiTurn('google', {
+      model: 'gemini-x',
+      apiKey: 'k',
+      messages: [msg({ content: 'hi' })],
+      toolsEnabled: true,
+    });
+    expect(turn.toolCalls).toHaveLength(2);
+    const replayParts: unknown[] = Array.isArray(turn.geminiParts) ? turn.geminiParts : [];
+    const replayCalls = replayParts.filter((p: any) => p.functionCall) as Array<Record<string, any>>;
+    expect(replayCalls.map((p) => p.functionCall.id)).toEqual(turn.toolCalls.map((c) => c.id));
+    expect(new Set(turn.toolCalls.map((c) => c.id)).size).toBe(2);
+  });
 });
 
 describe('cleanTitle', () => {
@@ -502,6 +584,37 @@ describe('generated tool call ids', () => {
     expect(ids).not.toContain('call-0');
     expect(ids).not.toContain('call-1');
     for (const id of ids) expect(id).toMatch(/^call-/);
+  });
+
+  it('OpenRouter deduplicates duplicate server tool call ids within a turn', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => ({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          choices: [
+            {
+              message: {
+                content: '',
+                tool_calls: [
+                  { id: 'same', type: 'function', function: { name: 'search_files', arguments: '{}' } },
+                  { id: 'same', type: 'function', function: { name: 'get_file', arguments: '{}' } },
+                ],
+              },
+            },
+          ],
+        }),
+      })),
+    );
+    const turn = await sendAiTurn('openrouter', {
+      model: 'm',
+      apiKey: 'k',
+      messages: [msg({ content: 'hi' })],
+      toolsEnabled: true,
+    });
+    expect(turn.toolCalls).toHaveLength(2);
+    expect(new Set(turn.toolCalls.map((c) => c.id)).size).toBe(2);
   });
 });
 

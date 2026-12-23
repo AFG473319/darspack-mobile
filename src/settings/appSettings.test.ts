@@ -219,3 +219,15 @@ describe('app setting saves', () => {
     await expect(saveHintVotes({ مثلث: { ریاضی: 1 } })).resolves.toBe(false);
   });
 });
+
+describe('hint vote parsing safety', () => {
+  it('does not treat prototype property names as own votes', async () => {
+    store.set(
+      HINT_VOTES_KEY,
+      '{"__proto__": {"polluted": 2}, "مثلث": {"__proto__": 3, "ریاضی": 1}}',
+    );
+    const loaded = await loadHintVotesDetailed();
+    expect(loaded.votes).toEqual({ مثلث: { ریاضی: 1 } });
+    expect(({} as Record<string, unknown>).polluted).toBeUndefined();
+  });
+});

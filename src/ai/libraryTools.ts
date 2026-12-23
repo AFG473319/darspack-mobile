@@ -145,6 +145,11 @@ function modelNoteString(value: string): string {
   return cleanMultiLineField(value, MAX_MODEL_NOTE_CHARS);
 }
 
+function optionalNoteArg(value: unknown): string {
+  if (typeof value !== 'string') throw new Error('argument "note" must be a string or null');
+  return modelNoteString(value);
+}
+
 function has(args: Record<string, unknown>, key: string): boolean {
   return Object.prototype.hasOwnProperty.call(args, key);
 }
@@ -194,7 +199,7 @@ function taskValuesFromArgs(
     values.title = reqModelString(args, 'title', MAX_MODEL_TASK_TITLE_CHARS);
   }
   if (Object.prototype.hasOwnProperty.call(args, 'note')) {
-    values.note = args.note === null ? '' : modelNoteString(reqString(args, 'note'));
+    values.note = args.note === null ? '' : optionalNoteArg(args.note);
   }
   if (Object.prototype.hasOwnProperty.call(args, 'dueDate')) {
     if (args.dueDate === null) values.dueDate = null;
@@ -471,7 +476,7 @@ export function createLibraryToolExecutor(ctx: AiToolContext): LibraryToolExecut
           changed.push('tags');
         }
         if (has(args, 'note')) {
-          draft.note = args.note === null ? '' : modelNoteString(reqString(args, 'note'));
+          draft.note = args.note === null ? '' : optionalNoteArg(args.note);
           changed.push('note');
         }
         if (has(args, 'schoolYear')) {

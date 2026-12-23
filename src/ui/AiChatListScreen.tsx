@@ -16,6 +16,7 @@ import {
   type NativeSyntheticEvent,
 } from 'react-native';
 import { Check, MessageSquare, Pencil, Plus, Trash2, X } from 'lucide-react-native';
+import { dateKeyFromDate, formatJalaliShort } from '../core/jalali';
 import { persianDigits } from '../core/normalize';
 import type { AiChat } from '../ai/types';
 import { BackBar } from './BackBar';
@@ -65,7 +66,7 @@ function faDate(ts: number): string {
     const mm = persianDigits(String(d.getMinutes()).padStart(2, '0'));
     return `${hh}:${mm}`;
   }
-  return persianDigits(`${d.getFullYear()}/${d.getMonth() + 1}/${d.getDate()}`);
+  return formatJalaliShort(dateKeyFromDate(d)) || persianDigits(`${d.getFullYear()}/${d.getMonth() + 1}/${d.getDate()}`);
 }
 
 export function AiChatListScreen(props: AiChatListScreenProps): JSX.Element {

@@ -208,14 +208,28 @@ function parseHintVotesDetailed(text: string | null): { votes: HintVotes; corrup
   }
   const out: HintVotes = {};
   for (const [token, tally] of Object.entries(raw as Record<string, unknown>)) {
+    if (token === '__proto__' || token === 'constructor' || token === 'prototype') continue;
     if (typeof tally !== 'object' || tally === null || Array.isArray(tally)) continue;
     const clean: Record<string, number> = {};
     for (const [subject, hits] of Object.entries(tally as Record<string, unknown>)) {
+      if (subject === '__proto__' || subject === 'constructor' || subject === 'prototype') continue;
       if (typeof hits === 'number' && Number.isFinite(hits) && hits > 0) {
-        clean[subject] = Math.trunc(hits);
+        Object.defineProperty(clean, subject, {
+          value: Math.trunc(hits),
+          enumerable: true,
+          writable: true,
+          configurable: true,
+        });
       }
     }
-    if (Object.keys(clean).length > 0) out[token] = clean;
+    if (Object.keys(clean).length > 0) {
+      Object.defineProperty(out, token, {
+        value: clean,
+        enumerable: true,
+        writable: true,
+        configurable: true,
+      });
+    }
   }
   return { votes: out, corrupt: false };
 }

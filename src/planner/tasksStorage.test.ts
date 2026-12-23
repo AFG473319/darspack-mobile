@@ -130,4 +130,27 @@ describe('saveTaskStore', () => {
   it('detailed save reports success', async () => {
     await expect(saveTaskStoreDetailed(sampleStore)).resolves.toEqual({ ok: true, error: null });
   });
+
+  it('serializes overlapping saves so an older snapshot cannot overwrite a newer one', async () => {
+    let releaseFirst!: () => void;
+    const firstWrite = new Promise<void>((resolve) => {
+      releaseFirst = resolve;
+    });
+    const writes: string[] = [];
+    storageMocks.setItem.mockImplementation(async (key, value) => {
+      if (writes.length === 0) await firstWrite;
+      writes.push(value);
+      store.set(key, value);
+    });
+    const newerStore: TaskStore = { tasks: [], nextId: 99 };
+    const first = saveTaskStoreDetailed(sampleStore);
+    const second = saveTaskStoreDetailed(newerStore);
+    releaseFirst();
+    await expect(Promise.all([first, second])).resolves.toEqual([
+      { ok: true, error: null },
+      { ok: true, error: null },
+    ]);
+    expect(writes).toEqual([serializeTaskStore(sampleStore), serializeTaskStore(newerStore)]);
+    expect(store.get(TASKS_KEY)).toBe(serializeTaskStore(newerStore));
+  });
 });

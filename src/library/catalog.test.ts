@@ -284,4 +284,19 @@ describe('id allocation helpers', () => {
     const normalized = normalizeCatalog({ files: [catalogFile(1)], nextId: 2 }, 40);
     expect(normalized.nextId).toBe(40);
   });
+
+  it('ignores prototype-polluting unknown fields when parsing a catalog', () => {
+    const file = JSON.parse(JSON.stringify(catalogFile(1))) as Record<string, unknown>;
+    Object.defineProperty(file, '__proto__', {
+      value: { polluted: true },
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    });
+    const raw = JSON.stringify({ files: [file], nextId: 2 });
+    expect(raw).toContain('"__proto__"');
+    const parsed = parseCatalogDetailed(raw);
+    expect(parsed.catalog.files).toHaveLength(1);
+    expect(({} as Record<string, unknown>).polluted).toBeUndefined();
+  });
 });
