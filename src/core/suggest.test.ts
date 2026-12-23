@@ -8,7 +8,7 @@ import {
   suggestFromFilename,
   voteHint,
 } from './suggest';
-import type { HintVotes } from './suggest';
+import type { HintVotes, LearnedHint } from './suggest';
 
 // Mirrors desktop tests/test_hashing_suggest.py (suggest half only —
 // the SQLite learned-hint tests are not portable and are skipped).
@@ -200,5 +200,15 @@ describe('learned hint votes', () => {
     votes = voteHint(votes, 'ردایی', 'فارسی');
     votes = voteHint(votes, 'ردایی', 'فارسی');
     expect(loadHintsFromVotes(votes)['ردایی']).toEqual({ subject: 'فارسی', hits: 2 });
+  });
+
+  it('does not lose prototype keys to the prototype chain', () => {
+    expect(isHintStopword('toString')).toBe(false);
+    expect(isHintStopword('constructor')).toBe(false);
+    const out: Record<string, LearnedHint> = loadHintsFromVotes(
+      JSON.parse('{"__proto__": {"ریاضی": 5}}'),
+    );
+    expect(Object.prototype.hasOwnProperty.call(out, '__proto__')).toBe(true);
+    expect(out['__proto__']).toEqual({ subject: 'ریاضی', hits: 5 });
   });
 });

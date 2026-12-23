@@ -388,9 +388,31 @@ function AppShell(): JSX.Element {
   const [importCancelling, setImportCancelling] = useState(false);
   const [detectEnabled, setDetectEnabled] = useState(false);
   const [libraryUri, setLibraryUriState] = useState<string | null>(null);
+  const libraryUriRef = useRef<string | null>(null);
   const [downloadsUri, setDownloadsUriState] = useState<string | null>(null);
+  const downloadsUriRef = useRef<string | null>(null);
   const [backupUri, setBackupUriState] = useState<string | null>(null);
-  const [syncAddress, setSyncAddress] = useState<string | null>(null);
+  const backupUriRef = useRef<string | null>(null);
+  const [syncAddress, setSyncAddressState] = useState<string | null>(null);
+  const syncAddressRef = useRef<string | null>(null);
+  // Refs mirror these persisted folder/address values so successive
+  // assistant tool calls in one run never read a render-closed value.
+  const updateLibraryUri = (uri: string | null): void => {
+    libraryUriRef.current = uri;
+    setLibraryUriState(uri);
+  };
+  const updateDownloadsUri = (uri: string | null): void => {
+    downloadsUriRef.current = uri;
+    setDownloadsUriState(uri);
+  };
+  const updateBackupUri = (uri: string | null): void => {
+    backupUriRef.current = uri;
+    setBackupUriState(uri);
+  };
+  const updateSyncAddress = (address: string | null): void => {
+    syncAddressRef.current = address;
+    setSyncAddressState(address);
+  };
   const [aiSettings, setAiSettings] = useState<AiSettings>({ ...DEFAULT_AI_SETTINGS });
   const aiSettingsRef = useRef<AiSettings>(aiSettings);
   aiSettingsRef.current = aiSettings;
@@ -766,7 +788,11 @@ function AppShell(): JSX.Element {
     catalogStoreRef.current = createCatalogStore({
       initialCatalog: { files: [], nextId: 1 },
       save: async (next) => {
-        if (catalogCorruptBlockedRef.current) return;
+        // Throwing keeps the store's failed-pending state accurate so
+        // later commits and explicit flushes retry the save.
+        if (catalogCorruptBlockedRef.current) {
+          throw new Error('Catalog persistence is blocked while the catalog is unreadable.');
+        }
         await saveCatalog(next);
         setStorageError((prev) => removeStorageError(prev, CATALOG_SAVE_ERROR));
       },
@@ -839,10 +865,16 @@ function AppShell(): JSX.Element {
       rootReliable,
       chatRefsReliable,
     });
+    let holdPersisted = true;
     if (evaluation.holdReasons.length > 0) {
-      void setSweepHold(evaluation.holdReasons[0]);
+      holdPersisted = await setSweepHold(evaluation.holdReasons[0]);
+      if (!holdPersisted) {
+        reportStorageError(
+          'ثبت نگه‌داشت پاک‌سازی خودکار ناموفق بود؛ فایل‌های بدون سابقه تا رفع مشکل حذف نخواهند شد.',
+        );
+      }
     }
-    catalogSweepSafeRef.current = evaluation.sweepSafe;
+    catalogSweepSafeRef.current = evaluation.sweepSafe && holdPersisted;
     setCatalogRecoveredWarning(
       detailed.corrupt && detailed.recoveredFromBackup && detailed.primaryPreserved !== false,
     );
@@ -959,11 +991,11 @@ function AppShell(): JSX.Element {
           if (cancelled) return;
           const settings = appSettings.settings;
           setLibraryRoot(settings.libraryUri);
-          setLibraryUriState(settings.libraryUri);
-          setDownloadsUriState(settings.downloadsUri);
-          setBackupUriState(settings.backupUri);
+          updateLibraryUri(settings.libraryUri);
+          updateDownloadsUri(settings.downloadsUri);
+          updateBackupUri(settings.backupUri);
           setDetectEnabled(settings.detectFromContent);
-          setSyncAddress(settings.syncAddress);
+          updateSyncAddress(settings.syncAddress);
           setShowOnboarding(!settings.onboardingDone);
           hintVotesRef.current = hintVotesLoad.votes;
           setHintVotes(hintVotesLoad.votes);
@@ -1219,6 +1251,9 @@ function AppShell(): JSX.Element {
         catalogStore.appendFiles([slotRecord]);
       } catch (e) {
         if (e instanceof Error && e.message === IMPORT_CANCELLED) {
+          // A cancel during hashing or sampling can arrive after the
+          // copy finished, before the record was appended.
+          eraseStored(storedName);
           cancelled = true;
           return;
         }
@@ -1704,7 +1739,7 @@ function AppShell(): JSX.Element {
   const handleTrash = (id: number): void => {
     void (async () => {
       const file = findFile(id);
-      if (!file) return;
+      if (!file || file.deletedAt) return;
       if (isLibraryWorkActive()) {
         libraryBusyAlert('انتقال به سطل زباله');
         return;
@@ -1726,7 +1761,7 @@ function AppShell(): JSX.Element {
   const handleRestore = (id: number): void => {
     void (async () => {
       const file = findFile(id);
-      if (!file) return;
+      if (!file || !file.deletedAt) return;
       if (isLibraryWorkActive()) {
         libraryBusyAlert('بازگردانی فایل');
         return;
@@ -1784,11 +1819,12 @@ function AppShell(): JSX.Element {
       }
       const now = new Date().toISOString();
       const idSet = new Set(ids);
-      const targets = catalogRef.current.files.filter((file) => idSet.has(file.id));
+      const targets = catalogRef.current.files.filter((file) => idSet.has(file.id) && !file.deletedAt);
       if (targets.length === 0) return;
+      const targetIds = new Set(targets.map((file) => file.id));
       const previous = new Map(targets.map((file) => [file.id, file.deletedAt ?? null]));
       catalogStore.mutateFiles((files) =>
-        files.map((entry) => (idSet.has(entry.id) ? { ...entry, deletedAt: now } : entry)),
+        files.map((entry) => (targetIds.has(entry.id) ? { ...entry, deletedAt: now } : entry)),
       );
       const results = await Promise.allSettled(targets.map((file) => moveRecordFile(file, true)));
       const failedIds = new Set<number>();
@@ -1978,14 +2014,14 @@ function AppShell(): JSX.Element {
     if (!file.available) {
       throw new Error('فایل روی گوشی پیدا نشد.');
     }
-    let uri = downloadsUri;
+    let uri = downloadsUriRef.current;
     if (!uri) {
       // Prefer finding Downloads ourselves; the picker is the fallback
       // because Android 11+ disables "Use this folder" on its root.
       const found = await findDownloadsDirectory();
       if (found) {
         uri = found.uri;
-        setDownloadsUriState(uri);
+        updateDownloadsUri(uri);
         if (!(await saveDownloadsUri(uri))) reportStorageError(SETTINGS_SAVE_ERROR);
         showNotice(
           'پوشهٔ ذخیره',
@@ -1997,7 +2033,7 @@ function AppShell(): JSX.Element {
         if (!dir) return;
         const target = await ensureDarsPackDownloadsDirectory(dir.uri);
         uri = target.uri;
-        setDownloadsUriState(uri);
+        updateDownloadsUri(uri);
         if (!(await saveDownloadsUri(uri))) reportStorageError(SETTINGS_SAVE_ERROR);
         showNotice(
           'پوشهٔ ذخیره',
@@ -2008,7 +2044,7 @@ function AppShell(): JSX.Element {
       // Migrate a folder URI saved by an older build into its DarsPack subfolder.
       const target = await ensureDarsPackDownloadsDirectory(uri);
       uri = target.uri;
-      setDownloadsUriState(uri);
+      updateDownloadsUri(uri);
       if (!(await saveDownloadsUri(uri))) reportStorageError(SETTINGS_SAVE_ERROR);
     }
     assertNotAborted(signal);
@@ -2024,7 +2060,7 @@ function AppShell(): JSX.Element {
       if (isAccessLikeError(e)) {
         // The picked folder appears to have lost access; forget it
         // so the next tap asks for the folder again.
-        setDownloadsUriState(null);
+        updateDownloadsUri(null);
         if (!(await saveDownloadsUri(null))) reportStorageError(SETTINGS_SAVE_ERROR);
         throw new Error(
           `ذخیره در دانلودها ناموفق بود؛ پوشهٔ انتخاب‌شده در دسترس نیست و دفعهٔ بعد دوباره انتخابش می‌کنی.\n\n${message.slice(0, 200)}`,
@@ -2058,7 +2094,7 @@ function AppShell(): JSX.Element {
             persistNewRoot: async () => {
               const ok = await saveLibraryUri(uri);
               if (!ok) throw new Error('ذخیرهٔ پوشهٔ کتابخانه ناموفق بود.');
-              setLibraryUriState(uri);
+              updateLibraryUri(uri);
             },
           });
           handleRevalidate();
@@ -2085,7 +2121,7 @@ function AppShell(): JSX.Element {
       persistNewRoot: async () => {
         const ok = await saveLibraryUri(null);
         if (!ok) throw new Error('ذخیرهٔ پوشهٔ کتابخانه ناموفق بود.');
-        setLibraryUriState(null);
+        updateLibraryUri(null);
       },
     })
       .then(async () => {
@@ -2110,13 +2146,13 @@ function AppShell(): JSX.Element {
     const taskCount = taskStoreRef.current.tasks.length;
     const includedEstimate = catalog.files.filter((file) => recordExists(file)).length;
     if (includedEstimate === 0 && taskCount === 0) throw new Error('فایلی برای پشتیبان‌گیری پیدا نشد.');
-    let uri = backupUri;
+    let uri = backupUriRef.current;
     if (!uri) {
       if (!(await confirmPickBackupFolder())) throw new Error('انتخاب پوشهٔ پشتیبان لغو شد.');
       const dir = await pickDownloadsDirectory();
       if (!dir) throw new Error('انتخاب پوشهٔ پشتیبان لغو شد.');
       uri = dir.uri;
-      setBackupUriState(uri);
+      updateBackupUri(uri);
       if (!(await saveBackupUri(uri))) reportStorageError(SETTINGS_SAVE_ERROR);
     }
     try {
@@ -2128,7 +2164,7 @@ function AppShell(): JSX.Element {
       if (isAccessLikeError(e)) {
         // The picked folder appears to have lost access; forget it
         // so the next export asks for the folder again.
-        setBackupUriState(null);
+        updateBackupUri(null);
         if (!(await saveBackupUri(null))) reportStorageError(SETTINGS_SAVE_ERROR);
         throw new Error(
           `ذخیرهٔ پشتیبان ناموفق بود؛ پوشهٔ انتخاب‌شده در دسترس نیست و دفعهٔ بعد دوباره انتخابش می‌کنی.\n\n${message.slice(0, 200)}`,
@@ -2149,7 +2185,10 @@ function AppShell(): JSX.Element {
       return;
     }
     setLibraryBusy('در حال ساخت پشتیبان…');
-    runExportBackup()
+    const token = { cancelled: false };
+    operationTokenRef.current = token;
+    setBusyCancellable(true);
+    runExportBackup(token)
       .then(({ fileName, included, missing, taskCount }) => {
         const includedParts = [
           included > 0 ? `${persianDigits(String(included))} فایل` : null,
@@ -2173,6 +2212,8 @@ function AppShell(): JSX.Element {
       })
       .finally(() => {
         releaseLibraryOperation(exportOperation);
+        if (operationTokenRef.current === token) operationTokenRef.current = null;
+        setBusyCancellable(false);
         setLibraryBusy(null);
       });
   };
@@ -3252,23 +3293,30 @@ function AppShell(): JSX.Element {
       const file = catalogStore.getSnapshot().files.find((f) => f.id === id);
       if (!file || file.deletedAt) return;
       catalogStore.updateFile(id, (f) => ({ ...f, deletedAt: new Date().toISOString() }));
-      assertNotAborted(signal);
-      await moveRecordFile(file, true);
+      try {
+        await moveRecordFile(file, true);
+      } catch (e) {
+        catalogStore.updateFile(id, (f) => ({ ...f, deletedAt: file.deletedAt ?? null }));
+        throw e;
+      }
     },
     restoreFile: async (id, signal) => {
       assertNotAborted(signal);
       const file = catalogStore.getSnapshot().files.find((f) => f.id === id);
       if (!file || !file.deletedAt) return;
       catalogStore.updateFile(id, (f) => ({ ...f, deletedAt: null }));
-      assertNotAborted(signal);
-      await moveRecordFile(file, false);
+      try {
+        await moveRecordFile(file, false);
+      } catch (e) {
+        catalogStore.updateFile(id, (f) => ({ ...f, deletedAt: file.deletedAt ?? null }));
+        throw e;
+      }
     },
     eraseFile: async (id, signal) => {
       assertNotAborted(signal);
       const file = catalogStore.getSnapshot().files.find((f) => f.id === id);
       if (!file) return;
       catalogStore.mutateFiles((files) => files.filter((f) => f.id !== id));
-      assertNotAborted(signal);
       await eraseRecordFile(file);
     },
     eraseAllTrash: async (signal) => {
@@ -3277,7 +3325,6 @@ function AppShell(): JSX.Element {
       if (targets.length === 0) return 0;
       const targetIds = new Set(targets.map((file) => file.id));
       catalogStore.mutateFiles((files) => files.filter((f) => !targetIds.has(f.id)));
-      assertNotAborted(signal);
       const results = await Promise.allSettled(
         targets.map(async (file) => {
           await eraseRecordFile(file);
@@ -3304,7 +3351,12 @@ function AppShell(): JSX.Element {
     setTheme: (patch) => {
       if (patch.family) setFamily(patch.family);
       if (patch.followSystem !== undefined) setFollowSystem(patch.followSystem);
-      if (patch.dark !== undefined) setScheme(patch.dark ? 'dark' : 'light');
+      if (patch.dark !== undefined) {
+        // A manual light/dark choice must leave follow-system mode;
+        // otherwise the OS theme keeps overriding the applied scheme.
+        if (patch.followSystem !== true) setFollowSystem(false);
+        setScheme(patch.dark ? 'dark' : 'light');
+      }
     },
     exportBackup: (signal) => runExportBackup(tokenFromSignal(signal)),
     prepareBackupRestore: async (signal) => {
@@ -3382,7 +3434,7 @@ function AppShell(): JSX.Element {
           throw new Error('نشانی رایانه درست نیست؛ نشانی‌ای را بفرستید که کاربر داده است.');
         }
       } else {
-        target = syncAddress ? parseSyncAddress(syncAddress) : null;
+        target = syncAddressRef.current ? parseSyncAddress(syncAddressRef.current) : null;
         if (!target) throw new Error('نشانی رایانه ثبت نشده است؛ از کاربر نشانی desktop را بپرسید یا تنظیمات همگام‌سازی را باز کند.');
       }
       if (!isLocalSyncAddress(target)) {
@@ -3477,13 +3529,13 @@ function AppShell(): JSX.Element {
       setLibraryBusy('در حال انتقال کتابخانه با دستیار…');
       try {
         if (destination === 'internal') {
-          if (!libraryUri) return { location: 'internal' };
+          if (!libraryUriRef.current) return { location: 'internal' };
           await migrateLibrary(catalogRef.current.files, null, {
             token: tokenFromSignal(signal),
             persistNewRoot: async () => {
               const ok = await saveLibraryUri(null);
               if (!ok) throw new Error('ذخیرهٔ پوشهٔ کتابخانه ناموفق بود.');
-              setLibraryUriState(null);
+              updateLibraryUri(null);
             },
           });
           handleRevalidate();
@@ -3497,7 +3549,7 @@ function AppShell(): JSX.Element {
           persistNewRoot: async () => {
             const ok = await saveLibraryUri(dir.uri);
             if (!ok) throw new Error('ذخیرهٔ پوشهٔ کتابخانه ناموفق بود.');
-            setLibraryUriState(dir.uri);
+            updateLibraryUri(dir.uri);
           },
         });
         handleRevalidate();
@@ -3635,6 +3687,16 @@ function AppShell(): JSX.Element {
     const subscription = BackHandler.addEventListener('hardwareBackPress', () => {
       if (showOnboarding) {
         finishOnboarding();
+        return true;
+      }
+      // The AI confirmation cards are overlays, not modals, so Back
+      // must settle them instead of navigating away underneath.
+      if (aiConfirmQueueRef.current.length > 0) {
+        answerAiConfirm(false);
+        return true;
+      }
+      if (aiPinQueueRef.current.length > 0) {
+        answerAiPin(null);
         return true;
       }
       // Back during an import cancels the import instead of exiting
@@ -3831,7 +3893,7 @@ function AppShell(): JSX.Element {
           </View>
         ) : null}
         {sweepHoldOpen && !catalogCorruptOpen ? (
-          <View style={styles.storageBanner}>
+          <View style={styles.sweepHoldBanner}>
             <Text style={styles.storageBannerText}>
               فایل‌هایی روی گوشی هست که در فهرست فعلی کتابخانه سابقه ندارند و پاک‌سازی خودکارشان متوقف است. می‌توانید آن‌ها را حذف کنید، به پوشهٔ «نگه‌داری» ببرید تا بمانند، یا تصمیم را بگذارید برای بعد.
             </Text>
@@ -4031,6 +4093,7 @@ function AppShell(): JSX.Element {
                 if (!ok) {
                   Alert.alert('ذخیرهٔ کلید', 'ذخیرهٔ امن کلید ناموفق بود.');
                 }
+                return ok;
               },
             }}
             initialScrollOffset={settingsUiStateRef.current.scrollOffset}
@@ -4047,7 +4110,7 @@ function AppShell(): JSX.Element {
             onExecute={handleExecuteSync}
             onCancel={handleCancelSync}
             onRememberAddress={(address) => {
-              setSyncAddress(address);
+              updateSyncAddress(address);
               reportFailedSave(saveSyncAddress(address), SETTINGS_SAVE_ERROR);
             }}
           />
@@ -4138,7 +4201,7 @@ function AppShell(): JSX.Element {
                 onRevalidate={handleRevalidate}
                 onBulkEdit={openBulkEdit}
                 onBulkTrash={handleBulkTrash}
-                onCancelImport={handleCancelImport}
+                onCancelImport={importProgress ? handleCancelImport : undefined}
                 importCancelling={importCancelling}
                 initialQuery={libraryUiStateRef.current.query}
                 initialKindFilter={libraryUiStateRef.current.kindFilter}
@@ -4553,6 +4616,14 @@ function createStyles(theme: ThemeTokens) {
     textAlign: 'right',
   },
   storageBannerClose: { padding: theme.spacing.xs },
+  sweepHoldBanner: {
+    gap: theme.spacing.sm,
+    backgroundColor: theme.surface,
+    borderBottomWidth: 1,
+    borderColor: theme.border,
+    paddingHorizontal: theme.spacing.md,
+    paddingVertical: theme.spacing.md,
+  },
   catalogBlocker: {
     position: 'absolute',
     zIndex: 60,

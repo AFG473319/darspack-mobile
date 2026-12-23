@@ -89,13 +89,25 @@ export async function loadTaskStore(): Promise<TaskStore> {
   return (await loadTaskStoreDetailed()).store;
 }
 
-export async function saveTaskStoreDetailed(store: TaskStore): Promise<SaveTaskStoreResult> {
-  try {
-    await AsyncStorage.setItem(TASKS_KEY, serializeTaskStore(store));
-    return { ok: true, error: null };
-  } catch (error) {
-    return { ok: false, error: errorMessage(error) };
-  }
+// Saves share one key, so concurrent fire-and-forget callers must not
+// race: an older snapshot finishing after a newer one would rewind the
+// stored tasks. Serialize writes in call order.
+let saveChain: Promise<void> = Promise.resolve();
+
+export function saveTaskStoreDetailed(store: TaskStore): Promise<SaveTaskStoreResult> {
+  const run = saveChain.then(async (): Promise<SaveTaskStoreResult> => {
+    try {
+      await AsyncStorage.setItem(TASKS_KEY, serializeTaskStore(store));
+      return { ok: true, error: null };
+    } catch (error) {
+      return { ok: false, error: errorMessage(error) };
+    }
+  });
+  saveChain = run.then(
+    () => undefined,
+    () => undefined,
+  );
+  return run;
 }
 
 export async function saveTaskStore(store: TaskStore): Promise<boolean> {

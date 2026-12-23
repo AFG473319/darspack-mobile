@@ -166,8 +166,14 @@ function coerceFile(raw: unknown): CoercedFile {
   // Unknown fields are preserved verbatim, so an older build saving
   // a newer catalog does not silently strip fields it does not know.
   for (const [key, value] of Object.entries(raw)) {
+    if (key === '__proto__' || key === 'constructor' || key === 'prototype') continue;
     if (!KNOWN_FILE_FIELDS.has(key)) {
-      (file as unknown as Record<string, unknown>)[key] = value;
+      Object.defineProperty(file, key, {
+        value,
+        enumerable: true,
+        writable: true,
+        configurable: true,
+      });
     }
   }
   return { file, coerced };

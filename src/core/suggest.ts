@@ -300,7 +300,12 @@ const CAMERA_PREFIXES: readonly string[] = [
 export function isHintStopword(key: string): boolean {
   if (!key || key.length < 3 || /^\d+$/.test(key)) return true;
   if (key === 'فصل' || key === 'درس' || key === 'جزوه') return true;
-  if (key in WORD_NUMBERS || key in ORDINALS) return true;
+  if (
+    Object.prototype.hasOwnProperty.call(WORD_NUMBERS, key) ||
+    Object.prototype.hasOwnProperty.call(ORDINALS, key)
+  ) {
+    return true;
+  }
   for (const [hintKey] of KIND_HINT_KEYS) {
     if (key === hintKey || hintKey.split(' ').includes(key)) return true;
   }
@@ -335,7 +340,12 @@ export function loadHintsFromVotes(votes: HintVotes): Record<string, LearnedHint
     const runnerUp = entries[1];
     const lead = top[1] - (runnerUp ? runnerUp[1] : 0);
     if (lead > 0) {
-      out[token] = { subject: top[0], hits: lead };
+      Object.defineProperty(out, token, {
+        value: { subject: top[0], hits: lead },
+        enumerable: true,
+        writable: true,
+        configurable: true,
+      });
     }
   }
   return out;
