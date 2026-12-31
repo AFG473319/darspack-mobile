@@ -92,7 +92,15 @@ interface CoercedFile {
   coerced: boolean;
 }
 
+let coerceRuns = 0;
+
+/** Number of full record coercion passes performed since process start. */
+export function getCatalogCoercionStats(): { passes: number } {
+  return { passes: coerceRuns };
+}
+
 function coerceFile(raw: unknown): CoercedFile {
+  coerceRuns += 1;
   if (!isRecord(raw)) return { file: null, coerced: true };
   const id = toIntOrNull(raw.id);
   const name = toStringOrNull(raw.name);

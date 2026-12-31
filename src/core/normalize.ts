@@ -57,9 +57,17 @@ export function persianDigits(text: string | null | undefined): string {
   return text.replace(TO_PERSIAN_RE, (ch) => TO_PERSIAN_DIGIT.get(ch) ?? ch);
 }
 
+let normalizeRuns = 0;
+
+/** Number of full normalization passes performed since process start. */
+export function getNormalizationStats(): { passes: number } {
+  return { passes: normalizeRuns };
+}
+
 /** Canonical form used for matching keys (see module docstring). */
 export function normalize(text: string | null | undefined): string {
   if (!text) return '';
+  normalizeRuns += 1;
   // Disjoint character sets, so sequential passes give exactly what the
   // Python single translation table gave.
   return text
