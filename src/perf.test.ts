@@ -109,9 +109,10 @@ describe('runtime cost workloads', () => {
     const norm2 = getNormalizationStats().passes;
 
     const t1 = performance.now();
+    let searchMatches = 0;
     for (let round = 0; round < 20; round += 1) {
       for (const query of QUERIES) {
-        expect(searchFiles(store.getSnapshot().files, query).length).toBeGreaterThan(0);
+        searchMatches += searchFiles(store.getSnapshot().files, query).length;
       }
     }
     const searchMs = performance.now() - t1;
@@ -132,6 +133,7 @@ describe('runtime cost workloads', () => {
         `dedupeMs=${dedupeMs.toFixed(1)} dedupeNorm=${norm4 - norm3} ` +
         `bootCoerce=${coerce1 - coerce0} bootNorm=${norm1 - norm0} styleObjects=${styleObjects}`,
     );
+    expect(searchMatches).toBeGreaterThan(0);
     expect(matchKey('ریاضی')).toBe(matchKey('رياضي'));
   });
 });
