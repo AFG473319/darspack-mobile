@@ -9,6 +9,7 @@
  * by its own direction, so long Latin file names stay intact
  * instead of breaking up the surrounding Persian sentence.
  */
+import { memo } from 'react';
 import type { JSX } from 'react';
 import { Animated, Modal, Pressable, StyleSheet, Text, View } from 'react-native';
 import { Check, X } from 'lucide-react-native';
@@ -28,7 +29,7 @@ export interface NoticeSheetProps {
   onClose: () => void;
 }
 
-export function NoticeSheet({
+export const NoticeSheet = memo(function NoticeSheet({
   visible,
   title,
   message,
@@ -82,7 +83,7 @@ export function NoticeSheet({
       </View>
     </Modal>
   );
-}
+});
 
 function createStyles(theme: ThemeTokens) {
   return StyleSheet.create({

@@ -7,6 +7,7 @@
  *   accordion list, so chapter/lesson can differ per file without
  *   leaving the screen. Only files actually touched are saved.
  */
+import { useEffect, useRef, useState } from 'react';
 import type { ComponentRef, JSX } from 'react';
 import {
   Animated,

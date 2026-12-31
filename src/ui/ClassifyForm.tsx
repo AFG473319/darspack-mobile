@@ -7,6 +7,7 @@
  * control — and choice chips are full-size (44px minimum) so Persian
  * glyphs are never clipped by the control height.
  */
+import { useState } from 'react';
 import type { JSX } from 'react';
 import { StyleSheet, Text, TextInput, View } from 'react-native';
 import type { MeasurableTarget } from './keyboard';

@@ -3,6 +3,7 @@
  * form. Selecting a chip pulses it; pressing scales it toward the
  * finger. Full-size (44px minimum) so Persian glyphs are never clipped.
  */
+import { useEffect, useRef } from 'react';
 import type { JSX } from 'react';
 import { Animated, Easing, Pressable, StyleSheet, Text } from 'react-native';
 import { useTheme } from './ThemeContext';

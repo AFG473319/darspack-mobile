@@ -5,6 +5,7 @@
  * grouped rows on one filled surface per section, separated by
  * hairlines — no card-in-card borders.
  */
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { ComponentRef, JSX, ReactNode } from 'react';
 import {
   ActivityIndicator,

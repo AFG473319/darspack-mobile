@@ -2,6 +2,7 @@
  * Edit one file's classification (and display name / school year).
  * Saving goes back to the file's detail screen.
  */
+import { useRef, useState } from 'react';
 import type { ComponentRef, JSX } from 'react';
 import { ScrollView, StyleSheet, Text, View } from 'react-native';
 import type { LibraryFile } from '../core/types';

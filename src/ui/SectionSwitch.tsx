@@ -7,6 +7,7 @@
  * carries a small badge with the number of overdue and due-today
  * tasks.
  */
+import { useEffect, useRef, useState } from 'react';
 import type { JSX } from 'react';
 import { Animated, Pressable, StyleSheet, Text, View } from 'react-native';
 import { BookOpen, CalendarDays } from 'lucide-react-native';

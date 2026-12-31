@@ -203,6 +203,7 @@ import type { SubjectFilter } from './ui/FilterSheet';
 import { ThemeProvider, useTheme } from './ui/ThemeContext';
 import { isLightPalette } from './ui/theme';
 import type { ThemeTokens } from './ui/theme';
+import { stylesForTheme } from './ui/styleCache';
 
 type Screen =
   | { name: 'home' }
@@ -277,7 +278,7 @@ function payloadToSource(payload: ShareSourcePayload, index: number): PickedSour
 
 function AppShell(): JSX.Element {
   const { theme, paletteName, family, setFamily, scheme, setScheme, followSystem, setFollowSystem } = useTheme();
-  const styles = useMemo(() => createStyles(theme), [theme]);
+  const styles = stylesForTheme(createStyles, theme);
 
   const [loaded, setLoaded] = useState(false);
   const [showOnboarding, setShowOnboarding] = useState(false);
@@ -546,7 +547,7 @@ function AppShell(): JSX.Element {
   const reportStorageError = (message: string): void => {
     setStorageError((prev) => appendStorageError(prev, message));
   };
-  const dismissStorageError = (): void => setStorageError(null);
+  const dismissStorageError = useCallback((): void => setStorageError(null), []);
   const [catalogRecoveredWarning, setCatalogRecoveredWarning] = useState(false);
   const [catalogCorruptOpen, setCatalogCorruptOpen] = useState(false);
   const catalogCorruptBlockedRef = useRef(false);
@@ -657,6 +658,14 @@ function AppShell(): JSX.Element {
   const screenTranslateY = useMemo(
     () => screenAnim.interpolate({ inputRange: [0, 1], outputRange: [enterFrom.y, 0] }),
     [screenAnim, enterFrom.y],
+  );
+  const screenContainerStyle = useMemo(
+    () => ({
+      flex: 1,
+      opacity: screenAnim,
+      transform: [{ translateX: screenTranslateX }, { translateY: screenTranslateY }],
+    }),
+    [screenAnim, screenTranslateX, screenTranslateY],
   );
   const screenKey = `${screen.name}:${screen.name === 'detail' || screen.name === 'edit' ? screen.id : ''}:${screen.name === 'import' ? screen.ids.join(',') : ''}:${screen.name === 'aiChat' ? screen.id : ''}`;
   useEffect(() => {
@@ -1969,14 +1978,16 @@ function AppShell(): JSX.Element {
     setNoticeQueue((queue) => [...queue, { id, title, message, detail }]);
   };
 
-  const dismissNotice = (): void => setNoticeQueue((queue) => queue.slice(1));
+  const dismissNotice = useCallback((): void => setNoticeQueue((queue) => queue.slice(1)), []);
 
   const currentNotice: NoticeRequest | null = noticeQueue[0] ?? null;
 
-  const answerDownloadsConfirm = (allowed: boolean): void => {
+  const answerDownloadsConfirm = useCallback((allowed: boolean): void => {
     answerHeadPrompt(downloadsConfirmQueueRef.current, allowed);
     pumpDownloadsConfirmQueue();
-  };
+  }, []);
+  const confirmDownloadsFolder = useCallback((): void => answerDownloadsConfirm(true), [answerDownloadsConfirm]);
+  const declineDownloadsFolder = useCallback((): void => answerDownloadsConfirm(false), [answerDownloadsConfirm]);
 
   /** One-time explanation before the system folder picker opens. */
   const confirmPickDownloadsFolder = (chatId: string | null = null): Promise<boolean> =>
@@ -3739,6 +3750,33 @@ function AppShell(): JSX.Element {
   const openPlanner = useCallback((): void => {
     setScreen({ name: 'planner' });
   }, []);
+  const openLibraryFromPlanner = useCallback((): void => {
+    setScreen({ name: 'home' });
+  }, []);
+  const openTrashFromPlanner = useCallback((): void => {
+    trashOriginRef.current = 'planner';
+    setScreen({ name: 'trash' });
+  }, []);
+  const openSettingsFromPlanner = useCallback((): void => {
+    settingsOriginRef.current = 'planner';
+    setScreen({ name: 'settings' });
+  }, []);
+  const openTaskNew = useCallback((): void => {
+    setScreen({ name: 'taskNew' });
+  }, []);
+  const openTaskEdit = useCallback((task: PlannerTask): void => {
+    setScreen({ name: 'taskEdit', id: task.id });
+  }, []);
+  const handleToggleTaskRef = useRef(handleToggleTask);
+  handleToggleTaskRef.current = handleToggleTask;
+  const toggleTaskFromPlanner = useCallback((task: PlannerTask, done: boolean): void => {
+    handleToggleTaskRef.current(task.id, done);
+  }, []);
+  const handleDeleteTaskRef = useRef(handleDeleteTask);
+  handleDeleteTaskRef.current = handleDeleteTask;
+  const deleteTaskFromPlanner = useCallback((task: PlannerTask): void => {
+    handleDeleteTaskRef.current(task.id);
+  }, []);
   const openSettingsFromChat = useCallback((): void => {
     settingsOriginRef.current = 'chat';
     settingsChatIdRef.current = screenRef.current.name === 'aiChat' ? screenRef.current.id : null;
@@ -3933,13 +3971,7 @@ function AppShell(): JSX.Element {
             </Pressable>
           </View>
         ) : null}
-        <Animated.View
-          style={{
-            flex: 1,
-            opacity: screenAnim,
-            transform: [{ translateX: screenTranslateX }, { translateY: screenTranslateY }],
-          }}
-        >
+        <Animated.View style={screenContainerStyle}>
         {!loaded ? (
           <View style={styles.loading}>
             <Text style={styles.loadingTitle}>درس‌پک</Text>
@@ -3951,7 +3983,7 @@ function AppShell(): JSX.Element {
         ) : screen.name === 'trash' ? (
           <TrashScreen
             files={trashedFiles}
-            onBack={goBack}
+            onBack={stableGoBack}
             onRestore={handleRestore}
             onRestoreMany={handleRestoreMany}
             onErase={handleErase}
@@ -4017,7 +4049,7 @@ function AppShell(): JSX.Element {
             initialDraftTitle={aiChatListUiStateRef.current.draftTitle}
             onScrollOffsetChange={handleAiChatListScrollOffsetChange}
             onEditingChange={handleAiChatListEditingChange}
-            onBack={goBack}
+            onBack={stableGoBack}
             onOpen={(id) => {
               setCurrentAiChatId(id);
               setScreen({ name: 'aiChat', id });
@@ -4098,14 +4130,14 @@ function AppShell(): JSX.Element {
             }}
             initialScrollOffset={settingsUiStateRef.current.scrollOffset}
             onScrollOffsetChange={handleSettingsScrollOffsetChange}
-            onBack={goBack}
+            onBack={stableGoBack}
           />
         ) : screen.name === 'sync' ? (
           <SyncScreen
             initialAddress={syncAddress}
             initialAddressDraft={syncAddressDraftRef.current}
             onAddressDraftChange={handleSyncAddressDraftChange}
-            onBack={goBack}
+            onBack={stableGoBack}
             onConnect={handleSyncConnect}
             onExecute={handleExecuteSync}
             onCancel={handleCancelSync}
@@ -4122,7 +4154,7 @@ function AppShell(): JSX.Element {
             subjects={subjects}
             onSaveSame={(values) => handleBulkApply(screen.ids, values)}
             onSavePerFile={handleBulkApplyPerFile}
-            onBack={goBack}
+            onBack={stableGoBack}
           />
         ) : screen.name === 'import' ? (
           <ImportReviewScreen
@@ -4132,20 +4164,20 @@ function AppShell(): JSX.Element {
             detections={detections}
             learned={learned}
             onSaveAll={handleSaveImport}
-            onBack={goBack}
+            onBack={stableGoBack}
           />
         ) : screen.name === 'edit' && editFile ? (
           <EditScreen
             file={editFile}
             subjects={subjects}
             onSave={(draft) => handleSaveEdit(editFile.id, draft)}
-            onBack={goBack}
+            onBack={stableGoBack}
           />
         ) : screen.name === 'detail' && detailFile ? (
           <FileDetail
             file={detailFile}
             issue={issues.get(detailFile.id) ?? null}
-            onBack={goBack}
+            onBack={stableGoBack}
             onEdit={() => setScreen({ name: 'edit', id: detailFile.id })}
             onTrash={() => handleTrash(detailFile.id)}
             onOpenFile={(id) => setScreen({ name: 'detail', id })}
@@ -4156,14 +4188,14 @@ function AppShell(): JSX.Element {
           <TaskFormScreen
             initial={{ title: '', note: '', dueDate: null, plannedAt: null }}
             onSave={handleCreateTask}
-            onBack={goBack}
+            onBack={stableGoBack}
           />
         ) : screen.name === 'taskEdit' && editTask ? (
           <TaskFormScreen
             initial={taskValuesFromTask(editTask)}
             onSave={(values) => handleSaveTask(editTask.id, values)}
             onDelete={() => handleDeleteTask(editTask.id)}
-            onBack={goBack}
+            onBack={stableGoBack}
           />
         ) : missingKind !== null ? (
           <View style={styles.missingScreen}>
@@ -4233,26 +4265,20 @@ function AppShell(): JSX.Element {
                   tasks={taskStore.tasks}
                   todayKey={todayKey}
                   plannerBadge={plannerBadge}
-                  onOpenLibrary={() => setScreen({ name: 'home' })}
-                  onOpenTrash={() => {
-                    trashOriginRef.current = 'planner';
-                    setScreen({ name: 'trash' });
-                  }}
-                  onOpenSettings={() => {
-                    settingsOriginRef.current = 'planner';
-                    setScreen({ name: 'settings' });
-                  }}
-                  onAddTask={() => setScreen({ name: 'taskNew' })}
-                  onEditTask={(task) => setScreen({ name: 'taskEdit', id: task.id })}
-                  onToggleTask={(task, done) => handleToggleTask(task.id, done)}
-                  onDeleteTask={(task) => handleDeleteTask(task.id)}
+                  onOpenLibrary={openLibraryFromPlanner}
+                  onOpenTrash={openTrashFromPlanner}
+                  onOpenSettings={openSettingsFromPlanner}
+                  onAddTask={openTaskNew}
+                  onEditTask={openTaskEdit}
+                  onToggleTask={toggleTaskFromPlanner}
+                  onDeleteTask={deleteTaskFromPlanner}
                   initialQuery={plannerUiStateRef.current.query}
                   initialScrollOffset={plannerUiStateRef.current.scrollOffset}
                   onQueryChange={handlePlannerQueryChange}
                   onScrollOffsetChange={handlePlannerScrollOffsetChange}
                   trashCount={trashedFiles.length}
                   hideSectionSwitch
-                  onSectionSwitchLayout={(y) => setSectionSwitchTop(y)}
+                  onSectionSwitchLayout={setSectionSwitchTop}
                 />
               ) : null}
             </Animated.View>
@@ -4366,8 +4392,8 @@ function AppShell(): JSX.Element {
           message={`اندروید اجازهٔ انتخاب مستقیم پوشهٔ دانلودها را نمی\u200cدهد. در پنجرهٔ انتخاب، یک پوشهٔ تازه به نام ${ltr('DarsPack')} داخل دانلودها بسازید و همان را انتخاب کنید؛ فایل\u200cها آنجا ذخیره می\u200cشوند و فقط همین یک بار لازم است.`}
           confirmLabel="انتخاب پوشه"
           tone="accent"
-          onConfirm={() => answerDownloadsConfirm(true)}
-          onClose={() => answerDownloadsConfirm(false)}
+          onConfirm={confirmDownloadsFolder}
+          onClose={declineDownloadsFolder}
         />
       </SafeAreaView>
   );

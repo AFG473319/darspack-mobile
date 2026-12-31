@@ -6,6 +6,7 @@
  * default access tier for new chats. Keys/models persist through
  * App-level callbacks; this component owns only transient UI state.
  */
+import { useEffect, useState } from 'react';
 import type { JSX } from 'react';
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { Check, KeyRound, RefreshCw, Sparkles, Trash2 } from 'lucide-react-native';

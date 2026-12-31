@@ -7,6 +7,7 @@
  * animated: pages slide in the arrow's direction, and every
  * button scales toward the finger.
  */
+import { useEffect, useRef, useState } from 'react';
 import type { JSX } from 'react';
 import {
   Animated,

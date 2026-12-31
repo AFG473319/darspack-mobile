@@ -10,6 +10,7 @@
  * onRequestClose. Selections apply on confirm; the clear button
  * hands back the caller's "no value" action.
  */
+import { useEffect, useRef, useState } from 'react';
 import type { JSX } from 'react';
 import {
   Animated,

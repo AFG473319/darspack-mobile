@@ -18,6 +18,7 @@ import type { LibraryFile } from '../core/types';
 import type { FileIssueKind } from '../core/dedupe';
 import { useActiveFade, useEnter, usePop } from './motion';
 import { useTheme } from './ThemeContext';
+import type { ThemeTokens } from './theme';
 import { stylesForTheme } from './styleCache';
 
 export interface FileRowProps {

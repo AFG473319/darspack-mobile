@@ -3,6 +3,7 @@
  * planned moment. Saving returns to the planner list. Deleting asks
  * for an inline confirmation before it runs.
  */
+import { useRef, useState } from 'react';
 import type { ComponentRef, JSX } from 'react';
 import { Keyboard, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { Trash2, X } from 'lucide-react-native';

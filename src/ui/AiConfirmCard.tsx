@@ -5,6 +5,7 @@
  * Persian lines stay right-aligned; Latin runs (file names) are
  * isolated on their own lines.
  */
+import { useState } from 'react';
 import type { JSX } from 'react';
 import {
   Pressable,

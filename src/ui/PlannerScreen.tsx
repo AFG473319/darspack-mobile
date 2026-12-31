@@ -8,7 +8,7 @@
  * come from the Jalali calendar helpers in their stored
  * Gregorian-key form.
  */
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { ComponentRef, JSX } from 'react';
 import {
   Animated,
@@ -95,7 +95,7 @@ function resistedSwipe(dx: number): number {
   return sign * Math.min(144, SWIPE_LIMIT + (abs - SWIPE_LIMIT) * 0.35);
 }
 
-function TaskRow({
+const TaskRow = memo(function TaskRow({
   task,
   sectionId,
   todayKey,
@@ -194,14 +194,14 @@ function TaskRow({
     [translateX],
   );
 
-  const doneOpacity = translateX.interpolate({
-    inputRange: [-SWIPE_TRIGGER, 0],
-    outputRange: [1, 0],
-  });
-  const deleteOpacity = translateX.interpolate({
-    inputRange: [0, SWIPE_TRIGGER],
-    outputRange: [0, 1],
-  });
+  const doneOpacity = useMemo(
+    () => translateX.interpolate({ inputRange: [-SWIPE_TRIGGER, 0], outputRange: [1, 0] }),
+    [translateX],
+  );
+  const deleteOpacity = useMemo(
+    () => translateX.interpolate({ inputRange: [0, SWIPE_TRIGGER], outputRange: [0, 1] }),
+    [translateX],
+  );
   const DoneIcon = task.done ? RotateCcw : Check;
 
   return (
@@ -260,9 +260,9 @@ function TaskRow({
       </View>
     </FadeRise>
   );
-}
+});
 
-export function PlannerScreen({
+export const PlannerScreen = memo(function PlannerScreen({
   tasks,
   todayKey,
   plannerBadge,
@@ -332,7 +332,7 @@ export function PlannerScreen({
   const open = openTaskCount(tasks);
   const searching = query.trim().length > 0;
 
-  const confirmDeleteTask = (task: PlannerTask): void => setPendingDelete(task);
+  const confirmDeleteTask = useCallback((task: PlannerTask): void => setPendingDelete(task), []);
 
   return (
     <View style={styles.root}>
@@ -503,7 +503,7 @@ export function PlannerScreen({
       />
     </View>
   );
-}
+});
 
 function createStyles(theme: ThemeTokens) {
   return StyleSheet.create({

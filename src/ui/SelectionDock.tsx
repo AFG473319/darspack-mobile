@@ -13,6 +13,7 @@
  * shown while visible, so clearing the selection does not blank the
  * dock (count zero, every action greyed) mid-animation.
  */
+import { useEffect, useRef, useState } from 'react';
 import type { JSX } from 'react';
 import { Animated, Easing, Pressable, StyleSheet, Text, View } from 'react-native';
 import { X } from 'lucide-react-native';

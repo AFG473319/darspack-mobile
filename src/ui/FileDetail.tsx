@@ -4,6 +4,7 @@
  * the grouped files, the stored file's on-device address, and the
  * open / share / save-to-Downloads / edit / trash actions.
  */
+import { useState } from 'react';
 import type { JSX } from 'react';
 import {
   ActivityIndicator,

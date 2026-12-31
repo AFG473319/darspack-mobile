@@ -7,7 +7,7 @@
  * and land in the import review. Files are listed as ruled rows, not
  * cards: a hairline between files, a coloured spine for the kind.
  */
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { ComponentRef, JSX } from 'react';
 import {
   ActivityIndicator,
@@ -158,7 +158,7 @@ function AddOptionRow({
   );
 }
 
-export function LibraryScreen({
+export const LibraryScreen = memo(function LibraryScreen({
   files,
   issues,
   trashCount,
@@ -937,7 +937,7 @@ export function LibraryScreen({
       />
     </View>
   );
-}
+});
 
 function createStyles(theme: ThemeTokens) {
   return StyleSheet.create({
