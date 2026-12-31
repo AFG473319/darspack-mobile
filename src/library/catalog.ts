@@ -8,7 +8,7 @@
  * never make a new import overwrite a stored file.
  */
 import { ALLOWED_KINDS, resolveKind, type LibraryFile } from '../core/types';
-import { recordNameFrom, recoveredOriginalName, sanitizeFileName } from './filenames';
+import { MAX_FILE_NAME_BYTES, recordNameFrom, recoveredOriginalName, sanitizeFileName, utf8ByteLength } from './filenames';
 
 export interface Catalog {
   files: LibraryFile[];
@@ -356,7 +356,15 @@ function isCanonicalFile(entry: unknown): entry is LibraryFile {
   if (kind !== null && kind !== undefined && !(ALLOWED_KINDS as readonly string[]).includes(kind as string)) return false;
   if (!isInt(entry.size) || typeof entry.available !== 'boolean') return false;
   if (entry.storedName !== undefined && usableStoredName(entry.storedName) === null) return false;
-  if (!cappedText(entry.originalName, MAX_CATALOG_NAME_CHARS)) return false;
+  const originalName = entry.originalName;
+  if (
+    typeof originalName !== 'string' ||
+    originalName.length > MAX_CATALOG_NAME_CHARS ||
+    utf8ByteLength(originalName) > MAX_FILE_NAME_BYTES ||
+    recordNameFrom(originalName) !== originalName
+  ) {
+    return false;
+  }
   const hash = entry.hash;
   if (hash !== undefined && hash !== null) {
     if (!cappedText(hash, MAX_CATALOG_HASH_CHARS)) return false;
