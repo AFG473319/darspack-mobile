@@ -285,6 +285,36 @@ describe('id allocation helpers', () => {
     expect(normalized.nextId).toBe(40);
   });
 
+  it('normalizeCatalog preserves canonical record identity', () => {
+    const parsed = parseCatalogDetailed(
+      JSON.stringify({ files: [catalogFile(1), catalogFile(2)], nextId: 3 }),
+    );
+    const normalized = normalizeCatalog(parsed.catalog);
+    expect(normalized.files[0]).toBe(parsed.catalog.files[0]);
+    expect(normalized.files[1]).toBe(parsed.catalog.files[1]);
+  });
+
+  it('normalizeCatalog still coerces non-canonical records', () => {
+    const raw = {
+      ...catalogFile(1),
+      hash: 'ABCDEF',
+      originalName: 'folder/report.pdf',
+    };
+    const normalized = normalizeCatalog({ files: [raw], nextId: 2 });
+    expect(normalized.files[0]?.hash).toBe('abcdef');
+    expect(normalized.files[0]?.originalName).toBe('report.pdf');
+  });
+
+  it('normalizeCatalog repairs duplicate stored names without mutating input records', () => {
+    const first = { ...catalogFile(1), storedName: 'a.pdf' };
+    const second = catalogFile(2);
+    const duplicate = { ...second, storedName: first.storedName };
+    const normalized = normalizeCatalog({ files: [first, duplicate], nextId: 3 });
+    expect(duplicate.storedName).toBe(first.storedName);
+    expect(normalized.files[1]?.storedName).not.toBe(first.storedName);
+    expect(normalized.files[1]?.available).toBe(false);
+  });
+
   it('ignores prototype-polluting unknown fields when parsing a catalog', () => {
     const file = JSON.parse(JSON.stringify(catalogFile(1))) as Record<string, unknown>;
     Object.defineProperty(file, '__proto__', {
