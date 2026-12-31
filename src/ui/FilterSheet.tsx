@@ -5,7 +5,6 @@
  * on tap; «نمایش» just closes the sheet. Hardware back closes it via
  * the modal's onRequestClose — it never leaves the library screen.
  */
-import { useMemo } from 'react';
 import type { JSX } from 'react';
 import { Animated, Modal, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { persianDigits } from '../core/normalize';
@@ -15,6 +14,7 @@ import { Check, X } from 'lucide-react-native';
 import { AnimatedPressable, FadeRise, usePop } from './motion';
 import { useTheme } from './ThemeContext';
 import type { ThemeTokens } from './theme';
+import { stylesForTheme } from './styleCache';
 
 export type SubjectFilter = string | null | 'unclassified';
 
@@ -85,7 +85,7 @@ export function FilterSheet({
   onClose,
 }: FilterSheetProps): JSX.Element {
   const { theme } = useTheme();
-  const styles = useMemo(() => createStyles(theme), [theme]);
+  const styles = stylesForTheme(createStyles, theme);
   return (
     <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose}>
       <View style={styles.modalRoot}>

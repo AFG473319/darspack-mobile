@@ -14,6 +14,7 @@ import { alignFor, ltr } from './bidi';
 import { parseMarkdown, parseMarkdownIncremental, type MdBlock } from './markdownParse';
 import { useTheme } from './ThemeContext';
 import type { ThemeTokens } from './theme';
+import { stylesForTheme } from './styleCache';
 
 // No lookbehind: Hermes (React Native's JS engine) does not support it.
 const INLINE_RE = /(\*\*[^*\n]+\*\*|__[^_\n]+__|`[^`\n]+`|\*[^*\n]+\*|_[^_\n]+_|\[[^\]]+\]\([^)]+\))/g;
@@ -184,22 +185,9 @@ const BlockView = memo(function BlockView({ block, theme, styles }: { block: MdB
   }
 });
 
-// One stylesheet per palette, shared by every message instance
-// instead of a StyleSheet.create per mounted message.
-const stylesByTheme = new WeakMap<ThemeTokens, ReturnType<typeof createStyles>>();
-
-function stylesForTheme(theme: ThemeTokens): ReturnType<typeof createStyles> {
-  let styles = stylesByTheme.get(theme);
-  if (!styles) {
-    styles = createStyles(theme);
-    stylesByTheme.set(theme, styles);
-  }
-  return styles;
-}
-
 function MarkdownTextView({ text }: { text: string }): JSX.Element {
   const { theme } = useTheme();
-  const styles = stylesForTheme(theme);
+  const styles = stylesForTheme(createStyles, theme);
   const previousRef = useRef<{ text: string; blocks: MdBlock[] } | null>(null);
   const blocks = useMemo(() => {
     const previous = previousRef.current;

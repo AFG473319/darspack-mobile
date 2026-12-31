@@ -41,6 +41,7 @@ import type { SubjectFilter } from './FilterSheet';
 import { nextRestoreStep } from './scrollRestore';
 import { useTheme } from './ThemeContext';
 import type { ThemeTokens } from './theme';
+import { stylesForTheme } from './styleCache';
 
 export interface LibraryScreenProps {
   files: LibraryFile[];
@@ -194,7 +195,7 @@ export function LibraryScreen({
   onAddPanelOpenChange,
 }: LibraryScreenProps): JSX.Element {
   const { theme } = useTheme();
-  const styles = useMemo(() => createStyles(theme), [theme]);
+  const styles = stylesForTheme(createStyles, theme);
   const [query, setQuery] = useState(initialQuery ?? '');
   const [kindFilter, setKindFilter] = useState<FileKind | null>(initialKindFilter ?? null);
   const [subjectFilter, setSubjectFilter] = useState<SubjectFilter>(initialSubjectFilter ?? null);

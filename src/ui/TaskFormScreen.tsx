@@ -3,7 +3,6 @@
  * planned moment. Saving returns to the planner list. Deleting asks
  * for an inline confirmation before it runs.
  */
-import { useMemo, useRef, useState } from 'react';
 import type { ComponentRef, JSX } from 'react';
 import { Keyboard, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { Trash2, X } from 'lucide-react-native';
@@ -21,6 +20,7 @@ import type { MeasurableTarget } from './keyboard';
 import { AnimatedPressable, FocusBar } from './motion';
 import { useTheme } from './ThemeContext';
 import type { ThemeTokens } from './theme';
+import { stylesForTheme } from './styleCache';
 
 export interface TaskFormScreenProps {
   initial: TaskValues;
@@ -38,7 +38,7 @@ export interface TaskFormScreenProps {
 
 export function TaskFormScreen({ initial, onSave, onDelete, onBack, initialSheet, initialConfirmDelete, initialConfirmDiscard }: TaskFormScreenProps): JSX.Element {
   const { theme } = useTheme();
-  const styles = useMemo(() => createStyles(theme), [theme]);
+  const styles = stylesForTheme(createStyles, theme);
   const [values, setValues] = useState<TaskValues>(initial);
   const [focus, setFocus] = useState<string | null>(null);
   const [sheet, setSheet] = useState<'due' | 'planned' | null>(initialSheet ?? null);

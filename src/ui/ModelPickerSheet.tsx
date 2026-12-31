@@ -29,6 +29,7 @@ import { AnimatedPressable } from './motion';
 import { useTheme } from './ThemeContext';
 import { useModelCatalog } from './useModelCatalog';
 import type { ThemeTokens } from './theme';
+import { stylesForTheme } from './styleCache';
 
 export interface ModelPickerSheetProps {
   visible: boolean;
@@ -54,7 +55,7 @@ const PROVIDERS: readonly AiProviderId[] = ['openrouter', 'google'];
 
 export function ModelPickerSheet(props: ModelPickerSheetProps): JSX.Element {
   const { theme } = useTheme();
-  const styles = useMemo(() => createStyles(theme), [theme]);
+  const styles = stylesForTheme(createStyles, theme);
   const settings = props.settings;
 
   const [provider, setProvider] = useState<AiProviderId>(settings.provider);

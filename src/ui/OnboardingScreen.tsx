@@ -7,7 +7,6 @@
  * animated: pages slide in the arrow's direction, and every
  * button scales toward the finger.
  */
-import { useEffect, useMemo, useRef, useState } from 'react';
 import type { JSX } from 'react';
 import {
   Animated,
@@ -38,6 +37,7 @@ import { Image } from 'react-native';
 import { AnimatedPressable, FadeRise } from './motion';
 import { useTheme } from './ThemeContext';
 import type { ThemeTokens } from './theme';
+import { stylesForTheme } from './styleCache';
 
 export interface OnboardingScreenProps {
   onFinish: () => void;
@@ -98,7 +98,7 @@ const PAGES: readonly Page[] = [
 
 function StepDots({ total, active }: { total: number; active: number }): JSX.Element {
   const { theme } = useTheme();
-  const styles = useMemo(() => createStyles(theme), [theme]);
+  const styles = stylesForTheme(createStyles, theme);
   return (
     <View style={styles.dots}>
       {Array.from({ length: total }, (_, i) => (
@@ -116,7 +116,7 @@ function StepDots({ total, active }: { total: number; active: number }): JSX.Ele
 
 export function OnboardingScreen({ onFinish }: OnboardingScreenProps): JSX.Element {
   const { theme } = useTheme();
-  const styles = useMemo(() => createStyles(theme), [theme]);
+  const styles = stylesForTheme(createStyles, theme);
   const [page, setPage] = useState(0);
   // 1 = moving forward (RTL forward is leftward: the arrow points
   // left and the new page enters from the left); -1 = moving back.

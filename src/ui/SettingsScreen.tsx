@@ -5,7 +5,6 @@
  * grouped rows on one filled surface per section, separated by
  * hairlines — no card-in-card borders.
  */
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { ComponentRef, JSX, ReactNode } from 'react';
 import {
   ActivityIndicator,
@@ -33,6 +32,7 @@ import { AnimatedPressable, FadeRise, usePop } from './motion';
 import { useTheme } from './ThemeContext';
 import { THEME_FAMILIES } from './theme';
 import type { ThemeFamily, ThemeTokens } from './theme';
+import { stylesForTheme } from './styleCache';
 
 export interface SettingsScreenProps {
   family: ThemeFamily;
@@ -140,7 +140,7 @@ function Segment({
 
 export function SettingsScreen(props: SettingsScreenProps): JSX.Element {
   const { theme } = useTheme();
-  const styles = useMemo(() => createStyles(theme), [theme]);
+  const styles = stylesForTheme(createStyles, theme);
   const {
     family,
     onFamilyChange,

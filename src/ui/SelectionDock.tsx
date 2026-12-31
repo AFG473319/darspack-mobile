@@ -13,7 +13,6 @@
  * shown while visible, so clearing the selection does not blank the
  * dock (count zero, every action greyed) mid-animation.
  */
-import { useEffect, useMemo, useRef, useState } from 'react';
 import type { JSX } from 'react';
 import { Animated, Easing, Pressable, StyleSheet, Text, View } from 'react-native';
 import { X } from 'lucide-react-native';
@@ -21,6 +20,7 @@ import { persianDigits } from '../core/normalize';
 import { useReducedMotion } from './motion';
 import { useTheme } from './ThemeContext';
 import type { ThemeTokens } from './theme';
+import { stylesForTheme } from './styleCache';
 
 const ENTER_MS = 260;
 const EXIT_MS = 190;
@@ -47,7 +47,7 @@ export interface SelectionDockProps {
 
 export function SelectionDock({ visible, count, actions, onClose }: SelectionDockProps): JSX.Element | null {
   const { theme } = useTheme();
-  const styles = useMemo(() => createStyles(theme), [theme]);
+  const styles = stylesForTheme(createStyles, theme);
   const reduced = useReducedMotion();
 
   const progress = useRef(new Animated.Value(0)).current;

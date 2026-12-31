@@ -9,7 +9,6 @@
  * by its own direction, so long Latin file names stay intact
  * instead of breaking up the surrounding Persian sentence.
  */
-import { useMemo } from 'react';
 import type { JSX } from 'react';
 import { Animated, Modal, Pressable, StyleSheet, Text, View } from 'react-native';
 import { Check, X } from 'lucide-react-native';
@@ -17,6 +16,7 @@ import { AnimatedPressable, FadeRise, usePop } from './motion';
 import { alignFor } from './bidi';
 import { useTheme } from './ThemeContext';
 import type { ThemeTokens } from './theme';
+import { stylesForTheme } from './styleCache';
 
 export interface NoticeSheetProps {
   visible: boolean;
@@ -37,7 +37,7 @@ export function NoticeSheet({
   onClose,
 }: NoticeSheetProps): JSX.Element {
   const { theme } = useTheme();
-  const styles = useMemo(() => createStyles(theme), [theme]);
+  const styles = stylesForTheme(createStyles, theme);
   const pop = usePop(visible);
 
   return (

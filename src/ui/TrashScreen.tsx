@@ -28,6 +28,7 @@ import { pruneTrashSelection } from './trashSelection';
 import { SelectionDock } from './SelectionDock';
 import { useTheme } from './ThemeContext';
 import type { ThemeTokens } from './theme';
+import { stylesForTheme } from './styleCache';
 
 export interface TrashScreenProps {
   files: LibraryFile[];
@@ -120,7 +121,7 @@ function SelectedSurface({ selected, children }: { selected: boolean; children: 
 
 export function TrashScreen({ files, onBack, onRestore, onRestoreMany, onErase, onEraseMany, onEraseAll, initialConfirmId, initialSelectedIds, initialConfirmClear, initialConfirmBulk, initialScrollOffset, onSelectedIdsChange, onConfirmIdChange, onScrollOffsetChange }: TrashScreenProps): JSX.Element {
   const { theme } = useTheme();
-  const styles = useMemo(() => createStyles(theme), [theme]);
+  const styles = stylesForTheme(createStyles, theme);
   // A held selection/confirmation is valid only for files still in
   // the trash; prune the restored starting state against the files
   // on mount, and again whenever the file list changes.

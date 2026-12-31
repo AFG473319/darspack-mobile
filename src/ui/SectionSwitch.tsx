@@ -7,7 +7,6 @@
  * carries a small badge with the number of overdue and due-today
  * tasks.
  */
-import { useEffect, useMemo, useRef, useState } from 'react';
 import type { JSX } from 'react';
 import { Animated, Pressable, StyleSheet, Text, View } from 'react-native';
 import { BookOpen, CalendarDays } from 'lucide-react-native';
@@ -15,6 +14,7 @@ import { persianDigits } from '../core/normalize';
 import { SECTION_SPRING, useReducedMotion } from './motion';
 import { useTheme } from './ThemeContext';
 import type { ThemeTokens } from './theme';
+import { stylesForTheme } from './styleCache';
 
 export type HomeSection = 'library' | 'planner';
 
@@ -30,7 +30,7 @@ export interface SectionSwitchProps {
 
 export function SectionSwitch({ active, onSelect, plannerBadge = 0 }: SectionSwitchProps): JSX.Element {
   const { theme } = useTheme();
-  const styles = useMemo(() => createStyles(theme), [theme]);
+  const styles = stylesForTheme(createStyles, theme);
   const reduced = useReducedMotion();
   const [rootWidth, setRootWidth] = useState(0);
 

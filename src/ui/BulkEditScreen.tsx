@@ -7,7 +7,6 @@
  *   accordion list, so chapter/lesson can differ per file without
  *   leaving the screen. Only files actually touched are saved.
  */
-import { useEffect, useMemo, useRef, useState } from 'react';
 import type { ComponentRef, JSX } from 'react';
 import {
   Animated,
@@ -38,6 +37,7 @@ import { useFocusedInputScroll, useKeyboardHeight } from './keyboard';
 import { AnimatedPressable, FadeRise, FocusBar } from './motion';
 import { useTheme } from './ThemeContext';
 import type { ThemeTokens } from './theme';
+import { stylesForTheme } from './styleCache';
 
 export interface BulkEditScreenProps {
   files: LibraryFile[];
@@ -179,7 +179,7 @@ function summaryOf(file: LibraryFile): string {
 
 export function BulkEditScreen({ files, subjects, onSaveSame, onSavePerFile, onBack, initialMode, initialConfirmDiscard }: BulkEditScreenProps): JSX.Element {
   const { theme } = useTheme();
-  const styles = useMemo(() => createStyles(theme), [theme]);
+  const styles = stylesForTheme(createStyles, theme);
 
   const [focus, setFocus] = useState<string | null>(null);
   const [mode, setMode] = useState<EditMode>(initialMode ?? 'same');

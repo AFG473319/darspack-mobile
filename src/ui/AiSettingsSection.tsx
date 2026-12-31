@@ -6,7 +6,6 @@
  * default access tier for new chats. Keys/models persist through
  * App-level callbacks; this component owns only transient UI state.
  */
-import { useEffect, useMemo, useState } from 'react';
 import type { JSX } from 'react';
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { Check, KeyRound, RefreshCw, Sparkles, Trash2 } from 'lucide-react-native';
@@ -20,6 +19,7 @@ import { useModelCatalog } from './useModelCatalog';
 import { OPENROUTER_ROUTING_NOTICE_FA, TIER_META, TITLE_MODEL_NOTICE_FA } from './tierMeta';
 import { useTheme } from './ThemeContext';
 import type { ThemeTokens } from './theme';
+import { stylesForTheme } from './styleCache';
 
 export interface AiSettingsSectionProps {
   settings: AiSettings;
@@ -61,7 +61,7 @@ function FetchedModelList({
   getKey: () => Promise<string | null>;
 }): JSX.Element {
   const { theme } = useTheme();
-  const styles = useMemo(() => createStyles(theme), [theme]);
+  const styles = stylesForTheme(createStyles, theme);
   const { models, fetchedAt, loading, refreshing, error, refresh } = useModelCatalog(provider, getKey);
   const [filter, setFilter] = useState('');
   const busy = loading || refreshing;
@@ -135,7 +135,7 @@ function FetchedModelList({
 
 export function AiSettingsSection(props: AiSettingsSectionProps): JSX.Element {
   const { theme } = useTheme();
-  const styles = useMemo(() => createStyles(theme), [theme]);
+  const styles = stylesForTheme(createStyles, theme);
   const { settings } = props;
   const provider = settings.provider;
   const selectedModel = provider === 'openrouter' ? settings.openrouterModel : settings.googleModel;

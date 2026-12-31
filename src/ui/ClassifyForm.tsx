@@ -7,7 +7,6 @@
  * control — and choice chips are full-size (44px minimum) so Persian
  * glyphs are never clipped by the control height.
  */
-import { useMemo, useState } from 'react';
 import type { JSX } from 'react';
 import { StyleSheet, Text, TextInput, View } from 'react-native';
 import type { MeasurableTarget } from './keyboard';
@@ -19,6 +18,7 @@ import { Chip } from './controls';
 import { FocusBar } from './motion';
 import { useTheme } from './ThemeContext';
 import type { ThemeTokens } from './theme';
+import { stylesForTheme } from './styleCache';
 
 export interface ClassifyFormProps {
   values: ClassifyValues;
@@ -32,7 +32,7 @@ export interface ClassifyFormProps {
 
 export function ClassifyForm({ values, onChange, subjects, showName, showSchoolYear, onFieldFocus }: ClassifyFormProps): JSX.Element {
   const { theme } = useTheme();
-  const styles = useMemo(() => createStyles(theme), [theme]);
+  const styles = stylesForTheme(createStyles, theme);
   const [focus, setFocus] = useState<string | null>(null);
   // Focus both raises this field's underline and lets the host scroll
   // view reveal the field above the keyboard.

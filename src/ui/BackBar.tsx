@@ -4,13 +4,13 @@
  * so the title never drifts with the button's width. The hardware back
  * button does the same thing (handled in App).
  */
-import { useMemo } from 'react';
 import type { JSX } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
 import { ChevronRight } from 'lucide-react-native';
 import { AnimatedPressable } from './motion';
 import { useTheme } from './ThemeContext';
 import type { ThemeTokens } from './theme';
+import { stylesForTheme } from './styleCache';
 
 export interface BackBarProps {
   title?: string;
@@ -19,7 +19,7 @@ export interface BackBarProps {
 
 export function BackBar({ title, onBack }: BackBarProps): JSX.Element {
   const { theme } = useTheme();
-  const styles = useMemo(() => createStyles(theme), [theme]);
+  const styles = stylesForTheme(createStyles, theme);
   return (
     <View style={styles.bar}>
       <AnimatedPressable accessibilityLabel="بازگشت" onPress={onBack} style={styles.backButton}>

@@ -4,13 +4,13 @@
  * needs an explicit confirmation tap before it runs. Hardware back,
  * the close button, and the backdrop all cancel.
  */
-import { useMemo } from 'react';
 import type { JSX } from 'react';
 import { Animated, Modal, Pressable, StyleSheet, Text, View } from 'react-native';
 import { Check, Trash2, X } from 'lucide-react-native';
 import { AnimatedPressable, FadeRise, usePop } from './motion';
 import { useTheme } from './ThemeContext';
 import type { ThemeTokens } from './theme';
+import { stylesForTheme } from './styleCache';
 
 export interface ConfirmSheetProps {
   visible: boolean;
@@ -35,7 +35,7 @@ export function ConfirmSheet({
   onClose,
 }: ConfirmSheetProps): JSX.Element {
   const { theme } = useTheme();
-  const styles = useMemo(() => createStyles(theme), [theme]);
+  const styles = stylesForTheme(createStyles, theme);
   const pop = usePop(visible);
   const danger = tone === 'danger';
 

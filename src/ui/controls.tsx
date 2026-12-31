@@ -3,11 +3,11 @@
  * form. Selecting a chip pulses it; pressing scales it toward the
  * finger. Full-size (44px minimum) so Persian glyphs are never clipped.
  */
-import { useEffect, useMemo, useRef } from 'react';
 import type { JSX } from 'react';
 import { Animated, Easing, Pressable, StyleSheet, Text } from 'react-native';
 import { useTheme } from './ThemeContext';
 import type { ThemeTokens } from './theme';
+import { stylesForTheme } from './styleCache';
 
 export function Chip({
   label,
@@ -19,7 +19,7 @@ export function Chip({
   onPress: () => void;
 }): JSX.Element {
   const { theme } = useTheme();
-  const styles = useMemo(() => createStyles(theme), [theme]);
+  const styles = stylesForTheme(createStyles, theme);
   const scale = useRef(new Animated.Value(1)).current;
 
   // Selecting pulses the chip once, then it settles.

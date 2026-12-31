@@ -4,7 +4,6 @@
  * the grouped files, the stored file's on-device address, and the
  * open / share / save-to-Downloads / edit / trash actions.
  */
-import { useMemo, useState } from 'react';
 import type { JSX } from 'react';
 import {
   ActivityIndicator,
@@ -25,6 +24,7 @@ import { BackBar } from './BackBar';
 import { AnimatedPressable, FadeRise } from './motion';
 import { useTheme } from './ThemeContext';
 import type { ThemeTokens } from './theme';
+import { stylesForTheme } from './styleCache';
 
 export interface FileDetailProps {
   file: LibraryFile;
@@ -77,7 +77,7 @@ type BusyAction = 'open' | 'share' | 'save';
 
 export function FileDetail({ file, issue, onBack, onEdit, onTrash, onOpenFile, onShare, onSaveToDownloads }: FileDetailProps): JSX.Element {
   const { theme } = useTheme();
-  const styles = useMemo(() => createStyles(theme), [theme]);
+  const styles = stylesForTheme(createStyles, theme);
   const [actionError, setActionError] = useState<string | null>(null);
   const [busyAction, setBusyAction] = useState<BusyAction | null>(null);
   const canOpen = file.available;

@@ -5,7 +5,6 @@
  * Persian lines stay right-aligned; Latin runs (file names) are
  * isolated on their own lines.
  */
-import { useMemo, useState } from 'react';
 import type { JSX } from 'react';
 import {
   Pressable,
@@ -22,6 +21,7 @@ import type { ToolCall } from '../ai/types';
 import { alignFor, ltr } from './bidi';
 import { useTheme } from './ThemeContext';
 import type { ThemeTokens } from './theme';
+import { stylesForTheme } from './styleCache';
 
 export interface AiConfirmCardProps {
   title: string;
@@ -40,7 +40,7 @@ export interface AiConfirmCardProps {
 
 export function AiConfirmCard(props: AiConfirmCardProps): JSX.Element {
   const { theme } = useTheme();
-  const styles = useMemo(() => createStyles(theme), [theme]);
+  const styles = stylesForTheme(createStyles, theme);
   const { height: windowHeight } = useWindowDimensions();
   const lines = props.lines && props.lines.length > 0 ? props.lines : null;
   const contextLines =
@@ -112,7 +112,7 @@ export interface AiPinCardProps {
 
 export function AiPinCard(props: AiPinCardProps): JSX.Element {
   const { theme } = useTheme();
-  const styles = useMemo(() => createStyles(theme), [theme]);
+  const styles = stylesForTheme(createStyles, theme);
   const [pinText, setPinText] = useState('');
   const [pinError, setPinError] = useState<string | null>(null);
   const valid = validPin(pinText) !== null;

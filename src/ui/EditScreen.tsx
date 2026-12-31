@@ -2,7 +2,6 @@
  * Edit one file's classification (and display name / school year).
  * Saving goes back to the file's detail screen.
  */
-import { useMemo, useRef, useState } from 'react';
 import type { ComponentRef, JSX } from 'react';
 import { ScrollView, StyleSheet, Text, View } from 'react-native';
 import type { LibraryFile } from '../core/types';
@@ -17,6 +16,7 @@ import { useFocusedInputScroll, useKeyboardHeight } from './keyboard';
 import { AnimatedPressable } from './motion';
 import { useTheme } from './ThemeContext';
 import type { ThemeTokens } from './theme';
+import { stylesForTheme } from './styleCache';
 
 export interface EditScreenProps {
   file: LibraryFile;
@@ -29,7 +29,7 @@ export interface EditScreenProps {
 
 export function EditScreen({ file, subjects, onSave, onBack, initialConfirmDiscard }: EditScreenProps): JSX.Element {
   const { theme } = useTheme();
-  const styles = useMemo(() => createStyles(theme), [theme]);
+  const styles = stylesForTheme(createStyles, theme);
   const [initialValues] = useState<ClassifyValues>(() => draftFromFile(file));
   const [values, setValues] = useState<ClassifyValues>(initialValues);
   const unsaved = useUnsavedGuard(classifyValuesDirty(values, initialValues), onBack, initialConfirmDiscard);

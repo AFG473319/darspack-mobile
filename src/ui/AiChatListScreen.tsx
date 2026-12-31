@@ -24,6 +24,7 @@ import { clampedScrollOffset } from './scrollRestore';
 import { AnimatedPressable, FadeRise } from './motion';
 import { useTheme } from './ThemeContext';
 import type { ThemeTokens } from './theme';
+import { stylesForTheme } from './styleCache';
 
 export interface AiChatListScreenProps {
   chats: readonly AiChat[];
@@ -71,7 +72,7 @@ function faDate(ts: number): string {
 
 export function AiChatListScreen(props: AiChatListScreenProps): JSX.Element {
   const { theme } = useTheme();
-  const styles = useMemo(() => createStyles(theme), [theme]);
+  const styles = stylesForTheme(createStyles, theme);
   const [editingId, setEditingId] = useState<string | null>(props.initialEditingId ?? null);
   const [draftTitle, setDraftTitle] = useState(props.initialDraftTitle ?? '');
 

@@ -29,6 +29,7 @@ import { useFocusedInputScroll, useKeyboardHeight } from './keyboard';
 import { AnimatedPressable, FadeRise } from './motion';
 import { useTheme } from './ThemeContext';
 import type { ThemeTokens } from './theme';
+import { stylesForTheme } from './styleCache';
 
 export interface ImportReviewScreenProps {
   files: LibraryFile[];
@@ -73,7 +74,7 @@ function suggestionHint(draft: ClassifyValues): string | null {
 
 export function ImportReviewScreen({ files, subjects, issues, detections, learned, onSaveAll, onBack, initialConfirmDiscard }: ImportReviewScreenProps): JSX.Element {
   const { theme } = useTheme();
-  const styles = useMemo(() => createStyles(theme), [theme]);
+  const styles = stylesForTheme(createStyles, theme);
   const initialDrafts = useMemo(() => {
     const drafts = new Map<number, ClassifyValues>();
     for (const file of files) {

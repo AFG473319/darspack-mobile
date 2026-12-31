@@ -50,6 +50,7 @@ import { ltr, ltrRun } from './bidi';
 import { AnimatedPressable, FadeRise, FocusBar, usePop } from './motion';
 import { useTheme } from './ThemeContext';
 import type { ThemeTokens } from './theme';
+import { stylesForTheme } from './styleCache';
 
 export interface SyncScreenProps {
   /** Last used desktop address (the PIN is never persisted). */
@@ -246,7 +247,7 @@ const SyncMetaRow = memo(function SyncMetaRow({
 
 export function SyncScreen(props: SyncScreenProps): JSX.Element {
   const { theme } = useTheme();
-  const styles = useMemo(() => createStyles(theme), [theme]);
+  const styles = stylesForTheme(createStyles, theme);
   const { initialAddress, initialAddressDraft, onAddressDraftChange, onBack, onConnect, onExecute, onCancel, onRememberAddress, initialPhase, initialErrorText } = props;
 
   const [phase, setPhase] = useState<SyncPhase>(

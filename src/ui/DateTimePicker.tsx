@@ -10,7 +10,6 @@
  * onRequestClose. Selections apply on confirm; the clear button
  * hands back the caller's "no value" action.
  */
-import { useEffect, useMemo, useRef, useState } from 'react';
 import type { JSX } from 'react';
 import {
   Animated,
@@ -43,6 +42,7 @@ import { Chip } from './controls';
 import { AnimatedPressable, usePop, useReducedMotion } from './motion';
 import { useTheme } from './ThemeContext';
 import type { ThemeTokens } from './theme';
+import { stylesForTheme } from './styleCache';
 
 export interface DateTimeSheetProps {
   visible: boolean;
@@ -187,7 +187,7 @@ export function DateTimeSheet({
   onClear,
 }: DateTimeSheetProps): JSX.Element {
   const { theme } = useTheme();
-  const styles = useMemo(() => createStyles(theme), [theme]);
+  const styles = stylesForTheme(createStyles, theme);
   const reduced = useReducedMotion();
   const todayKey = todayDateKey();
   const todayJalali = jalaliFromDateKey(todayKey) ?? FALLBACK_JALALI;

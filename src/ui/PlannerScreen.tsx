@@ -39,6 +39,7 @@ import { ConfirmSheet } from './ConfirmSheet';
 import { SECTION_SWITCH_HEIGHT, SectionSwitch } from './SectionSwitch';
 import { useTheme } from './ThemeContext';
 import type { ThemeTokens } from './theme';
+import { stylesForTheme } from './styleCache';
 
 export interface PlannerScreenProps {
   tasks: PlannerTask[];
@@ -281,7 +282,7 @@ export function PlannerScreen({
   onSectionSwitchLayout,
 }: PlannerScreenProps): JSX.Element {
   const { theme } = useTheme();
-  const styles = useMemo(() => createStyles(theme), [theme]);
+  const styles = stylesForTheme(createStyles, theme);
   const [query, setQuery] = useState(initialQuery ?? '');
   const [pendingDelete, setPendingDelete] = useState<PlannerTask | null>(null);
 
