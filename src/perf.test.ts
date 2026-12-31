@@ -141,13 +141,13 @@ describe('runtime cost workloads', () => {
     const dedupeMs = performance.now() - t2;
     const norm4 = getNormalizationStats().passes;
 
-    const t3 = performance.now();
+    const tSave = performance.now();
     await loadCatalogDetailed();
     for (let round = 0; round < 10; round += 1) {
       const result = await saveCatalogDetailed(store.getSnapshot());
       expect(result.ok).toBe(true);
     }
-    const saveMs = performance.now() - t3;
+    const saveMs = performance.now() - tSave;
 
     const styleObjects = countStyleObjects();
     console.log(

@@ -32,3 +32,7 @@ jobs:
         run: npm run typecheck
       - name: Test and workloads
         run: npm test
+      - name: Android bundle export (smoke check)
+        env:
+          CI: 'true'
+        run: npx expo export --platform android --output-dir dist-export
