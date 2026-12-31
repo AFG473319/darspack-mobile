@@ -7,7 +7,7 @@
  * `nextId` is pushed past every existing id so a damaged counter can
  * never make a new import overwrite a stored file.
  */
-import { resolveKind, type LibraryFile } from '../core/types';
+import { ALLOWED_KINDS, resolveKind, type LibraryFile } from '../core/types';
 import { recordNameFrom, recoveredOriginalName, sanitizeFileName } from './filenames';
 
 export interface Catalog {
@@ -328,6 +328,54 @@ export function withNextIdAtLeast(catalog: Catalog, floor: number): Catalog {
   return nextId === catalog.nextId ? catalog : { ...catalog, nextId };
 }
 
+function isInt(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value) && Number.isInteger(value);
+}
+
+function cappedText(value: unknown, max: number): boolean {
+  return typeof value === 'string' && value.length <= max;
+}
+
+/**
+ * True when a record already has the exact shape `coerceFile` would
+ * produce, so normalization can keep its object identity instead of
+ * rebuilding every record on each catalog commit. Unknown fields are
+ * preserved verbatim by coercion, so they need no inspection here.
+ */
+function isCanonicalFile(entry: unknown): entry is LibraryFile {
+  if (!isRecord(entry)) return false;
+  if (!isInt(entry.id) || (entry.id as number) < 1) return false;
+  if (!cappedText(entry.name, MAX_CATALOG_NAME_CHARS) || !(entry.name as string).length) return false;
+  const subject = entry.subject;
+  if (subject !== null && !cappedText(subject, MAX_CATALOG_FIELD_CHARS)) return false;
+  for (const field of ['chapter', 'lesson']) {
+    const value = entry[field];
+    if (value !== null && value !== undefined && !isInt(value)) return false;
+  }
+  const kind = entry.kind;
+  if (kind !== null && kind !== undefined && !(ALLOWED_KINDS as readonly string[]).includes(kind as string)) return false;
+  if (!isInt(entry.size) || typeof entry.available !== 'boolean') return false;
+  if (entry.storedName !== undefined && usableStoredName(entry.storedName) === null) return false;
+  if (!cappedText(entry.originalName, MAX_CATALOG_NAME_CHARS)) return false;
+  const hash = entry.hash;
+  if (hash !== undefined && hash !== null) {
+    if (!cappedText(hash, MAX_CATALOG_HASH_CHARS)) return false;
+    if ((hash as string).trim().toLowerCase() !== hash) return false;
+  }
+  const schoolYear = entry.schoolYear;
+  if (schoolYear !== null && schoolYear !== undefined && !cappedText(schoolYear, 64)) return false;
+  if (entry.note !== undefined && !cappedText(entry.note, MAX_CATALOG_NOTE_CHARS)) return false;
+  if (entry.tags !== undefined) {
+    if (!Array.isArray(entry.tags) || entry.tags.length > MAX_CATALOG_TAGS) return false;
+    for (const tag of entry.tags) {
+      if (!cappedText(tag, MAX_CATALOG_TAG_CHARS) || !(tag as string).length) return false;
+    }
+  }
+  if (entry.importedAt !== undefined && !cappedText(entry.importedAt, 64)) return false;
+  if (entry.deletedAt !== undefined && !cappedText(entry.deletedAt, 64)) return false;
+  return true;
+}
+
 /**
  * Canonical form of a catalog held or persisted in memory: malformed
  * entries dropped, duplicate ids dropped (first wins; a catalog
@@ -337,13 +385,16 @@ export function withNextIdAtLeast(catalog: Catalog, floor: number): Catalog {
  * to at least `floor` and past every live id. Serializing runs
  * through this, so a stored catalog can never carry a duplicate id
  * or a counter that would reuse one.
+ *
+ * Records that are already canonical keep their identity, so a
+ * commit that changes one file does not recreate the rest.
  */
 export function normalizeCatalog(catalog: Catalog, floor = 1): Catalog {
   const seen = new Set<number>();
   const kept: LibraryFile[] = [];
   let maxId = 0;
   for (const entry of catalog.files) {
-    const { file } = coerceFile(entry);
+    const file = isCanonicalFile(entry) ? entry : coerceFile(entry).file;
     if (!file || seen.has(file.id)) continue;
     seen.add(file.id);
     kept.push(file);
@@ -356,15 +407,16 @@ export function normalizeCatalog(catalog: Catalog, floor = 1): Catalog {
     if (file.storedName) allStoredNames.add(file.storedName);
   }
   const assignedStoredNames = new Set<string>();
-  for (const file of kept) {
+  for (let i = 0; i < kept.length; i += 1) {
+    const file = kept[i];
+    if (!file) continue;
     const storedName = file.storedName;
     if (!storedName) continue;
     if (assignedStoredNames.has(storedName)) {
       const taken = new Set<string>([...allStoredNames, ...assignedStoredNames]);
       const regenerated = regeneratedStoredName(file, taken);
-      file.storedName = regenerated;
-      // The regenerated name does not exist on disk.
-      file.available = false;
+      // Replace rather than mutate: other holders may share this record.
+      kept[i] = { ...file, storedName: regenerated, available: false };
       assignedStoredNames.add(regenerated);
     } else {
       assignedStoredNames.add(storedName);

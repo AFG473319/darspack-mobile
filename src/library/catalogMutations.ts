@@ -291,7 +291,16 @@ export function createCatalogStore(options: CatalogStoreOptions): CatalogStore {
       // Replacing with the catalog already held (the usual startup
       // path, where reconciliation changed nothing) commits
       // nothing: no revision bump and no rewrite of both stored
-      // slots with identical contents.
+      // slots with identical contents. Identical canonical file
+      // references are an exact equality check without full
+      // serialization.
+      if (
+        catalog.nextId >= current.nextId &&
+        catalog.files.length === current.files.length &&
+        catalog.files.every((file, i) => file === current.files[i])
+      ) {
+        return current;
+      }
       const next = normalizeCatalog(catalog, current.nextId);
       if (serializeCatalog(next) === serializeCatalog(current)) return current;
       return apply(next, replaceOptions?.persist !== false);
