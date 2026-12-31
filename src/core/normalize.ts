@@ -57,20 +57,31 @@ export function persianDigits(text: string | null | undefined): string {
   return text.replace(TO_PERSIAN_RE, (ch) => TO_PERSIAN_DIGIT.get(ch) ?? ch);
 }
 
+// Bounded cache of normalized strings. Catalog fields and search
+// queries repeat heavily across keystrokes and commits; the cap keeps
+// memory flat even with unbounded user text.
+const NORMALIZE_CACHE_LIMIT = 4096;
+const normalizeCache = new Map<string, string>();
 let normalizeRuns = 0;
+let normalizeHits = 0;
 
-/** Number of full normalization passes performed since process start. */
-export function getNormalizationStats(): { passes: number } {
-  return { passes: normalizeRuns };
+/** Normalization work since process start. */
+export function getNormalizationStats(): { passes: number; hits: number } {
+  return { passes: normalizeRuns, hits: normalizeHits };
 }
 
 /** Canonical form used for matching keys (see module docstring). */
 export function normalize(text: string | null | undefined): string {
   if (!text) return '';
+  const cached = normalizeCache.get(text);
+  if (cached !== undefined) {
+    normalizeHits += 1;
+    return cached;
+  }
   normalizeRuns += 1;
   // Disjoint character sets, so sequential passes give exactly what the
   // Python single translation table gave.
-  return text
+  const value = text
     .normalize('NFC')
     .replace(AR_TO_FA_RE, (ch) => AR_TO_FA[ch] ?? ch)
     .replace(TO_LATIN_RE, (ch) => TO_LATIN_DIGIT.get(ch) ?? ch)
@@ -78,6 +89,12 @@ export function normalize(text: string | null | undefined): string {
     .replace(DIACRITICS_AND_TATWEEL_RE, '')
     .replace(WHITESPACE_RE, ' ')
     .trim();
+  if (normalizeCache.size >= NORMALIZE_CACHE_LIMIT) {
+    const oldest = normalizeCache.keys().next().value;
+    if (oldest !== undefined) normalizeCache.delete(oldest);
+  }
+  normalizeCache.set(text, value);
+  return value;
 }
 
 /** normalize + lowercase — the key for names, tags, subjects, queries. */

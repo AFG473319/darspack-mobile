@@ -95,39 +95,37 @@ export function tokenizeQuery(query: string | null | undefined): SearchToken[] {
   return out.slice(0, MAX_TOKENS);
 }
 
-interface PreparedFile {
-  file: LibraryFile;
-  index: number;
-  rank: number;
-  /** matchKey() of name, subject, kind, note and each tag. */
-  surfaces: string[];
+/** Normalized searchable surfaces, computed once per file record. */
+const surfacesByFile = new WeakMap<LibraryFile, string[]>();
+
+function surfacesFor(file: LibraryFile): string[] {
+  let surfaces = surfacesByFile.get(file);
+  if (!surfaces) {
+    surfaces = [
+      matchKey(file.name),
+      matchKey(file.originalName ?? ''),
+      matchKey(file.subject ?? ''),
+      matchKey(file.kind ?? ''),
+      matchKey(file.note ?? ''),
+      ...(file.tags ?? []).map((tag) => matchKey(tag)),
+    ];
+    surfacesByFile.set(file, surfaces);
+  }
+  return surfaces;
 }
 
-function prepare(file: LibraryFile, index: number, firstToken: SearchToken | undefined): PreparedFile {
-  const nameKey = matchKey(file.name);
-  const surfaces = [
-    nameKey,
-    matchKey(file.originalName ?? ''),
-    matchKey(file.subject ?? ''),
-    matchKey(file.kind ?? ''),
-    matchKey(file.note ?? ''),
-    ...(file.tags ?? []).map((tag) => matchKey(tag)),
-  ];
-  // Prefix rank on the FIRST token only — later tokens are filters, not
-  // ranking signals (same rule as desktop search).
-  const rank = firstToken && nameKey.startsWith(firstToken.text) ? 0 : 1;
-  return { file, index, rank, surfaces };
-}
-
-function tokenMatches(prepared: PreparedFile, token: SearchToken): boolean {
-  const { file, surfaces } = prepared;
+function tokenMatches(file: LibraryFile, token: SearchToken): boolean {
   if (token.num !== null && token.field === 'chapter' && file.chapter === token.num) {
     return true;
   }
   if (token.num !== null && token.field === 'lesson' && file.lesson === token.num) {
     return true;
   }
-  return surfaces.some((surface) => surface.includes(token.text));
+  const surfaces = surfacesFor(file);
+  for (let i = 0; i < surfaces.length; i += 1) {
+    if (surfaces[i]?.includes(token.text)) return true;
+  }
+  return false;
 }
 
 /** ISO timestamp descending; missing/empty importedAt sorts last. */
@@ -158,30 +156,44 @@ export function searchFiles(
       ? matchKey(filters.subjectName)
       : null;
 
-  const prepared: PreparedFile[] = [];
+  const candidates: LibraryFile[] = [];
+  const ranks: number[] = [];
+  const originalIndexes: number[] = [];
+  const firstToken = tokens[0];
   files.forEach((file, index) => {
     // `subjectId` is not consulted here — see SearchFilters.
     if (subjectKey !== null && matchKey(file.subject ?? '') !== subjectKey) return;
     if (filters.kind != null && file.kind !== filters.kind) return;
     if (filters.unclassifiedOnly && file.subject) return;
-    prepared.push(prepare(file, index, tokens[0]));
+    for (let i = 0; i < tokens.length; i += 1) {
+      const token = tokens[i];
+      if (token && !tokenMatches(file, token)) return;
+    }
+    const nameKey = surfacesFor(file)[0] ?? '';
+    // Prefix rank on the FIRST token only — later tokens are filters,
+    // not ranking signals (same rule as desktop search).
+    ranks.push(firstToken && nameKey.startsWith(firstToken.text) ? 0 : 1);
+    originalIndexes.push(index);
+    candidates.push(file);
   });
 
-  const matched = tokens.length === 0
-    ? prepared
-    : prepared.filter((p) => tokens.every((token) => tokenMatches(p, token)));
-
-  matched.sort((a, b) => {
+  const order = candidates.map((_file, i) => i);
+  order.sort((a, b) => {
     // Empty query: every rank is 1 here, so ordering falls through to
     // recency — matching the desktop "empty query lists everything,
     // newest first" rule.
-    if (a.rank !== b.rank) return a.rank - b.rank;
-    const byRecency = compareImportedAtDesc(a.file.importedAt, b.file.importedAt);
+    if (ranks[a] !== ranks[b]) return (ranks[a] ?? 1) - (ranks[b] ?? 1);
+    const byRecency = compareImportedAtDesc(candidates[a]?.importedAt, candidates[b]?.importedAt);
     if (byRecency !== 0) return byRecency;
-    return a.index - b.index; // stable for fully equal keys
+    return (originalIndexes[a] ?? 0) - (originalIndexes[b] ?? 0); // stable for fully equal keys
   });
 
-  return matched.map((p) => p.file);
+  const result: LibraryFile[] = [];
+  for (let i = 0; i < order.length; i += 1) {
+    const file = candidates[order[i] ?? 0];
+    if (file) result.push(file);
+  }
+  return result;
 }
 
 /** How many files still have no subject (for the status bar nudge). */
