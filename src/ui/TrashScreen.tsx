@@ -289,6 +289,9 @@ export function TrashScreen({ files, onBack, onRestore, onRestoreMany, onErase, 
         ref={listRef}
         data={sorted}
         keyExtractor={(item) => String(item.id)}
+        initialNumToRender={12}
+        windowSize={5}
+        maxToRenderPerBatch={12}
         contentContainerStyle={[styles.listContent, selectionMode ? styles.listContentSelected : null]}
         showsVerticalScrollIndicator={false}
         scrollEventThrottle={16}
