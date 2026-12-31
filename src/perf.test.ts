@@ -1,6 +1,6 @@
 import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { getNormalizationStats, matchKey } from './core/normalize';
 import { flagFileIssues } from './core/dedupe';
 import { searchFiles } from './core/search';
@@ -9,6 +9,21 @@ import { subjectChoices } from './library/classify';
 import { normalizeCatalog, type Catalog } from './library/catalog';
 import { createCatalogStore } from './library/catalogMutations';
 import { getCatalogCoercionStats } from './library/catalog';
+import { loadCatalogDetailed, saveCatalogDetailed } from './library/catalogStorage';
+
+vi.mock('@react-native-async-storage/async-storage', () => ({
+  default: {
+    getItem: vi.fn(async () => null),
+    setItem: vi.fn(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 1));
+    }),
+    removeItem: vi.fn(async () => undefined),
+    getAllKeys: vi.fn(async () => []),
+    multiGet: vi.fn(async () => []),
+    multiSet: vi.fn(async () => undefined),
+    multiRemove: vi.fn(async () => undefined),
+  },
+}));
 
 const SUBJECTS = ['ریاضی', 'فیزیک', 'شیمی', 'ادبیات', 'تاریخ', 'انگلیسی'];
 const KINDS: FileKind[] = ['جزوه', 'نمونه\u200Cسوال', 'کاربرگ', 'تکلیف', 'سایر'];
@@ -88,7 +103,7 @@ describe('runtime cost workloads', () => {
   const files = buildFiles(400);
   const catalog: Catalog = normalizeCatalog({ files: [...files], nextId: files.length + 1 });
 
-  it('measures catalog commit, search, and duplicate-detection work', () => {
+  it('measures catalog commit, search, duplicate-detection, and save work', async () => {
     const norm0 = getNormalizationStats().passes;
     const coerce0 = getCatalogCoercionStats().passes;
 
@@ -126,11 +141,19 @@ describe('runtime cost workloads', () => {
     const dedupeMs = performance.now() - t2;
     const norm4 = getNormalizationStats().passes;
 
+    const t3 = performance.now();
+    await loadCatalogDetailed();
+    for (let round = 0; round < 10; round += 1) {
+      const result = await saveCatalogDetailed(store.getSnapshot());
+      expect(result.ok).toBe(true);
+    }
+    const saveMs = performance.now() - t3;
+
     const styleObjects = countStyleObjects();
     console.log(
       `[perf] catalogMs=${catalogMs.toFixed(1)} catalogCoerce=${coerce2 - coerce1} ` +
         `catalogNorm=${norm2 - norm1} searchMs=${searchMs.toFixed(1)} searchNorm=${norm3 - norm2} ` +
-        `dedupeMs=${dedupeMs.toFixed(1)} dedupeNorm=${norm4 - norm3} ` +
+        `dedupeMs=${dedupeMs.toFixed(1)} dedupeNorm=${norm4 - norm3} saveMs=${saveMs.toFixed(1)} ` +
         `bootCoerce=${coerce1 - coerce0} bootNorm=${norm1 - norm0} styleObjects=${styleObjects}`,
     );
     expect(searchMatches).toBeGreaterThan(0);

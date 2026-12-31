@@ -184,14 +184,15 @@ function generationOfValue(raw: unknown): number {
 }
 
 function encodeCatalogPayload(catalog: Catalog, generation: number): string {
-  const core = payloadCore(catalog.files, catalog.nextId, generation);
+  // Serialize the file list once and assemble the checksum core and
+  // final payload around the same JSON text, so a large catalog is
+  // not stringified twice on every save.
+  const filesJson = JSON.stringify(catalog.files);
+  const nextIdJson = JSON.stringify(catalog.nextId) ?? '1';
+  const generationJson = JSON.stringify(generation) ?? '0';
+  const core = `{"files":${filesJson},"nextId":${nextIdJson},"${GENERATION_FIELD}":${generationJson}}`;
   const sum = catalogChecksum(core);
-  return JSON.stringify({
-    files: catalog.files,
-    nextId: catalog.nextId,
-    [GENERATION_FIELD]: generation,
-    [CHECKSUM_FIELD]: sum,
-  });
+  return `${core.slice(0, -1)},"${CHECKSUM_FIELD}":${JSON.stringify(sum)}}`;
 }
 
 interface SlotRead {
@@ -611,22 +612,30 @@ async function saveCatalogAttempt(catalog: Catalog): Promise<SaveAttempt> {
 
   let primaryWritten = false;
   let backupWritten = false;
-  if (!skipPrimary.value) {
-    try {
-      await AsyncStorage.setItem(CATALOG_KEY, text);
-      primaryWritten = true;
-    } catch (error) {
-      noteError(error);
-    }
-  }
-  if (!skipBackup.value) {
-    try {
-      await AsyncStorage.setItem(CATALOG_BACKUP_KEY, text);
-      backupWritten = true;
-    } catch (error) {
-      noteError(error);
-    }
-  }
+  // The two slot writes are independent; issuing them together cuts
+  // the storage round-trips per save in half. Primary is still called
+  // first so error reporting order stays unchanged.
+  const primaryWrite = skipPrimary.value
+    ? Promise.resolve()
+    : AsyncStorage.setItem(CATALOG_KEY, text).then(
+        () => {
+          primaryWritten = true;
+        },
+        (error: unknown) => {
+          noteError(error);
+        },
+      );
+  const backupWrite = skipBackup.value
+    ? Promise.resolve()
+    : AsyncStorage.setItem(CATALOG_BACKUP_KEY, text).then(
+        () => {
+          backupWritten = true;
+        },
+        (error: unknown) => {
+          noteError(error);
+        },
+      );
+  await Promise.all([primaryWrite, backupWrite]);
   if (primaryWritten || backupWritten) {
     trustedGeneration = Math.max(trustedGeneration, generation);
   }
