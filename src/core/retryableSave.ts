@@ -85,11 +85,12 @@ export function createRetryableSave<T>(options: RetryableSaveOptions<T>): Retrya
         options.onRecovered?.();
       }
       return !dirty;
-    })();
-    inFlight = run.finally(() => {
+    });
+    const tracked = run.finally(() => {
       inFlight = null;
     });
-    return inFlight;
+    inFlight = tracked;
+    return tracked;
   };
 
   return {

@@ -223,6 +223,7 @@ import {
   MAX_FOLDER_FILE_BYTES,
   MAX_FOLDER_TOTAL_BYTES,
   MAX_STORED_BYTES,
+  PARTIAL_BACKUP_MARKER,
   beginLibraryFileOperation,
   clampReadChars,
   collectFiles,
@@ -238,6 +239,7 @@ import {
   migrateLibrary,
   moveRecordFile,
   openDirectoryFileWriter,
+  quarantineOrphanedStoredFiles,
   openStoredFileChunks,
   openStoredFileWriter,
   pdfExtractReadBytes,
@@ -1340,5 +1342,68 @@ describe('copyIntoLibrary', () => {
     ).rejects.toThrow(IMPORT_CANCELLED);
     expect(hasStored(`${DEFAULT_LIBRARY}/3-c.txt`)).toBe(false);
     expect(partialUris()).toEqual([]);
+  });
+});
+
+describe('file safety regressions', () => {
+  it('never deletes set-aside replacement backups during an orphan sweep', async () => {
+    const backupUri = `${DEFAULT_LIBRARY}/1-a.txt${PARTIAL_BACKUP_MARKER}-abc-1`;
+    setStored(backupUri, { bytes: enc('only-surviving-copy') });
+    const report = await sweepOrphanedStoredFiles([]);
+    expect(report.removed).toEqual([]);
+    expect(hasStored(backupUri)).toBe(true);
+    expect(storedBytes(backupUri)).toEqual(enc('only-surviving-copy'));
+  });
+
+  it('restores the destination copy on a failed move instead of deleting it first', async () => {
+    setStored(`${DEFAULT_LIBRARY}/1-a.txt`, { bytes: enc('source-bytes'), moveFails: true });
+    setStored(`${DEFAULT_TRASH}/1-a.txt`, { bytes: enc('destination-bytes') });
+    await expect(moveRecordFile(makeRecord(), true)).rejects.toThrow();
+    expect(hasStored(`${DEFAULT_LIBRARY}/1-a.txt`)).toBe(true);
+    expect(storedBytes(`${DEFAULT_LIBRARY}/1-a.txt`)).toEqual(enc('source-bytes'));
+    expect(hasStored(`${DEFAULT_TRASH}/1-a.txt`)).toBe(true);
+    expect(storedBytes(`${DEFAULT_TRASH}/1-a.txt`)).toEqual(enc('destination-bytes'));
+    expect(isLibraryFileOperationActive()).toBe(false);
+  });
+
+  it('moves differing opposite-folder copies to holding instead of deleting them', async () => {
+    setStored(`${DEFAULT_LIBRARY}/1-a.txt`, { size: 3, hash: 'hashA' });
+    setStored(`${DEFAULT_TRASH}/1-a.txt`, { size: 5, hash: 'hashB' });
+    const result = await reconcileLibraryFiles([makeRecord()]);
+    expect(result[0]?.available).toBe(true);
+    expect(hasStored(`${DEFAULT_LIBRARY}/1-a.txt`)).toBe(true);
+    expect(hasStored(`${DEFAULT_TRASH}/1-a.txt`)).toBe(false);
+    expect(hasStored('file:///document/darspack/holding/1-a.txt')).toBe(true);
+  });
+
+  it('removes an opposite-folder copy only when its hash matches the expected copy', async () => {
+    setStored(`${DEFAULT_LIBRARY}/1-a.txt`, { size: 3, hash: 'same' });
+    setStored(`${DEFAULT_TRASH}/1-a.txt`, { size: 3, hash: 'same' });
+    await reconcileLibraryFiles([makeRecord()]);
+    expect(hasStored(`${DEFAULT_LIBRARY}/1-a.txt`)).toBe(true);
+    expect(hasStored(`${DEFAULT_TRASH}/1-a.txt`)).toBe(false);
+    expect(hasStored('file:///document/darspack/holding/1-a.txt')).toBe(false);
+  });
+
+  it('quarantineOrphanedStoredFiles stops on caller activity and keeps hold-relevant failures', async () => {
+    setStored(`${DEFAULT_LIBRARY}/98-orphan.txt`, { size: 2 });
+    setStored(`${DEFAULT_LIBRARY}/99-orphan.txt`, { size: 2 });
+    let calls = 0;
+    const report = await quarantineOrphanedStoredFiles([], { isBusy: () => (calls += 1) > 1 });
+    expect(report.failed.length).toBeGreaterThan(0);
+    expect(isLibraryFileOperationActive()).toBe(false);
+    const stillInLibrary = [`${DEFAULT_LIBRARY}/98-orphan.txt`, `${DEFAULT_LIBRARY}/99-orphan.txt`].filter(hasStored);
+    expect(stillInLibrary.length).toBe(1);
+  });
+
+  it('migrateLibrary moves old-root leftover unreferenced files into new-root holding', async () => {
+    setLibraryRoot('file:///old');
+    setStored(`${OLD_LIBRARY}/1-a.txt`, { size: 3, hash: 'abc' });
+    setStored(`${OLD_LIBRARY}/99-orphan.txt`, { size: 3, hash: 'orph' });
+    await migrateLibrary([makeRecord()], 'file:///new');
+    expect(hasStored(`${NEW_LIBRARY}/1-a.txt`)).toBe(true);
+    expect(hasStored(`${OLD_LIBRARY}/1-a.txt`)).toBe(false);
+    expect(hasStored(`${OLD_LIBRARY}/99-orphan.txt`)).toBe(false);
+    expect(hasStored('file:///new/holding/99-orphan.txt')).toBe(true);
   });
 });
