@@ -44,6 +44,17 @@ if count == 0:
     sys.exit(1)
 PYEOF
 
+dismiss_anr() {
+  # The cold boot on a slow emulator can stall the Pixel Launcher long
+  # enough for its "isn't responding" dialog to open over the app; it
+  # would then show up in every capture. Close it, if it is there.
+  if adb shell dumpsys window 2>/dev/null | grep -q "Application Not Responding"; then
+    adb shell am broadcast -a android.intent.action.CLOSE_SYSTEM_DIALOGS > /dev/null 2>&1 || true
+    adb shell input keyevent KEYCODE_BACK > /dev/null 2>&1 || true
+    sleep 1
+  fi
+}
+
 launch() {
   local id="$1" palette="$2"
   adb shell am start -a android.intent.action.VIEW \
@@ -66,6 +77,7 @@ while IFS=$'\t' read -r id palette <&3; do
   echo "shot $id ($palette)"
   launch "$id" "$palette"
   sleep "$SETTLE"
+  dismiss_anr
   adb exec-out screencap -p > "$OUT/raw/${id}__${palette}.png" < /dev/null
   if [ ! -s "$OUT/raw/${id}__${palette}.png" ]; then
     echo "empty capture for $id ($palette)" >&2
