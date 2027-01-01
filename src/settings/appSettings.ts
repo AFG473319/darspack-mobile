@@ -7,6 +7,7 @@
 // default) and which values were corrupt. Saves report failure by
 // returning false instead of throwing.
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import { serializeStorageWrite } from '../core/storageQueue';
 import type { HintVotes } from '../core/suggest';
 
 export const DETECT_KEY = 'darspack.detectFromContent';
@@ -131,64 +132,76 @@ export function libraryUriReadFailed(loaded: LoadedAppSettings): boolean {
   return loaded.failures.some((failure) => failure.key === LIBRARY_URI_KEY);
 }
 
-export async function saveDetectFromContent(enabled: boolean): Promise<boolean> {
-  try {
-    await AsyncStorage.setItem(DETECT_KEY, enabled ? '1' : '0');
-    return true;
-  } catch {
-    return false;
-  }
+export function saveDetectFromContent(enabled: boolean): Promise<boolean> {
+  return serializeStorageWrite(DETECT_KEY, async () => {
+    try {
+      await AsyncStorage.setItem(DETECT_KEY, enabled ? '1' : '0');
+      return true;
+    } catch {
+      return false;
+    }
+  });
 }
 
-export async function saveSyncAddress(address: string | null): Promise<boolean> {
-  try {
-    if (address) await AsyncStorage.setItem(SYNC_ADDRESS_KEY, address);
-    else await AsyncStorage.removeItem(SYNC_ADDRESS_KEY);
-    return true;
-  } catch {
-    return false;
-  }
+export function saveSyncAddress(address: string | null): Promise<boolean> {
+  return serializeStorageWrite(SYNC_ADDRESS_KEY, async () => {
+    try {
+      if (address) await AsyncStorage.setItem(SYNC_ADDRESS_KEY, address);
+      else await AsyncStorage.removeItem(SYNC_ADDRESS_KEY);
+      return true;
+    } catch {
+      return false;
+    }
+  });
 }
 
-export async function saveOnboardingDone(done: boolean): Promise<boolean> {
-  try {
-    await AsyncStorage.setItem(ONBOARDING_DONE_KEY, done ? '1' : '0');
-    return true;
-  } catch {
-    return false;
-  }
+export function saveOnboardingDone(done: boolean): Promise<boolean> {
+  return serializeStorageWrite(ONBOARDING_DONE_KEY, async () => {
+    try {
+      await AsyncStorage.setItem(ONBOARDING_DONE_KEY, done ? '1' : '0');
+      return true;
+    } catch {
+      return false;
+    }
+  });
 }
 
-export async function saveLibraryUri(uri: string | null): Promise<boolean> {
-  try {
-    if (uri) await AsyncStorage.setItem(LIBRARY_URI_KEY, uri);
-    else await AsyncStorage.removeItem(LIBRARY_URI_KEY);
-    return true;
-  } catch {
-    return false;
-  }
+export function saveLibraryUri(uri: string | null): Promise<boolean> {
+  return serializeStorageWrite(LIBRARY_URI_KEY, async () => {
+    try {
+      if (uri) await AsyncStorage.setItem(LIBRARY_URI_KEY, uri);
+      else await AsyncStorage.removeItem(LIBRARY_URI_KEY);
+      return true;
+    } catch {
+      return false;
+    }
+  });
 }
 
 /** Persisted Downloads folder (SAF tree URI), picked on first save. */
-export async function saveDownloadsUri(uri: string | null): Promise<boolean> {
-  try {
-    if (uri) await AsyncStorage.setItem(DOWNLOADS_URI_KEY, uri);
-    else await AsyncStorage.removeItem(DOWNLOADS_URI_KEY);
-    return true;
-  } catch {
-    return false;
-  }
+export function saveDownloadsUri(uri: string | null): Promise<boolean> {
+  return serializeStorageWrite(DOWNLOADS_URI_KEY, async () => {
+    try {
+      if (uri) await AsyncStorage.setItem(DOWNLOADS_URI_KEY, uri);
+      else await AsyncStorage.removeItem(DOWNLOADS_URI_KEY);
+      return true;
+    } catch {
+      return false;
+    }
+  });
 }
 
 /** Persisted backup folder (SAF tree URI), picked on first export. */
-export async function saveBackupUri(uri: string | null): Promise<boolean> {
-  try {
-    if (uri) await AsyncStorage.setItem(BACKUP_URI_KEY, uri);
-    else await AsyncStorage.removeItem(BACKUP_URI_KEY);
-    return true;
-  } catch {
-    return false;
-  }
+export function saveBackupUri(uri: string | null): Promise<boolean> {
+  return serializeStorageWrite(BACKUP_URI_KEY, async () => {
+    try {
+      if (uri) await AsyncStorage.setItem(BACKUP_URI_KEY, uri);
+      else await AsyncStorage.removeItem(BACKUP_URI_KEY);
+      return true;
+    } catch {
+      return false;
+    }
+  });
 }
 
 /**
@@ -258,11 +271,13 @@ export async function loadHintVotes(): Promise<HintVotes> {
   return (await loadHintVotesDetailed()).votes;
 }
 
-export async function saveHintVotes(votes: HintVotes): Promise<boolean> {
-  try {
-    await AsyncStorage.setItem(HINT_VOTES_KEY, JSON.stringify(votes));
-    return true;
-  } catch {
-    return false;
-  }
+export function saveHintVotes(votes: HintVotes): Promise<boolean> {
+  return serializeStorageWrite(HINT_VOTES_KEY, async () => {
+    try {
+      await AsyncStorage.setItem(HINT_VOTES_KEY, JSON.stringify(votes));
+      return true;
+    } catch {
+      return false;
+    }
+  });
 }

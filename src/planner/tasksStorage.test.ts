@@ -10,7 +10,12 @@ vi.mock('@react-native-async-storage/async-storage', () => ({ default: storageMo
 
 import { serializeTaskStore, type TaskStore } from './tasks';
 import {
+  TASKS_BACKUP_KEY,
+  TASKS_CORRUPT_KEY,
+  TASKS_DIVERGENT_KEY,
   TASKS_KEY,
+  TASKS_REPAIRED_KEY,
+  encodeTaskStorePayload,
   loadTaskStore,
   loadTaskStoreDetailed,
   saveTaskStore,
@@ -33,6 +38,11 @@ const sampleStore: TaskStore = {
   nextId: 3,
 };
 
+const otherStore: TaskStore = {
+  tasks: [...sampleStore.tasks, { ...sampleStore.tasks[0]!, id: 3, title: 'تمرین اضافه' }],
+  nextId: 4,
+};
+
 beforeEach(() => {
   store.clear();
   vi.clearAllMocks();
@@ -46,89 +56,123 @@ beforeEach(() => {
 });
 
 describe('loadTaskStoreDetailed', () => {
-  it('reports a missing key as a legitimate empty store', async () => {
+  it('reports a missing store as a legitimate empty store', async () => {
     const loaded = await loadTaskStoreDetailed();
-    expect(loaded).toEqual({
-      store: { tasks: [], nextId: 1 },
-      status: 'missing',
-      corrupt: false,
-      readFailed: false,
-      error: null,
-    });
+    expect(loaded.status).toBe('missing');
+    expect(loaded.store).toEqual({ tasks: [], nextId: 1 });
+    expect(loaded.corrupt).toBe(false);
+    expect(loaded.readFailed).toBe(false);
     expect(await loadTaskStore()).toEqual({ tasks: [], nextId: 1 });
   });
 
-  it('loads a stored task store', async () => {
+  it('loads legacy unchecksummed stored task data', async () => {
     store.set(TASKS_KEY, serializeTaskStore(sampleStore));
     const loaded = await loadTaskStoreDetailed();
-    expect(loaded).toEqual({
-      store: sampleStore,
-      status: 'ok',
-      corrupt: false,
-      readFailed: false,
-      error: null,
-    });
+    expect(loaded.status).toBe('ok');
+    expect(loaded.store).toEqual(sampleStore);
+    expect(loaded.source).toBe('primary');
   });
 
-  it('reports corrupt JSON instead of a silent empty store', async () => {
+  it('recovers from the backup slot when the primary is corrupt and quarantines the corrupt copy', async () => {
     store.set(TASKS_KEY, 'not json {{');
+    store.set(TASKS_BACKUP_KEY, encodeTaskStorePayload(sampleStore, 5));
     const loaded = await loadTaskStoreDetailed();
-    expect(loaded).toEqual({
-      store: { tasks: [], nextId: 1 },
-      status: 'corrupt',
-      corrupt: true,
-      readFailed: false,
-      error: null,
-    });
-    // The plain loader keeps its legacy empty-store result.
-    expect(await loadTaskStore()).toEqual({ tasks: [], nextId: 1 });
+    expect(loaded.status).toBe('ok');
+    expect(loaded.recoveredFromBackup).toBe(true);
+    expect(loaded.store).toEqual(sampleStore);
+    expect(store.get(TASKS_CORRUPT_KEY)).toBe('not json {{');
+
+    await expect(saveTaskStore(loaded.store)).resolves.toBe(true);
+    expect(await loadTaskStore()).toEqual(sampleStore);
   });
 
-  it('reports a stored value with the wrong shape as corrupt', async () => {
+  it('rejects a checksummed payload whose contents were altered', async () => {
+    const encoded = encodeTaskStorePayload(sampleStore, 7);
+    const tampered = encoded.replace('مرور فصل دوم', 'عنوان دست‌کاری‌شده');
+    store.set(TASKS_KEY, tampered);
+    store.set(TASKS_BACKUP_KEY, encoded);
+    const loaded = await loadTaskStoreDetailed();
+    expect(loaded.status).toBe('ok');
+    expect(loaded.primaryCorrupt).toBe(true);
+    expect(loaded.store).toEqual(sampleStore);
+  });
+
+  it('reports corrupt when no slot is usable and read-failed when storage cannot be read', async () => {
     store.set(TASKS_KEY, '{"tasks": 42}');
-    const loaded = await loadTaskStoreDetailed();
-    expect(loaded.status).toBe('corrupt');
-    expect(loaded.corrupt).toBe(true);
-    expect(loaded.store).toEqual({ tasks: [], nextId: 1 });
+    store.set(TASKS_BACKUP_KEY, 'bad');
+    const corrupt = await loadTaskStoreDetailed();
+    expect(corrupt.status).toBe('corrupt');
+    expect(corrupt.corrupt).toBe(true);
+
+    storageMocks.getItem.mockRejectedValue(new Error('storage unavailable'));
+    const failed = await loadTaskStoreDetailed();
+    expect(failed.status).toBe('read-failed');
+    expect(failed.readFailed).toBe(true);
+    expect(failed.error).toBe('storage unavailable');
+    expect(await loadTaskStore()).toEqual({ tasks: [], nextId: 1 });
   });
 
-  it('reports a read failure instead of a silent empty store', async () => {
-    storageMocks.getItem.mockRejectedValue(new Error('storage unavailable'));
-    const loaded = await loadTaskStoreDetailed();
-    expect(loaded).toEqual({
-      store: { tasks: [], nextId: 1 },
-      status: 'read-failed',
-      corrupt: false,
-      readFailed: true,
-      error: 'storage unavailable',
+  it('quarantines raw JSON of a repaired store whose malformed entries were dropped', async () => {
+    const raw = JSON.stringify({
+      tasks: [...sampleStore.tasks, { id: -1, title: '' }],
+      nextId: 4,
     });
-    expect(await loadTaskStore()).toEqual({ tasks: [], nextId: 1 });
+    store.set(TASKS_KEY, raw);
+    const loaded = await loadTaskStoreDetailed();
+    expect(loaded.repaired).toBe(true);
+    expect(store.get(TASKS_REPAIRED_KEY)).toBe(raw);
+  });
+
+  it('preserves a divergent same-generation slot before later saves overwrite it', async () => {
+    store.set(TASKS_KEY, encodeTaskStorePayload(sampleStore, 9));
+    store.set(TASKS_BACKUP_KEY, encodeTaskStorePayload(otherStore, 9));
+    const loaded = await loadTaskStoreDetailed();
+    expect(loaded.slotsDisagree).toBe(true);
+    expect(store.get(TASKS_DIVERGENT_KEY)).toBeDefined();
   });
 });
 
 describe('saveTaskStore', () => {
-  it('stores the task store and reports success', async () => {
+  it('writes both slots with a checksum and reports success', async () => {
     await expect(saveTaskStore(sampleStore)).resolves.toBe(true);
-    expect(store.get(TASKS_KEY)).toBe(serializeTaskStore(sampleStore));
+    expect(store.get(TASKS_KEY)).toBeDefined();
+    expect(store.get(TASKS_BACKUP_KEY)).toBeDefined();
+    expect(JSON.parse(store.get(TASKS_KEY) as string).tasks).toEqual(sampleStore.tasks);
     expect(await loadTaskStore()).toEqual(sampleStore);
   });
 
-  it('reports a failed write as false', async () => {
-    storageMocks.setItem.mockRejectedValue(new Error('disk full'));
-    await expect(saveTaskStore(sampleStore)).resolves.toBe(false);
-    expect(store.has(TASKS_KEY)).toBe(false);
-  });
-
-  it('detailed save reports the write failure message', async () => {
-    storageMocks.setItem.mockRejectedValue(new Error('disk full'));
-    await expect(saveTaskStoreDetailed(sampleStore)).resolves.toEqual({
-      ok: false,
-      error: 'disk full',
+  it('returns false when only one slot can be written', async () => {
+    storageMocks.setItem.mockImplementation(async (key, value) => {
+      if (key === TASKS_KEY) throw new Error('disk full');
+      store.set(key, value);
     });
+    const result = await saveTaskStoreDetailed(sampleStore);
+    expect(result.ok).toBe(false);
+    expect(result.backupWritten).toBe(true);
+    expect(result.error).toBe('disk full');
   });
 
-  it('detailed save reports success', async () => {
-    await expect(saveTaskStoreDetailed(sampleStore)).resolves.toEqual({ ok: true, error: null });
+  it('refuses to overwrite an unreadable slot', async () => {
+    store.set(TASKS_KEY, 'original');
+    storageMocks.getItem.mockImplementation(async (key) => {
+      if (key === TASKS_KEY) throw new Error('cursor too big');
+      return store.get(key) ?? null;
+    });
+    const result = await saveTaskStoreDetailed(sampleStore);
+    expect(result.ok).toBe(false);
+    expect(result.primaryWritten).toBe(false);
+    expect(store.get(TASKS_KEY)).toBe('original');
+  });
+
+  it('refuses to overwrite a corrupt slot whose quarantine write fails', async () => {
+    store.set(TASKS_KEY, 'corrupt-original');
+    storageMocks.setItem.mockImplementation(async (key, value) => {
+      if (key === TASKS_CORRUPT_KEY) throw new Error('disk full');
+      store.set(key, value);
+    });
+    const result = await saveTaskStoreDetailed(sampleStore);
+    expect(result.ok).toBe(false);
+    expect(store.get(TASKS_KEY)).toBe('corrupt-original');
   });
 
   it('serializes overlapping saves so an older snapshot cannot overwrite a newer one', async () => {
@@ -136,21 +180,19 @@ describe('saveTaskStore', () => {
     const firstWrite = new Promise<void>((resolve) => {
       releaseFirst = resolve;
     });
-    const writes: string[] = [];
+    let firstSeen = false;
     storageMocks.setItem.mockImplementation(async (key, value) => {
-      if (writes.length === 0) await firstWrite;
-      writes.push(value);
+      if (!firstSeen) {
+        firstSeen = true;
+        await firstWrite;
+      }
       store.set(key, value);
     });
     const newerStore: TaskStore = { tasks: [], nextId: 99 };
     const first = saveTaskStoreDetailed(sampleStore);
     const second = saveTaskStoreDetailed(newerStore);
     releaseFirst();
-    await expect(Promise.all([first, second])).resolves.toEqual([
-      { ok: true, error: null },
-      { ok: true, error: null },
-    ]);
-    expect(writes).toEqual([serializeTaskStore(sampleStore), serializeTaskStore(newerStore)]);
-    expect(store.get(TASKS_KEY)).toBe(serializeTaskStore(newerStore));
+    await Promise.all([first, second]);
+    expect((await loadTaskStore()).nextId).toBe(99);
   });
 });

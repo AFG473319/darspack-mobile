@@ -13,7 +13,14 @@ import { StyleSheet, Text, TextInput, View } from 'react-native';
 import type { MeasurableTarget } from './keyboard';
 import { ALLOWED_KINDS } from '../core/types';
 import type { FileKind } from '../core/types';
-import { parseChapterLesson, parseTags } from '../library/classify';
+import { classifyLimitIssueMessage, parseChapterLesson, parseTags } from '../library/classify';
+import {
+  MAX_CATALOG_FIELD_CHARS,
+  MAX_CATALOG_NAME_CHARS,
+  MAX_CATALOG_NOTE_CHARS,
+  MAX_CATALOG_TAG_CHARS,
+  MAX_CATALOG_TAGS,
+} from '../library/catalog';
 import type { ClassifyValues } from '../library/classify';
 import { Chip } from './controls';
 import { FocusBar } from './motion';
@@ -64,6 +71,7 @@ export function ClassifyForm({ values, onChange, subjects, showName, showSchoolY
           <TextInput
             value={values.name}
             onChangeText={(text) => patch({ name: text })}
+            maxLength={MAX_CATALOG_NAME_CHARS}
             onFocus={handleFieldFocus('name')}
             onBlur={() => setFocus(null)}
             style={styles.input}
@@ -77,6 +85,7 @@ export function ClassifyForm({ values, onChange, subjects, showName, showSchoolY
         <Text style={styles.label}>درس</Text>
         <TextInput
           value={subjectText}
+          maxLength={MAX_CATALOG_FIELD_CHARS}
           onChangeText={(text) => {
             setSubjectText(text);
             patch({ subject: text.trim() ? text.trim() : null });
@@ -175,6 +184,7 @@ export function ClassifyForm({ values, onChange, subjects, showName, showSchoolY
             setTagsText(text);
             patch({ tags: parseTags(text) });
           }}
+          maxLength={MAX_CATALOG_TAGS * (MAX_CATALOG_TAG_CHARS + 2)}
           placeholder="با ویرگول جدا کنید"
           placeholderTextColor={theme.faint}
           onFocus={handleFieldFocus('tags')}
@@ -183,6 +193,13 @@ export function ClassifyForm({ values, onChange, subjects, showName, showSchoolY
           returnKeyType="done"
         />
         <FocusBar active={focus === 'tags'} />
+        {values.tags.length > MAX_CATALOG_TAGS || values.tags.some((tag) => tag.length > MAX_CATALOG_TAG_CHARS) ? (
+          <Text style={styles.limitWarning}>
+            {values.tags.length > MAX_CATALOG_TAGS
+              ? classifyLimitIssueMessage('tagsCount')
+              : classifyLimitIssueMessage('tagLength')}
+          </Text>
+        ) : null}
       </View>
 
       <View style={styles.field}>
@@ -190,6 +207,7 @@ export function ClassifyForm({ values, onChange, subjects, showName, showSchoolY
         <TextInput
           value={values.note}
           onChangeText={(text) => patch({ note: text })}
+          maxLength={MAX_CATALOG_NOTE_CHARS}
           placeholder="یادداشت (اختیاری)"
           placeholderTextColor={theme.faint}
           onFocus={handleFieldFocus('note')}
@@ -205,6 +223,7 @@ export function ClassifyForm({ values, onChange, subjects, showName, showSchoolY
           <Text style={styles.label}>سال تحصیلی</Text>
           <TextInput
             value={yearText}
+            maxLength={MAX_CATALOG_FIELD_CHARS}
             onChangeText={(text) => {
               setYearText(text);
               patch({ schoolYear: text.trim() ? text.trim() : null });
@@ -271,6 +290,14 @@ function createStyles(theme: ThemeTokens) {
     },
     centerInput: {
       textAlign: 'center',
+    },
+    limitWarning: {
+      color: theme.accent,
+      fontFamily: theme.font.regular,
+      fontSize: 12,
+      lineHeight: 20,
+      textAlign: 'right',
+      marginTop: theme.spacing.sm,
     },
     noteInput: {
       minHeight: 76,

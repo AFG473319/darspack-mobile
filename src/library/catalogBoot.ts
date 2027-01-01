@@ -74,6 +74,31 @@ export function parseSweepHold(text: string | null | undefined): SweepHold | nul
 }
 
 /**
+ * Hold reasons where the loaded catalog may not describe every stored
+ * file: files the current catalog does not reference may belong to
+ * records in another copy or a dropped entry. For these, deleting
+ * unreferenced files outright is never offered without a separate
+ * explicit warning, and moving them to holding is the safe default.
+ */
+export function isIncompleteCatalogHoldReason(reason: SweepHoldReason | null): boolean {
+  switch (reason) {
+    case 'corrupt-load':
+    case 'read-failed-load':
+    case 'slots-disagree':
+    case 'recovered-backup':
+    case 'repaired-load':
+    case 'missing-with-leftovers':
+    case 'library-root-unreadable':
+    case 'unknown':
+      return true;
+    case 'fresh-start':
+    case 'blocker-restore':
+    default:
+      return false;
+  }
+}
+
+/**
  * Load the persisted sweep hold without throwing. A failed read is
  * reported as an unknown hold rather than as no hold, so a storage
  * problem can never silently re-enable sweeping.
@@ -155,12 +180,17 @@ export function evaluateCatalogLoad(input: CatalogLoadEvaluationInput): CatalogL
   if (input.missingHasLeftovers) holdReasons.push('missing-with-leftovers');
   if (!input.rootReliable) holdReasons.push('library-root-unreadable');
 
+  const unpreservedDivergence =
+    (loaded.slotsDisagree && loaded.divergentPreserved === false) ||
+    (loaded.repaired && loaded.repairedPreserved === false);
+
   const blocked =
     loaded.status === 'corrupt' ||
     loaded.status === 'read-failed' ||
     (loaded.source === 'none' && loaded.status !== 'missing') ||
     input.missingHasLeftovers ||
     (loaded.status === 'missing' && !input.chatRefsReliable) ||
+    unpreservedDivergence ||
     !input.rootReliable;
 
   const sweepSafeIgnoringHold =

@@ -13,8 +13,22 @@ import { createContext, useContext, useEffect, useMemo, useState } from 'react';
 import type { JSX, ReactNode } from 'react';
 import { useColorScheme } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import { serializeStorageWrite } from '../core/storageQueue';
 import { PALETTES, paletteNameFor } from './theme';
 import type { PaletteName, ThemeFamily, ThemeTokens } from './theme';
+
+let themeStorageErrorListener: ((message: string) => void) | null = null;
+
+/** Register the app-level listener notified when a theme setting fails to persist. */
+export function setThemeStorageErrorListener(listener: ((message: string) => void) | null): void {
+  themeStorageErrorListener = listener;
+}
+
+function writeThemeKey(key: string, value: string): Promise<void> {
+  return serializeStorageWrite(key, () => AsyncStorage.setItem(key, value)).catch(() => {
+    themeStorageErrorListener?.('theme setting could not be saved');
+  });
+}
 
 export type ThemeScheme = 'dark' | 'light';
 
@@ -101,15 +115,15 @@ export function ThemeProvider({ children }: { children: ReactNode }): JSX.Elemen
       theme: PALETTES[paletteName] ?? PALETTES.dark,
       setFamily: (next: ThemeFamily) => {
         setFamilyState(next);
-        AsyncStorage.setItem(FAMILY_KEY, next).catch(() => undefined);
+        void writeThemeKey(FAMILY_KEY, next);
       },
       setScheme: (next: ThemeScheme) => {
         setSchemeState(next);
-        AsyncStorage.setItem(SCHEME_KEY, next).catch(() => undefined);
+        void writeThemeKey(SCHEME_KEY, next);
       },
       setFollowSystem: (next: boolean) => {
         setFollowState(next);
-        AsyncStorage.setItem(FOLLOW_KEY, next ? '1' : '0').catch(() => undefined);
+        void writeThemeKey(FOLLOW_KEY, next ? '1' : '0');
       },
     };
   }, [family, scheme, followSystem, systemScheme]);

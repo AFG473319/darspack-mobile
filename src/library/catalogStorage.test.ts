@@ -11,10 +11,14 @@ vi.mock('@react-native-async-storage/async-storage', () => ({ default: storageMo
 import { parseCatalog, serializeCatalog, type Catalog } from './catalog';
 import {
   CATALOG_BACKUP_CORRUPT_KEY,
+  CATALOG_BACKUP_DIVERGENT_KEY,
   CATALOG_BACKUP_KEY,
   CATALOG_CORRUPT_KEY,
+  CATALOG_DIVERGENT_KEY,
   CATALOG_KEY,
+  CATALOG_REPAIRED_KEY,
   MAX_CATALOG_PAYLOAD_CHARS,
+  MAX_CATALOG_WRITE_CHARS,
   clearCatalogWriteProtection,
   loadCatalog,
   loadCatalogDetailed,
@@ -95,6 +99,7 @@ function generationOf(text: string | undefined): number {
 beforeEach(() => {
   store.clear();
   vi.clearAllMocks();
+  clearCatalogWriteProtection();
   storageMocks.getItem.mockImplementation(async (key) => store.get(key) ?? null);
   storageMocks.setItem.mockImplementation(async (key, value) => {
     store.set(key, value);
@@ -717,5 +722,86 @@ describe('saveCatalog', () => {
     expect(loaded.catalog).toEqual(sampleCatalog);
     expect(loaded.primaryCorrupt).toBe(true);
     expect(loaded.recoveredFromBackup).toBe(true);
+  });
+});
+
+describe('quarantine history and pre-overwrite preservation', () => {
+  it('archives an earlier distinct quarantined copy instead of destroying it', async () => {
+    store.set(CATALOG_CORRUPT_KEY, 'first corrupt payload');
+    store.set(CATALOG_KEY, 'second corrupt payload');
+    store.set(CATALOG_BACKUP_KEY, serializeCatalog(sampleCatalog));
+    const loaded = await loadCatalogDetailed();
+    expect(loaded.primaryPreserved).toBe(true);
+    expect(store.get(CATALOG_CORRUPT_KEY)).toBe('second corrupt payload');
+    const archiveKeys = [...store.keys()].filter((key) =>
+      key.startsWith(`${CATALOG_CORRUPT_KEY}.archive.`) && !key.endsWith('archiveIndex'),
+    );
+    expect(archiveKeys).toHaveLength(1);
+    expect(store.get(archiveKeys[0] as string)).toBe('first corrupt payload');
+  });
+
+  it('preserves the divergent slot before any later save can overwrite it', async () => {
+    const primaryText = tagged(sampleCatalog, 200);
+    const backupText = tagged(otherCatalog, 200);
+    store.set(CATALOG_KEY, primaryText);
+    store.set(CATALOG_BACKUP_KEY, backupText);
+    const loaded = await loadCatalogDetailed();
+    expect(loaded.slotsDisagree).toBe(true);
+    expect(loaded.divergentPreserved).toBe(true);
+    expect(store.get(CATALOG_BACKUP_DIVERGENT_KEY)).toBe(backupText);
+    expect(store.get(CATALOG_KEY)).toBe(primaryText);
+    expect(store.get(CATALOG_BACKUP_KEY)).toBe(backupText);
+  });
+
+  it('blocks saves when the divergent slot cannot be preserved until explicitly cleared', async () => {
+    store.set(CATALOG_KEY, tagged(sampleCatalog, 200));
+    store.set(CATALOG_BACKUP_KEY, tagged(otherCatalog, 200));
+    storageMocks.setItem.mockImplementation(async (key, value) => {
+      if (key === CATALOG_BACKUP_DIVERGENT_KEY) throw new Error('quarantine full');
+      store.set(key, value);
+    });
+    const loaded = await loadCatalogDetailed();
+    expect(loaded.divergentPreserved).toBe(false);
+    await expect(saveCatalog(sampleCatalog)).rejects.toThrow('divergent catalog slot');
+    expect(store.get(CATALOG_BACKUP_KEY)).toBe(tagged(otherCatalog, 200));
+
+    clearCatalogWriteProtection();
+    storageMocks.setItem.mockImplementation(async (key, value) => {
+      store.set(key, value);
+    });
+    await expect(saveCatalog(sampleCatalog)).resolves.toBeUndefined();
+  });
+
+  it('preserves the raw pre-repair payload before later saves rewrite the repaired form', async () => {
+    const rawWithDropped = JSON.stringify({
+      files: [...sampleCatalog.files, { id: 0, name: '' }],
+      nextId: 4,
+    });
+    store.set(CATALOG_KEY, rawWithDropped);
+    const loaded = await loadCatalogDetailed();
+    expect(loaded.repaired).toBe(true);
+    expect(loaded.repairedPreserved).toBe(true);
+    expect(store.get(CATALOG_REPAIRED_KEY)).toBe(rawWithDropped);
+  });
+
+  it('refuses a save above the write ceiling while still loading legacy larger payloads', async () => {
+    expect(MAX_CATALOG_WRITE_CHARS).toBeLessThan(MAX_CATALOG_PAYLOAD_CHARS);
+    const files = Array.from({ length: 400 }, (_, i) => ({
+      id: i + 1,
+      name: `file-${i + 1}.pdf`,
+      originalName: `file-${i + 1}.pdf`,
+      subject: null,
+      chapter: null,
+      lesson: null,
+      kind: null,
+      size: 1,
+      available: true,
+      note: `${i}-${'n'.repeat(4090)}`,
+    }));
+    const oversizedForWrite: Catalog = { files, nextId: 401 };
+    const result = await saveCatalogDetailed(oversizedForWrite);
+    expect(result.ok).toBe(false);
+    expect(result.error).toContain('size limit');
+    expect(store.has(CATALOG_KEY)).toBe(false);
   });
 });

@@ -667,6 +667,8 @@ export interface BackupRangeReader {
    * size of 0 for non-empty files. Consulted only when `size` is 0.
    */
   probeSize?: () => Promise<number>;
+  /** Release any underlying file handle held open by the reader. */
+  close?: () => void;
 }
 
 /** A range reader over bytes already in memory. */
@@ -741,6 +743,8 @@ export interface OpenBackup {
     sink: BackupChunkSink,
     token?: BackupCancelToken,
   ): Promise<number | null>;
+  /** Close the underlying range reader's file handle (safe to call more than once). */
+  close?: () => void;
 }
 
 async function readExactly(
@@ -1279,6 +1283,7 @@ export async function openBackup(
     droppedTasks,
     manifest,
     entries,
+    close: () => reader.close?.(),
     extractEntry: (info, sink, token) =>
       extractEntryToSink(reader, info, sink, withToken(token)),
     extractStoredFile: async (storedName, sink, token) => {

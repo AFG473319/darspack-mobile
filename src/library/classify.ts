@@ -13,6 +13,13 @@ import { DEFAULT_SUBJECTS, suggestFromFilename } from '../core/suggest';
 import type { HintVotes, LearnedHint } from '../core/suggest';
 import type { FileKind, LibraryFile } from '../core/types';
 import { stemOf } from './filenames';
+import {
+  MAX_CATALOG_FIELD_CHARS,
+  MAX_CATALOG_NAME_CHARS,
+  MAX_CATALOG_NOTE_CHARS,
+  MAX_CATALOG_TAG_CHARS,
+  MAX_CATALOG_TAGS,
+} from './catalog';
 
 export interface ClassifyValues {
   subject: string | null;
@@ -166,4 +173,43 @@ export function parseTags(text: string): string[] {
     out.push(tag);
   }
   return out;
+}
+
+/** Field-level limits matching catalog coercion, checked before a draft is committed. */
+export type ClassifyLimitIssue =
+  | 'name'
+  | 'subject'
+  | 'schoolYear'
+  | 'note'
+  | 'tagsCount'
+  | 'tagLength';
+
+/** Returns the first field limit `values` would exceed on catalog save, or null. */
+export function classifyLimitIssue(
+  values: Pick<ClassifyValues, 'name' | 'subject' | 'schoolYear' | 'note' | 'tags'>,
+): ClassifyLimitIssue | null {
+  if ((values.name ?? '').length > MAX_CATALOG_NAME_CHARS) return 'name';
+  if (values.subject && values.subject.length > MAX_CATALOG_FIELD_CHARS) return 'subject';
+  if (values.schoolYear && values.schoolYear.length > MAX_CATALOG_FIELD_CHARS) return 'schoolYear';
+  if ((values.note ?? '').length > MAX_CATALOG_NOTE_CHARS) return 'note';
+  if (values.tags.length > MAX_CATALOG_TAGS) return 'tagsCount';
+  if (values.tags.some((tag) => tag.length > MAX_CATALOG_TAG_CHARS)) return 'tagLength';
+  return null;
+}
+
+export function classifyLimitIssueMessage(issue: ClassifyLimitIssue): string {
+  switch (issue) {
+    case 'name':
+      return `نام فایل نمی‌تواند بیشتر از ${MAX_CATALOG_NAME_CHARS} نویسه باشد.`;
+    case 'subject':
+      return `نام درس نمی‌تواند بیشتر از ${MAX_CATALOG_FIELD_CHARS} نویسه باشد.`;
+    case 'schoolYear':
+      return `سال تحصیلی نمی‌تواند بیشتر از ${MAX_CATALOG_FIELD_CHARS} نویسه باشد.`;
+    case 'note':
+      return `یادداشت نمی‌تواند بیشتر از ${MAX_CATALOG_NOTE_CHARS} نویسه باشد؛ متن طولانی‌تر ذخیره نمی‌شود.`;
+    case 'tagsCount':
+      return `هر فایل حداکثر ${MAX_CATALOG_TAGS} برچسب می‌تواند داشته باشد؛ تعداد برچسب‌ها را کم کنید.`;
+    case 'tagLength':
+      return `هر برچسب نمی‌تواند بیشتر از ${MAX_CATALOG_TAG_CHARS} نویسه باشد.`;
+  }
 }

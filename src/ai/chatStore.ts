@@ -17,6 +17,7 @@
  * and sync PINs are never written anywhere.
  */
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import { quarantineText } from '../core/storageQuarantine';
 import {
   AI_ACCESS_TIERS,
   cleanSingleLineField,
@@ -31,6 +32,9 @@ const CHAT_KEY_PREFIX = 'darspack.aiChat.v2.';
 const CORRUPT_CHATS_KEY = 'darspack.aiChats.corrupt.v2';
 const CHAT_FORMAT_VERSION = 2;
 export const MAX_MESSAGES_PER_CHAT = 400;
+/** Refuse to write a single chat value larger than the Android CursorWindow budget. */
+export const MAX_CHAT_SAVE_CHARS = 1_000_000;
+const CHAT_REPAIRED_KEY = 'darspack.aiChats.repaired.v2';
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -316,10 +320,25 @@ async function removeKeyBestEffort(key: string): Promise<boolean> {
   }
 }
 
-/** Preserve an unreadable raw value under a single quarantine key. */
+/** Preserve an unreadable raw value in quarantine, archiving any earlier copy. */
 async function quarantineRaw(raw: string): Promise<boolean> {
+  return (await quarantineText(raw, CORRUPT_CHATS_KEY)) !== 'failed';
+}
+
+/**
+ * Snapshot a stored chat's raw pre-repair form under a unique key
+ * before a settled (rewritten) version overwrites it. Returns false
+ * when the snapshot could not be stored.
+ */
+export async function preserveRawChatSnapshot(chat: AiChat): Promise<boolean> {
+  let raw: string;
   try {
-    await AsyncStorage.setItem(CORRUPT_CHATS_KEY, raw);
+    raw = JSON.stringify(chat);
+  } catch {
+    return false;
+  }
+  try {
+    await AsyncStorage.setItem(`${CHAT_REPAIRED_KEY}.${Date.now().toString(36)}.${Math.floor(Math.random() * 1e6).toString(36)}`, raw);
     return true;
   } catch {
     return false;
@@ -450,6 +469,8 @@ export async function loadAiChatsDetailed(): Promise<AiChatLoadResult> {
     if (!existing || chat.updatedAt > existing.updatedAt) byId.set(chat.id, chat);
   };
 
+  let staleIndexIds = 0;
+  let preservationFailed = false;
   const loadEntries = async (ids: readonly string[]): Promise<void> => {
     if (ids.length === 0) return;
     let pairs: Awaited<ReturnType<typeof AsyncStorage.multiGet>>;
@@ -461,14 +482,42 @@ export async function loadAiChatsDetailed(): Promise<AiChatLoadResult> {
     }
     for (let i = 0; i < pairs.length; i += 1) {
       const expectedId = ids[i] ?? chatIdFromKey(pairs[i]?.[0] ?? '');
+      const rawText = pairs[i]?.[1] ?? null;
       if (!expectedId) {
         corrupt = true;
         continue;
       }
-      const chat = parseStoredChat(pairs[i]?.[1] ?? null, expectedId);
+      if (rawText === null) {
+        // A missing per-chat key for an index entry is a stale index
+        // reference (for example after an interrupted delete), not a
+        // corrupt chat. Drop it from the rebuilt index instead of
+        // reporting permanent corruption.
+        staleIndexIds += 1;
+        continue;
+      }
+      const chat = parseStoredChat(rawText, expectedId);
       if (!chat) {
         corrupt = true;
+        if (!(await quarantineRaw(rawText))) preservationFailed = true;
         continue;
+      }
+      let rawMessages: unknown;
+      try {
+        rawMessages = (JSON.parse(rawText) as { messages?: unknown }).messages;
+      } catch {
+        rawMessages = null;
+      }
+      if (Array.isArray(rawMessages) && rawMessages.length !== chat.messages.length) {
+        // History was trimmed or malformed messages were skipped on
+        // parse; keep the untouched original before any rewrite saves
+        // the shorter form over this key.
+        try {
+          if ((await quarantineText(rawText, CHAT_REPAIRED_KEY)) === 'failed') {
+            preservationFailed = true;
+          }
+        } catch {
+          preservationFailed = true;
+        }
       }
       mergeChat(chat);
     }
@@ -481,7 +530,7 @@ export async function loadAiChatsDetailed(): Promise<AiChatLoadResult> {
     if (!parsedIndex) {
       indexInvalid = true;
       corrupt = true;
-      await quarantineRaw(indexText);
+      if (!(await quarantineRaw(indexText))) preservationFailed = true;
     } else {
       indexEntries = parsedIndex.entries;
       if (parsedIndex.corrupt) corrupt = true;
@@ -526,7 +575,10 @@ export async function loadAiChatsDetailed(): Promise<AiChatLoadResult> {
 
   const chats = [...byId.values()].sort((a, b) => b.updatedAt - a.updatedAt);
 
-  if (readErrors.length > 0) {
+  if (readErrors.length > 0 || preservationFailed) {
+    if (preservationFailed) {
+      readErrors.push('unreadable chat data could not be preserved before recovery');
+    }
     return loadErrorResult(chats, readErrors, corrupt, recovered);
   }
 
@@ -545,7 +597,7 @@ export async function loadAiChatsDetailed(): Promise<AiChatLoadResult> {
       rewrote = false;
     }
     if (rewrote && legacyReadable) migrated = true;
-  } else if (orphanIds.length > 0) {
+  } else if (orphanIds.length > 0 || staleIndexIds > 0) {
     try {
       await enqueueWrite(() => writeIndexForChats(chats));
     } catch {
@@ -612,10 +664,12 @@ export async function saveAiChats(chats: readonly AiChat[]): Promise<boolean> {
 async function saveAiChatNow(chat: AiChat): Promise<boolean> {
   const clean = cleanChatForSave(chat);
   if (!clean) return false;
+  const serialized = JSON.stringify(clean);
+  if (serialized.length > MAX_CHAT_SAVE_CHARS) return false;
   const entries = await readIndexEntriesForWrite();
   if (!entries) return false;
   try {
-    await AsyncStorage.setItem(chatKey(clean.id), JSON.stringify(clean));
+    await AsyncStorage.setItem(chatKey(clean.id), serialized);
   } catch {
     return false;
   }

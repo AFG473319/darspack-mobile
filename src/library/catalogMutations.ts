@@ -237,7 +237,7 @@ export function createCatalogStore(options: CatalogStoreOptions): CatalogStore {
       scheduleSave();
       await saveChain;
     }
-    return !saveFailedPending && !saveDirty;
+    return !saveFailedPending && !saveDirty && !saveDeferred;
   };
 
   const apply = (next: Catalog, persist = true): Catalog => {
@@ -255,8 +255,12 @@ export function createCatalogStore(options: CatalogStoreOptions): CatalogStore {
         // One broken observer must not stop the rest or the commit.
       }
     }
-    if (persist) scheduleSave();
-    else saveDeferred = true;
+    if (persist) {
+      saveDeferred = false;
+      scheduleSave();
+    } else {
+      saveDeferred = true;
+    }
     return current;
   };
 
@@ -299,10 +303,14 @@ export function createCatalogStore(options: CatalogStoreOptions): CatalogStore {
         catalog.files.length === current.files.length &&
         catalog.files.every((file, i) => file === current.files[i])
       ) {
+        if (replaceOptions?.persist !== false && saveDeferred) scheduleSave();
         return current;
       }
       const next = normalizeCatalog(catalog, current.nextId);
-      if (serializeCatalog(next) === serializeCatalog(current)) return current;
+      if (serializeCatalog(next) === serializeCatalog(current)) {
+        if (replaceOptions?.persist !== false && saveDeferred) scheduleSave();
+        return current;
+      }
       return apply(next, replaceOptions?.persist !== false);
     },
     update: (updater) => apply(updater(current)),

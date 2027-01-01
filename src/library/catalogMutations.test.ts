@@ -396,3 +396,55 @@ describe('createCatalogStore interleavings', () => {
     expect(store.reserveId()).toBe(5);
   });
 });
+
+describe('deferred save and pending retry accounting', () => {
+  it('retryPendingSave does not report a deferred boot replacement as saved', async () => {
+    const saved: Catalog[] = [];
+    const store = createCatalogStore({
+      initialCatalog: { files: [], nextId: 1 },
+      save: async (catalog) => {
+        saved.push(catalog);
+      },
+    });
+    store.replace({ files: [makeFile(1, 'a.pdf')], nextId: 2 }, { persist: false });
+    expect(store.isSavePending()).toBe(true);
+    expect(await store.retryPendingSave()).toBe(false);
+    expect(saved).toHaveLength(0);
+
+    expect(await store.saveNow()).toBe(true);
+    expect(saved).toHaveLength(1);
+    expect(store.isSavePending()).toBe(false);
+  });
+
+  it('an explicit persisting replace of identical contents still saves a deferred catalog', async () => {
+    const saved: Catalog[] = [];
+    const store = createCatalogStore({
+      initialCatalog: { files: [], nextId: 1 },
+      save: async (catalog) => {
+        saved.push(catalog);
+      },
+    });
+    const deferredCatalog = { files: [makeFile(1, 'a.pdf')], nextId: 2 };
+    store.replace(deferredCatalog, { persist: false });
+    store.replace(store.getSnapshot(), { persist: true });
+    await store.flush();
+    expect(saved).toHaveLength(1);
+  });
+
+  it('retryPendingSave retries a failed save without needing a new commit', async () => {
+    let fail = true;
+    const saved: Catalog[] = [];
+    const store = createCatalogStore({
+      initialCatalog: { files: [], nextId: 1 },
+      save: async (catalog) => {
+        if (fail) throw new Error('disk full');
+        saved.push(catalog);
+      },
+    });
+    store.update((c) => ({ ...c, nextId: c.nextId + 1 }));
+    await expect(store.flush()).rejects.toThrow('disk full');
+    fail = false;
+    expect(await store.retryPendingSave()).toBe(true);
+    expect(store.isSavePending()).toBe(false);
+  });
+});

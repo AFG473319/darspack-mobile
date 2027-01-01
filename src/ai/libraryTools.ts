@@ -126,7 +126,8 @@ export const MAX_MODEL_SUBJECT_CHARS = 200;
 export const MAX_MODEL_SCHOOL_YEAR_CHARS = 100;
 export const MAX_MODEL_NOTE_CHARS = 2000;
 export const MAX_MODEL_TAG_CHARS = 100;
-export const MAX_MODEL_TAGS = 50;
+// Matches MAX_CATALOG_TAGS so catalog normalization never trims a saved tag list further.
+export const MAX_MODEL_TAGS = 32;
 export const MAX_MODEL_TASK_TITLE_CHARS = 200;
 
 /**

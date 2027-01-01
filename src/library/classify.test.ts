@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import type { LibraryFile } from '../core/types';
-import {
+import { classifyLimitIssue,
   canonicalSubject,
   draftFromFile,
   parseChapterLesson,
@@ -101,5 +101,18 @@ describe('parseChapterLesson / parseTags', () => {
   it('splits tags on Latin and Persian commas, dedupes by match key', () => {
     expect(parseTags('تابع, ریاضی، تابع, ')).toEqual(['تابع', 'ریاضی']);
     expect(parseTags('')).toEqual([]);
+  });
+});
+
+describe('classifyLimitIssue', () => {
+  const base = { name: 'a.pdf', subject: 'ریاضی', schoolYear: '1403-1404', note: 'یادداشت', tags: ['تابع'] };
+  it('accepts values inside every cap and flags values above caps', () => {
+    expect(classifyLimitIssue(base)).toBeNull();
+    expect(classifyLimitIssue({ ...base, note: 'n'.repeat(4097) })).toBe('note');
+    expect(classifyLimitIssue({ ...base, tags: Array.from({ length: 33 }, (_, i) => `t${i}`) })).toBe('tagsCount');
+    expect(classifyLimitIssue({ ...base, tags: ['x'.repeat(129)] })).toBe('tagLength');
+    expect(classifyLimitIssue({ ...base, name: 'n'.repeat(1025) })).toBe('name');
+    expect(classifyLimitIssue({ ...base, subject: 's'.repeat(257) })).toBe('subject');
+    expect(classifyLimitIssue({ ...base, schoolYear: 'y'.repeat(257) })).toBe('schoolYear');
   });
 });

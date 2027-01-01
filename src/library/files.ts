@@ -470,6 +470,9 @@ export interface ChunkFileWriter {
 }
 
 const PARTIAL_SUFFIX = '.darspack-partial';
+/** Suffix for set-aside destination copies during a replace; never swept. */
+export const PARTIAL_BACKUP_MARKER = '.darspack-replaced';
+let backupNameCounter = 0;
 let partialCounter = 0;
 
 /**
@@ -484,6 +487,47 @@ function partialNameFor(name: string): string {
   const suffix = `${PARTIAL_SUFFIX}-${Date.now().toString(36)}-${partialCounter}`;
   const room = Math.max(0, MAX_FILE_NAME_BYTES - utf8ByteLength(suffix));
   return `${truncateToUtf8Bytes(name, room)}${suffix}`;
+}
+
+function replaceBackupNameFor(name: string): string {
+  backupNameCounter += 1;
+  const suffix = `${PARTIAL_BACKUP_MARKER}-${Date.now().toString(36)}-${backupNameCounter}`;
+  const room = Math.max(0, MAX_FILE_NAME_BYTES - utf8ByteLength(suffix));
+  return `${truncateToUtf8Bytes(name, room)}${suffix}`;
+}
+
+/**
+ * Move `source` onto `dest` without deleting `dest` first: try a
+ * direct move (overwriting where supported), and otherwise set
+ * `dest` aside under a non-swept backup name, move `source` in, and
+ * restore the set-aside copy if the second move fails.
+ */
+async function moveReplacingSafely(source: File, dest: File, dir: Directory): Promise<void> {
+  if (source.uri === dest.uri) return;
+  try {
+    await source.move(dest);
+    return;
+  } catch (directError) {
+    if (!dest.exists) throw directError;
+  }
+  let backup: File | null = null;
+  for (let attempt = 0; attempt < 100 && !backup; attempt += 1) {
+    const candidate = new File(dir, replaceBackupNameFor(dest.name));
+    if (!candidate.exists) backup = candidate;
+  }
+  if (!backup) throw new Error('could not allocate a backup name for replacement');
+  await dest.move(backup);
+  try {
+    await source.move(dest);
+  } catch (secondError) {
+    try {
+      await backup.move(dest);
+    } catch {
+      // The previous copy stays under its non-swept backup name.
+    }
+    throw secondError;
+  }
+  eraseQuiet(backup);
 }
 
 /**
@@ -505,7 +549,7 @@ async function publishPartialFile(tmp: File, dest: File, dir: Directory): Promis
     }
     let backup: File | null = null;
     for (let attempt = 0; attempt < 100 && !backup; attempt += 1) {
-      const candidate = new File(dir, partialNameFor(dest.name));
+      const candidate = new File(dir, replaceBackupNameFor(dest.name));
       if (!candidate.exists) backup = candidate;
     }
     if (!backup) {
@@ -809,6 +853,28 @@ export async function migrateLibrary(
       // settings on a root whose files were removed.
       libraryRootUri = newRootUri;
       for (const { src } of planned) eraseQuiet(src);
+      // Preserve anything left in the old root (unreferenced files,
+      // partials, set-aside backups and old holding items) by moving
+      // it into the new root's holding folder instead of stranding
+      // it on an unreachable root or deleting it. Best-effort after
+      // commit: the switch itself must never roll back here.
+      try {
+        const targetHolding = holdingDirFor(newRootUri);
+        for (const oldDir of [dirsFor(oldRootUri).library, dirsFor(oldRootUri).trash, holdingDirFor(oldRootUri)]) {
+          if (oldDir.uri === targetHolding.uri) continue;
+          let leftovers: Array<File | Directory>;
+          try {
+            leftovers = oldDir.list();
+          } catch {
+            continue;
+          }
+          for (const leftover of leftovers) {
+            if (leftover instanceof File) await moveIntoHolding(leftover, targetHolding);
+          }
+        }
+      } catch {
+        // Leftovers stay in the old root rather than failing a committed move.
+      }
     } finally {
       migratingLibrary = false;
       endLibraryFileOperation();
@@ -851,8 +917,7 @@ export async function moveRecordFile(file: LibraryFile, toTrash: boolean): Promi
     if (!source.exists) return;
     const dest = new File(targetDir, name);
     if (source.uri === dest.uri) return;
-    if (dest.exists) dest.delete();
-    await source.move(dest);
+    await moveReplacingSafely(source, dest, targetDir);
   } finally {
     endLibraryFileOperation();
   }
@@ -880,10 +945,17 @@ export async function reconcileLibraryFiles(
       const expectedExists = expectedFile.exists;
       const oppositeExists = oppositeFile.exists;
       if (expectedExists && oppositeExists) {
-        // Both folders hold a copy: the expected one stands and
-        // the opposite duplicate is removed explicitly, instead
-        // of lingering until a later sweep.
-        eraseQuiet(oppositeFile);
+        // Both folders hold a copy: only a hash-verified identical
+        // duplicate is deleted. A differing or unhashable copy is
+        // moved into the holding folder (never deleted) so unique
+        // bytes cannot be lost by folder reconciliation.
+        const expectedHash = await hashOf(expectedFile);
+        const oppositeHash = await hashOf(oppositeFile);
+        if (expectedHash && oppositeHash && expectedHash === oppositeHash) {
+          eraseQuiet(oppositeFile);
+        } else {
+          await moveIntoHolding(oppositeFile, holdingDir());
+        }
         results.push({ ...record, available: true });
         continue;
       }
@@ -1012,6 +1084,7 @@ export async function sweepOrphanedStoredFiles(
     for (const item of items) {
       if (isLibraryFileOperationActive() || token?.cancelled) return { removed, failed, kept };
       if (!(item instanceof File)) continue;
+      if (item.name.includes(PARTIAL_BACKUP_MARKER)) continue;
       if (referenced.has(item.name)) {
         kept += 1;
         continue;
@@ -1028,9 +1101,33 @@ export async function sweepOrphanedStoredFiles(
 }
 
 function holdingDir(): Directory {
-  return libraryRootUri
-    ? new Directory(new Directory(libraryRootUri), 'holding')
+  return holdingDirFor(libraryRootUri);
+}
+
+function holdingDirFor(rootUri: string | null): Directory {
+  return rootUri
+    ? new Directory(new Directory(rootUri), 'holding')
     : new Directory(Paths.document, 'darspack', 'holding');
+}
+
+/**
+ * Move a file into a holding directory under a free name without
+ * ever deleting either the source on failure or an existing file at
+ * the destination. Best-effort: returns false when the move fails.
+ */
+async function moveIntoHolding(file: File, targetDir: Directory): Promise<boolean> {
+  try {
+    targetDir.create({ intermediates: true, idempotent: true });
+    let dest = new File(targetDir, file.name);
+    for (let n = 1; dest.exists && n < 1000; n += 1) {
+      dest = new File(targetDir, `${file.name}.held-${n}`);
+    }
+    if (dest.exists) return false;
+    await file.move(dest);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -1070,41 +1167,54 @@ export interface QuarantineReport {
  */
 export async function quarantineOrphanedStoredFiles(
   records: readonly LibraryFile[],
+  opts?: { isBusy?: () => boolean },
 ): Promise<QuarantineReport> {
-  const referenced = new Set<string>();
-  for (const record of records) referenced.add(storedNameOf(record));
   const moved: string[] = [];
   const failed: string[] = [];
-  const targetDir = holdingDir();
+  if (!beginLibraryFileOperation()) return { moved, failed: ['migration-in-progress'] };
   try {
-    targetDir.create({ intermediates: true, idempotent: true });
-  } catch {
-    return { moved, failed: ['holding'] };
-  }
-  for (const dir of [libraryDir(), trashDir()]) {
-    let items: Array<File | Directory>;
+    const referenced = new Set<string>();
+    for (const record of records) referenced.add(storedNameOf(record));
+    const targetDir = holdingDir();
     try {
-      items = dir.list();
+      targetDir.create({ intermediates: true, idempotent: true });
     } catch {
-      failed.push(dir.name);
-      continue;
+      return { moved, failed: ['holding'] };
     }
-    for (const item of items) {
-      if (!(item instanceof File) || referenced.has(item.name)) continue;
-      const dest = new File(targetDir, item.name);
+    for (const dir of [libraryDir(), trashDir()]) {
+      let items: Array<File | Directory>;
       try {
-        if (dest.exists) {
-          failed.push(item.name);
-          continue;
-        }
-        await item.move(dest);
-        moved.push(item.name);
+        items = dir.list();
       } catch {
-        failed.push(item.name);
+        failed.push(dir.name);
+        continue;
+      }
+      for (const item of items) {
+        if (!(item instanceof File) || referenced.has(item.name)) continue;
+        // Re-check caller activity before every yielded move so an
+        // import or file operation that started mid-quarantine stops
+        // the pass immediately instead of having its files moved.
+        if (opts?.isBusy?.()) {
+          failed.push(item.name);
+          return { moved, failed };
+        }
+        const dest = new File(targetDir, item.name);
+        try {
+          if (dest.exists) {
+            failed.push(item.name);
+            continue;
+          }
+          await item.move(dest);
+          moved.push(item.name);
+        } catch {
+          failed.push(item.name);
+        }
       }
     }
+    return { moved, failed };
+  } finally {
+    endLibraryFileOperation();
   }
-  return { moved, failed };
 }
 
 /** The stored File for a record (current library root). */
@@ -1363,6 +1473,19 @@ function rangeReaderForSize(file: File, readerSize: number): BackupRangeReader {
         () => undefined,
       );
       return run;
+    },
+    close(): void {
+      const closeHandle = (): void => {
+        if (handle) {
+          try {
+            handle.close();
+          } catch {
+            // Closing is best-effort.
+          }
+          handle = null;
+        }
+      };
+      chain = chain.then(closeHandle, closeHandle);
     },
   };
 }
