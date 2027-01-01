@@ -45,14 +45,28 @@ export const CATALOG_KEY = 'darspack.catalog.v1';
 export const CATALOG_BACKUP_KEY = 'darspack.catalog.v1.backup';
 export const CATALOG_CORRUPT_KEY = 'darspack.catalog.v1.corrupt';
 export const CATALOG_BACKUP_CORRUPT_KEY = 'darspack.catalog.v1.backup.corrupt';
+export const CATALOG_DIVERGENT_KEY = 'darspack.catalog.v1.divergent';
+export const CATALOG_BACKUP_DIVERGENT_KEY = 'darspack.catalog.v1.backup.divergent';
+export const CATALOG_REPAIRED_KEY = 'darspack.catalog.v1.repaired';
+export const CATALOG_BACKUP_REPAIRED_KEY = 'darspack.catalog.v1.backup.repaired';
 
 /**
- * Hard ceiling for one stored catalog payload. Payloads in either
- * slot above this size are treated as corrupt on load and refused
- * on save, so a damaged or runaway value can neither be parsed as
- * the library nor amplified into both slots.
+ * Hard ceiling for one stored catalog payload on load. Payloads in
+ * either slot above this size are treated as corrupt on load, so a
+ * damaged or runaway value cannot be parsed as the library.
  */
 export const MAX_CATALOG_PAYLOAD_CHARS = 4 * 1024 * 1024;
+
+/**
+ * Ceiling for a payload this build writes. Android AsyncStorage
+ * reads rows through a SQLite CursorWindow of roughly 2 MB per row;
+ * keeping written values well below that window avoids saving a
+ * catalog that later fails to read on the device.
+ */
+export const MAX_CATALOG_WRITE_CHARS = 1_500_000;
+
+/** Maximum archived quarantine copies kept per slot key. */
+export const MAX_QUARANTINE_ARCHIVES = 8;
 
 /** No stored value in either slot: a legitimately empty library. */
 export type CatalogLoadStatus = 'ok' | 'missing' | 'corrupt' | 'read-failed';
@@ -84,6 +98,17 @@ export interface LoadedCatalog {
    * treating any stored file as unreferenced.
    */
   slotsDisagree: boolean;
+  /**
+   * Present only when `slotsDisagree`: true when the non-loaded
+   * slot's raw text was preserved under a quarantine key before any
+   * later save may overwrite it.
+   */
+  divergentPreserved?: boolean;
+  /**
+   * Present only when `repaired`: true when the loaded slot's raw
+   * (pre-repair) text was preserved under a quarantine key.
+   */
+  repairedPreserved?: boolean;
   recoveredFromBackup: boolean;
   /** True when a corrupt slot copy was newly quarantined by this load. */
   quarantined: boolean;
@@ -273,18 +298,71 @@ function isOlder(candidate: SlotData, chosen: SlotData): boolean {
   return !candidate.checksummed && chosen.checksummed;
 }
 
+let quarantineArchiveCounter = 0;
+
 /**
- * Preserve one corrupt slot's text in its quarantine key. Returns
- * true when the text is preserved after the call (already stored
- * verbatim, or written now), false when preservation failed — in
- * which case the caller must not overwrite the corrupt slot.
- * A distinct later corruption replaces the preserved copy: the
- * newest unreadable payload is the one worth keeping.
+ * Archive the copy currently held at `corruptKey` before it is
+ * replaced, keeping a bounded list of archive keys. Throws when the
+ * archive copy cannot be written, so the caller leaves `corruptKey`
+ * untouched instead of destroying the only preserved copy.
+ */
+async function archiveExistingQuarantine(existing: string, corruptKey: string): Promise<void> {
+  quarantineArchiveCounter += 1;
+  const archiveKey = `${corruptKey}.archive.${Date.now().toString(36)}.${quarantineArchiveCounter.toString(36)}`;
+  await AsyncStorage.setItem(archiveKey, existing);
+
+  const indexKey = `${corruptKey}.archiveIndex`;
+  let keys: string[] = [];
+  try {
+    const raw = await AsyncStorage.getItem(indexKey);
+    const parsed: unknown = raw ? JSON.parse(raw) : [];
+    if (Array.isArray(parsed)) {
+      keys = parsed.filter((item): item is string => typeof item === 'string');
+    }
+  } catch {
+    keys = [];
+  }
+  const nextKeys = [...keys.filter((key) => key !== archiveKey), archiveKey];
+  const overflow = nextKeys.slice(0, Math.max(0, nextKeys.length - MAX_QUARANTINE_ARCHIVES));
+  const keptKeys = nextKeys.slice(Math.max(0, nextKeys.length - MAX_QUARANTINE_ARCHIVES));
+  try {
+    await AsyncStorage.setItem(indexKey, JSON.stringify(keptKeys));
+    for (const staleKey of overflow) {
+      try {
+        await AsyncStorage.removeItem(staleKey);
+      } catch {
+        // Pruning stale archives is best-effort.
+      }
+    }
+  } catch {
+    // The archive key itself is written; index failure must not drop it.
+  }
+}
+
+/**
+ * Preserve a raw slot text in its quarantine key. Returns 'written'
+ * when stored now, 'already' when the identical text was already
+ * stored, and 'failed' when preservation failed — in which case the
+ * caller must not overwrite the source slot.
+ *
+ * The latest text lives at `corruptKey` (so existing readers and
+ * failure handling for that key keep working), and whenever a
+ * different copy already occupies `corruptKey` that previous copy
+ * is archived first under a timestamped archive key. A distinct
+ * later corruption or divergence therefore never destroys an
+ * earlier preserved payload.
  */
 async function quarantineSlot(text: string, corruptKey: string): Promise<'written' | 'already' | 'failed'> {
   try {
     const existing = await AsyncStorage.getItem(corruptKey);
     if (existing === text) return 'already';
+    if (existing !== null && existing !== '') {
+      try {
+        await archiveExistingQuarantine(existing, corruptKey);
+      } catch {
+        return 'failed';
+      }
+    }
     await AsyncStorage.setItem(corruptKey, text);
     return 'written';
   } catch {
@@ -317,6 +395,7 @@ export function clearCatalogWriteProtection(): void {
   protectedBackup = false;
   newerCopyBlocked = false;
   newerCopyError = null;
+  sessionLoaded = false;
 }
 
 export async function loadCatalogDetailed(): Promise<LoadedCatalog> {
@@ -378,6 +457,34 @@ export async function loadCatalogDetailed(): Promise<LoadedCatalog> {
     quarantined = quarantined || outcome === 'written';
   }
 
+  // A repaired load is about to hold a different record set in
+  // memory than the winning slot on disk; preserve that slot's raw
+  // pre-repair JSON so a later save cannot erase the only original.
+  let repairedPreserved = true;
+  if (chosen?.repaired && chosen.read.text) {
+    const outcome = await quarantineSlot(
+      chosen.read.text,
+      chosen === primary ? CATALOG_REPAIRED_KEY : CATALOG_BACKUP_REPAIRED_KEY,
+    );
+    repairedPreserved = outcome !== 'failed';
+    quarantined = quarantined || outcome === 'written';
+  }
+
+  // Equal-generation divergent copies: preserve the slot whose copy
+  // is not loaded so its unique records survive later saves.
+  let divergentPreserved = true;
+  if (slotsDisagree) {
+    const losing = source === 'primary' ? backup : primary;
+    if (losing.read.text) {
+      const outcome = await quarantineSlot(
+        losing.read.text,
+        losing === primary ? CATALOG_DIVERGENT_KEY : CATALOG_BACKUP_DIVERGENT_KEY,
+      );
+      divergentPreserved = outcome !== 'failed';
+      quarantined = quarantined || outcome === 'written';
+    }
+  }
+
   // Refill the losing slot from the winning copy when that slot was
   // read successfully, is known to be missing, corrupt (and safely
   // quarantined) or older, and is not an equal-trust divergent
@@ -418,8 +525,12 @@ export async function loadCatalogDetailed(): Promise<LoadedCatalog> {
     backup.valid ? backup.generation ?? 0 : 0,
   );
   lastIssuedGeneration = Math.max(lastIssuedGeneration, trustedGeneration);
-  newerCopyBlocked = false;
-  newerCopyError = null;
+  newerCopyBlocked = !repairedPreserved || !divergentPreserved;
+  newerCopyError = !repairedPreserved
+    ? 'The pre-repair catalog copy could not be preserved; refusing to overwrite it.'
+    : !divergentPreserved
+      ? 'The divergent catalog slot could not be preserved; refusing to overwrite it.'
+      : null;
 
   return {
     catalog: chosen ? chosen.catalog : emptyCatalog(),
@@ -428,6 +539,8 @@ export async function loadCatalogDetailed(): Promise<LoadedCatalog> {
     backupCorrupt: backup.corrupt,
     repaired: chosen ? chosen.repaired : primary.repaired || backup.repaired,
     slotsDisagree,
+    ...(slotsDisagree ? { divergentPreserved } : {}),
+    ...(chosen?.repaired ? { repairedPreserved } : {}),
     recoveredFromBackup: source === 'backup',
     quarantined,
     primaryPreserved,
@@ -602,7 +715,7 @@ async function saveCatalogAttempt(catalog: Catalog): Promise<SaveAttempt> {
 
   const generation = nextGeneration(baseMax);
   const text = encodeCatalogPayload(catalog, generation);
-  if (text.length > MAX_CATALOG_PAYLOAD_CHARS) {
+  if (text.length > MAX_CATALOG_WRITE_CHARS) {
     noteError(new Error('catalog payload exceeds the size limit'));
     return {
       result: { ok: false, generation, primaryWritten: false, backupWritten: false, error: errorMessage(firstError) },

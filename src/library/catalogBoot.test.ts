@@ -3,6 +3,7 @@ import type { LoadedCatalog } from './catalogStorage';
 import {
   decideBlockerRestoreOutcome,
   evaluateCatalogLoad,
+  isIncompleteCatalogHoldReason,
   nextIdFloorFromStoredNames,
   parseSweepHold,
 } from './catalogBoot';
@@ -204,5 +205,44 @@ describe('nextIdFloorFromStoredNames', () => {
   it('floors past numeric stored-name prefixes and referenced ids', () => {
     expect(nextIdFloorFromStoredNames(['3-a.pdf', '17-b.docx', 'notes.txt'], [9])).toBe(18);
     expect(nextIdFloorFromStoredNames([], [])).toBe(1);
+  });
+});
+
+describe('isIncompleteCatalogHoldReason and unpreserved copies', () => {
+  it('marks catalog-uncertainty holds as incomplete-catalog reasons', () => {
+    expect(isIncompleteCatalogHoldReason('slots-disagree')).toBe(true);
+    expect(isIncompleteCatalogHoldReason('repaired-load')).toBe(true);
+    expect(isIncompleteCatalogHoldReason('corrupt-load')).toBe(true);
+    expect(isIncompleteCatalogHoldReason('unknown')).toBe(true);
+    expect(isIncompleteCatalogHoldReason('fresh-start')).toBe(false);
+    expect(isIncompleteCatalogHoldReason('blocker-restore')).toBe(false);
+    expect(isIncompleteCatalogHoldReason(null)).toBe(false);
+  });
+
+  it('blocks when a divergent or pre-repair slot could not be preserved', () => {
+    const baseInput = {
+      persistedHold: false,
+      missingHasLeftovers: false,
+      rootReliable: true,
+      chatRefsReliable: true,
+    };
+    expect(
+      evaluateCatalogLoad({
+        ...baseInput,
+        loaded: loaded({ slotsDisagree: true, divergentPreserved: false }),
+      }).blocked,
+    ).toBe(true);
+    expect(
+      evaluateCatalogLoad({
+        ...baseInput,
+        loaded: loaded({ repaired: true, repairedPreserved: false }),
+      }).blocked,
+    ).toBe(true);
+    expect(
+      evaluateCatalogLoad({
+        ...baseInput,
+        loaded: loaded({ slotsDisagree: true, divergentPreserved: true }),
+      }).blocked,
+    ).toBe(false);
   });
 });
