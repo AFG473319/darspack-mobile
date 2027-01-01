@@ -11,6 +11,7 @@
  * whether the value was actually stored.
  */
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import { serializeStorageWrite } from '../core/storageQueue';
 import { cleanSingleLineField, type AiAccessTier, type AiProviderId, type AiSettings } from './types';
 
 export const AI_PROVIDER_KEY = 'darspack.aiProvider';
@@ -116,14 +117,16 @@ export async function loadAiSettings(): Promise<AiSettings> {
   return (await loadAiSettingsDetailed()).settings;
 }
 
-async function setOrRemove(key: string, value: string | null): Promise<boolean> {
-  try {
-    if (value) await AsyncStorage.setItem(key, value);
-    else await AsyncStorage.removeItem(key);
-    return true;
-  } catch {
-    return false;
-  }
+function setOrRemove(key: string, value: string | null): Promise<boolean> {
+  return serializeStorageWrite(key, async () => {
+    try {
+      if (value) await AsyncStorage.setItem(key, value);
+      else await AsyncStorage.removeItem(key);
+      return true;
+    } catch {
+      return false;
+    }
+  });
 }
 
 export function saveAiProvider(provider: AiProviderId): Promise<boolean> {

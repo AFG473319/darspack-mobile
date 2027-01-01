@@ -48,6 +48,7 @@ import {
   deleteAiChat,
   loadAiChats,
   loadAiChatsDetailed,
+  preserveRawChatSnapshot,
   parseAiChats,
   saveAiChat,
   saveAiChats,
@@ -886,5 +887,75 @@ describe('serialized writes', () => {
     await expect(saveAiChat(makeChat({ id: 'c1' }))).resolves.toBe(false);
     failOn('removeItem', chatKey('c1'));
     await expect(deleteAiChat('c1')).resolves.toBe(false);
+  });
+});
+
+describe('chat hardening for interrupted deletes, oversized saves and repair snapshots', () => {
+  it('treats an index id with a missing chat key as a stale index entry and repairs the index', async () => {
+    seedEntry(makeChat({ id: 'c1' }));
+    seedIndex([
+      { id: 'c1', updatedAt: 2 },
+      { id: 'gone', updatedAt: 1 },
+    ]);
+    const result = await loadAiChatsDetailed();
+    expect(result.status).toBe('ok');
+    expect(result.chats.map((c) => c.id)).toEqual(['c1']);
+    const index = JSON.parse(mockStore.get(INDEX_KEY) as string) as { entries: Array<{ id: string }> };
+    expect(index.entries.map((e) => e.id)).toEqual(['c1']);
+  });
+
+  it('quarantines an unreadable per-chat entry so later bulk saves cannot erase it silently', async () => {
+    seedEntry(makeChat({ id: 'c1' }));
+    mockStore.set(chatKey('broken'), '{not valid json');
+    seedIndex([
+      { id: 'c1', updatedAt: 2 },
+      { id: 'broken', updatedAt: 1 },
+    ]);
+    const result = await loadAiChatsDetailed();
+    expect(result.status).toBe('corrupt');
+    expect(mockStore.get(CORRUPT_KEY)).toBe('{not valid json');
+  });
+
+  it('preserves pre-trim raw history in quarantine when a stored chat exceeds the message cap', async () => {
+    const longMessages = Array.from({ length: 405 }, (_, i) => ({
+      id: `m${i}`,
+      role: i % 2 === 0 ? 'user' : 'assistant',
+      content: `msg ${i}`,
+      ts: i,
+    }));
+    mockStore.set(
+      chatKey('c1'),
+      JSON.stringify({ ...makeChat({ id: 'c1' }), messages: longMessages }),
+    );
+    seedIndex([{ id: 'c1', updatedAt: 2 }]);
+    const result = await loadAiChatsDetailed();
+    expect(result.status).toBe('ok');
+    expect(result.chats[0]?.messages).toHaveLength(400);
+    expect(mockStore.get('darspack.aiChats.repaired.v2')).toContain('msg 0');
+  });
+
+  it('refuses to save a single chat above the payload size ceiling', async () => {
+    const huge = makeChat({
+      id: 'huge',
+      messages: [{ id: 'm1', role: 'user', content: 'x'.repeat(1_100_000), ts: 1 }],
+    });
+    await expect(saveAiChat(huge)).resolves.toBe(false);
+    expect(mockStore.has(chatKey('huge'))).toBe(false);
+  });
+
+  it('blocks load with error status when corrupt per-chat text cannot be quarantined', async () => {
+    mockStore.set(chatKey('broken'), 'unpreservable');
+    seedIndex([{ id: 'broken', updatedAt: 1 }]);
+    failOn('setItem', CORRUPT_KEY);
+    const result = await loadAiChatsDetailed();
+    expect(result.status).toBe('error');
+    expect(mockStore.get(chatKey('broken'))).toBe('unpreservable');
+  });
+
+  it('preserveRawChatSnapshot writes a snapshot under its own key', async () => {
+    const chat = makeChat({ id: 'snap' });
+    await expect(preserveRawChatSnapshot(chat)).resolves.toBe(true);
+    expect(chatKey('snap') && mockStore.has(chatKey('snap'))).toBe(false);
+    expect([...mockStore.values()].some((v) => v.includes('"snap"'))).toBe(true);
   });
 });

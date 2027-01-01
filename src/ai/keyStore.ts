@@ -30,14 +30,32 @@ function cleanStoredKey(key: string | null): string | null {
   return INVALID_API_KEY_CHARS_RE.test(trimmed) ? null : trimmed;
 }
 
-export async function loadApiKey(provider: AiProviderId): Promise<string | null> {
+export interface ApiKeyLoadResult {
+  key: string | null;
+  /** True when the read threw rather than returning an absent value. */
+  readFailed: boolean;
+  /** False when secure storage is unavailable on this device. */
+  available: boolean;
+}
+
+/**
+ * Read a key while distinguishing a failed secure-store read from a
+ * genuinely absent key, so callers do not report a key as deleted
+ * after a transient keystore error.
+ */
+export async function loadApiKeyDetailed(provider: AiProviderId): Promise<ApiKeyLoadResult> {
   try {
-    if (!(await SecureStore.isAvailableAsync())) return null;
+    const available = await SecureStore.isAvailableAsync();
+    if (!available) return { key: null, readFailed: false, available: false };
     const value = await SecureStore.getItemAsync(KEYS[provider]);
-    return cleanStoredKey(value);
+    return { key: cleanStoredKey(value), readFailed: false, available: true };
   } catch {
-    return null;
+    return { key: null, readFailed: true, available: true };
   }
+}
+
+export async function loadApiKey(provider: AiProviderId): Promise<string | null> {
+  return (await loadApiKeyDetailed(provider)).key;
 }
 
 /**

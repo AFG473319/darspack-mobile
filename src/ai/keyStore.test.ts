@@ -9,7 +9,7 @@ const secureStore = vi.hoisted(() => ({
 
 vi.mock('expo-secure-store', () => secureStore);
 
-import { loadApiKey, saveApiKey } from './keyStore';
+import { loadApiKey, loadApiKeyDetailed, saveApiKey } from './keyStore';
 
 beforeEach(() => {
   secureStore.isAvailableAsync.mockReset().mockResolvedValue(true);
@@ -76,5 +76,26 @@ describe('loadApiKey', () => {
     await expect(loadApiKey('google')).resolves.toBeNull();
     secureStore.getItemAsync.mockResolvedValue('key\u202E');
     await expect(loadApiKey('google')).resolves.toBeNull();
+  });
+});
+
+describe('loadApiKeyDetailed', () => {
+  it('distinguishes a read failure from an absent key', async () => {
+    secureStore.getItemAsync.mockRejectedValueOnce(new Error('keystore locked'));
+    const failed = await loadApiKeyDetailed('openrouter');
+    expect(failed.readFailed).toBe(true);
+    expect(failed.key).toBeNull();
+
+    const absent = await loadApiKeyDetailed('openrouter');
+    expect(absent).toEqual({ key: null, readFailed: false, available: true });
+  });
+
+  it('reports when secure storage is unavailable', async () => {
+    secureStore.isAvailableAsync.mockResolvedValueOnce(false);
+    await expect(loadApiKeyDetailed('google')).resolves.toEqual({
+      key: null,
+      readFailed: false,
+      available: false,
+    });
   });
 });
