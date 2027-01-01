@@ -73,6 +73,7 @@ function libraryScene(extra: Partial<LibraryScreenProps> = {}): JSX.Element {
       onOpenTrash={noop}
       onOpenSettings={noop}
       onOpenPlanner={noop}
+      onOpenAiChat={noop}
       plannerBadge={urgentTaskCount(SHOT_TASKS, SHOT_TODAY_KEY)}
       onSelectFile={noop}
       onRevalidate={noop}
