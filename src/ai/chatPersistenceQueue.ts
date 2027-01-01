@@ -59,7 +59,6 @@ export function createChatPersistenceQueue(options: ChatPersistenceQueueOptions)
     if (disposed) return Promise.resolve(false);
     if (inFlight) return inFlight;
     const run = Promise.resolve().then(async (): Promise<boolean> => {
-      let okAll = true;
       for (;;) {
         if (disposed) return false;
         if (options.isBlocked?.() && (upserts.size > 0 || deletes.size > 0)) {
@@ -72,6 +71,7 @@ export function createChatPersistenceQueue(options: ChatPersistenceQueueOptions)
         const upsertItems = [...upserts.values()];
         if (deleteIds.length === 0 && upsertItems.length === 0) break;
 
+        let passFailed = false;
         for (const id of deleteIds) {
           if (!deletes.has(id)) continue;
           deletes.delete(id);
@@ -81,34 +81,44 @@ export function createChatPersistenceQueue(options: ChatPersistenceQueueOptions)
           } catch {
             ok = false;
           }
-          if (!ok) deletes.add(id);
-          if (disposed) return false;
-        }
-        for (const chat of upsertItems) {
-          const pending = upserts.get(chat.id);
-          // Only remove the exact snapshot we attempted: a newer
-          // upsert that arrived while saving stays pending.
-          if (!pending || pending !== chat) continue;
-          upserts.delete(chat.id);
-          let ok = false;
-          try {
-            ok = await options.save(chat);
-          } catch {
-            ok = false;
+          if (!ok) {
+            deletes.add(id);
+            passFailed = true;
           }
-          if (!ok) upserts.set(chat.id, chat);
           if (disposed) return false;
+          if (passFailed) break;
+        }
+        if (!passFailed) {
+          for (const chat of upsertItems) {
+            const pending = upserts.get(chat.id);
+            // Only remove the exact snapshot we attempted: a newer
+            // upsert that arrived while saving stays pending.
+            if (!pending || pending !== chat) continue;
+            upserts.delete(chat.id);
+            let ok = false;
+            try {
+              ok = await options.save(chat);
+            } catch {
+              ok = false;
+            }
+            if (!ok) {
+              upserts.set(chat.id, chat);
+              passFailed = true;
+            }
+            if (disposed) return false;
+            if (passFailed) break;
+          }
         }
 
-        if (upserts.size > 0 || deletes.size > 0) {
-          okAll = false;
+        if (passFailed) {
           scheduleRetry();
           idleNotified = false;
           options.onFailure?.();
           return false;
         }
+        // Otherwise loop immediately to drain anything that arrived
+        // while this pass was in flight.
       }
-      if (!okAll) return false;
       clearRetryTimer();
       retryIndex = 0;
       if (!idleNotified) {

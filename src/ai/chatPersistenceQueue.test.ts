@@ -29,7 +29,7 @@ describe('createChatPersistenceQueue', () => {
       remove: async () => true,
       onFailure,
       onIdle,
-      retryDelaysMs: [1000],
+      retryDelaysMs: [1000, 1000],
     });
 
     queue.upsert(chat('a'));
@@ -72,7 +72,7 @@ describe('createChatPersistenceQueue', () => {
     release();
     await vi.advanceTimersByTimeAsync(0);
     await vi.advanceTimersByTimeAsync(0);
-    expect(events).toEqual(['remove:a']);
+    expect(events).toEqual(['save:old', 'remove:a']);
     expect(queue.hasPending()).toBe(false);
     queue.dispose();
   });
