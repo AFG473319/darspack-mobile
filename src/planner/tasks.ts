@@ -320,26 +320,50 @@ export function serializeTaskStore(store: TaskStore): string {
   return JSON.stringify(store);
 }
 
-export function parseTaskStore(text: string | null | undefined): TaskStore {
-  if (!text) return { tasks: [], nextId: 1 };
+export interface ParseTaskStoreResult {
+  store: TaskStore;
+  /** True when the value is not a JSON object with a tasks array. */
+  corrupt: boolean;
+  /** True when malformed or duplicate-id task entries were skipped. */
+  repaired: boolean;
+}
+
+/** Parse a task store and report whether malformed entries were dropped. */
+export function parseTaskStoreResult(text: string | null | undefined): ParseTaskStoreResult {
+  const empty = (): TaskStore => ({ tasks: [], nextId: 1 });
+  if (!text) return { store: empty(), corrupt: false, repaired: false };
   let raw: unknown;
   try {
     raw = JSON.parse(text);
   } catch {
-    return { tasks: [], nextId: 1 };
+    return { store: empty(), corrupt: true, repaired: false };
   }
-  if (!isRecord(raw) || !Array.isArray(raw.tasks)) return { tasks: [], nextId: 1 };
+  if (!isRecord(raw) || !Array.isArray(raw.tasks)) {
+    return { store: empty(), corrupt: true, repaired: false };
+  }
 
   const seen = new Set<number>();
   const tasks: PlannerTask[] = [];
   let maxId = 0;
+  let repaired = false;
   for (const entry of raw.tasks) {
     const task = coerceTask(entry);
-    if (!task || seen.has(task.id)) continue;
+    if (!task || seen.has(task.id)) {
+      repaired = true;
+      continue;
+    }
     seen.add(task.id);
     tasks.push(task);
     if (task.id > maxId) maxId = task.id;
   }
   const storedNext = toIntOrNull(raw.nextId) ?? 1;
-  return { tasks, nextId: Math.max(storedNext, maxId + 1, 1) };
+  return {
+    store: { tasks, nextId: Math.max(storedNext, maxId + 1, 1) },
+    corrupt: false,
+    repaired,
+  };
+}
+
+export function parseTaskStore(text: string | null | undefined): TaskStore {
+  return parseTaskStoreResult(text).store;
 }

@@ -39,7 +39,11 @@
 // within one wall-clock millisecond or after the clock moves
 // backwards, without re-reading both slots on every save.
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import { storagePayloadChecksum } from '../core/storageChecksum';
+import { MAX_QUARANTINE_ARCHIVES, quarantineText } from '../core/storageQuarantine';
 import { parseCatalogRaw, type Catalog } from './catalog';
+
+export { MAX_QUARANTINE_ARCHIVES };
 
 export const CATALOG_KEY = 'darspack.catalog.v1';
 export const CATALOG_BACKUP_KEY = 'darspack.catalog.v1.backup';
@@ -64,9 +68,6 @@ export const MAX_CATALOG_PAYLOAD_CHARS = 4 * 1024 * 1024;
  * catalog that later fails to read on the device.
  */
 export const MAX_CATALOG_WRITE_CHARS = 1_500_000;
-
-/** Maximum archived quarantine copies kept per slot key. */
-export const MAX_QUARANTINE_ARCHIVES = 8;
 
 /** No stored value in either slot: a legitimately empty library. */
 export type CatalogLoadStatus = 'ok' | 'missing' | 'corrupt' | 'read-failed';
@@ -165,26 +166,7 @@ function emptyCatalog(): Catalog {
   return { files: [], nextId: 1 };
 }
 
-function fnv1a32(text: string, seed: number): number {
-  let hash = seed;
-  for (let i = 0; i < text.length; i += 1) {
-    hash ^= text.charCodeAt(i);
-    hash = Math.imul(hash, 0x01000193);
-  }
-  return hash >>> 0;
-}
-
-/**
- * Content checksum of a payload core, two independent FNV-1a
- * hashes rendered as hex. This detects accidental damage (bit
- * flips, truncation that still parses, overwritten fields) in a
- * slot; it is not a signature and does not authenticate the data.
- */
-function catalogChecksum(core: string): string {
-  const a = fnv1a32(core, 0x811c9dc5).toString(16).padStart(8, '0');
-  const b = fnv1a32(core, 0x9e3779b9).toString(16).padStart(8, '0');
-  return a + b;
-}
+const catalogChecksum = storagePayloadChecksum;
 
 function payloadCore(files: unknown, nextId: unknown, generation: number): string {
   return JSON.stringify({ files, nextId, [GENERATION_FIELD]: generation });
@@ -298,78 +280,6 @@ function isOlder(candidate: SlotData, chosen: SlotData): boolean {
   return !candidate.checksummed && chosen.checksummed;
 }
 
-let quarantineArchiveCounter = 0;
-
-/**
- * Archive the copy currently held at `corruptKey` before it is
- * replaced, keeping a bounded list of archive keys. Throws when the
- * archive copy cannot be written, so the caller leaves `corruptKey`
- * untouched instead of destroying the only preserved copy.
- */
-async function archiveExistingQuarantine(existing: string, corruptKey: string): Promise<void> {
-  quarantineArchiveCounter += 1;
-  const archiveKey = `${corruptKey}.archive.${Date.now().toString(36)}.${quarantineArchiveCounter.toString(36)}`;
-  await AsyncStorage.setItem(archiveKey, existing);
-
-  const indexKey = `${corruptKey}.archiveIndex`;
-  let keys: string[] = [];
-  try {
-    const raw = await AsyncStorage.getItem(indexKey);
-    const parsed: unknown = raw ? JSON.parse(raw) : [];
-    if (Array.isArray(parsed)) {
-      keys = parsed.filter((item): item is string => typeof item === 'string');
-    }
-  } catch {
-    keys = [];
-  }
-  const nextKeys = [...keys.filter((key) => key !== archiveKey), archiveKey];
-  const overflow = nextKeys.slice(0, Math.max(0, nextKeys.length - MAX_QUARANTINE_ARCHIVES));
-  const keptKeys = nextKeys.slice(Math.max(0, nextKeys.length - MAX_QUARANTINE_ARCHIVES));
-  try {
-    await AsyncStorage.setItem(indexKey, JSON.stringify(keptKeys));
-    for (const staleKey of overflow) {
-      try {
-        await AsyncStorage.removeItem(staleKey);
-      } catch {
-        // Pruning stale archives is best-effort.
-      }
-    }
-  } catch {
-    // The archive key itself is written; index failure must not drop it.
-  }
-}
-
-/**
- * Preserve a raw slot text in its quarantine key. Returns 'written'
- * when stored now, 'already' when the identical text was already
- * stored, and 'failed' when preservation failed — in which case the
- * caller must not overwrite the source slot.
- *
- * The latest text lives at `corruptKey` (so existing readers and
- * failure handling for that key keep working), and whenever a
- * different copy already occupies `corruptKey` that previous copy
- * is archived first under a timestamped archive key. A distinct
- * later corruption or divergence therefore never destroys an
- * earlier preserved payload.
- */
-async function quarantineSlot(text: string, corruptKey: string): Promise<'written' | 'already' | 'failed'> {
-  try {
-    const existing = await AsyncStorage.getItem(corruptKey);
-    if (existing === text) return 'already';
-    if (existing !== null && existing !== '') {
-      try {
-        await archiveExistingQuarantine(existing, corruptKey);
-      } catch {
-        return 'failed';
-      }
-    }
-    await AsyncStorage.setItem(corruptKey, text);
-    return 'written';
-  } catch {
-    return 'failed';
-  }
-}
-
 // Session load state (see the module header). `protected*` slots
 // could not be read at load, or hold corrupt contents that could
 // not be preserved; their contents are unknown or unpreserved and
@@ -446,13 +356,13 @@ export async function loadCatalogDetailed(): Promise<LoadedCatalog> {
   let backupPreserved = !backup.corrupt;
   const primaryText = primaryRead.text;
   if (primary.corrupt && primaryText) {
-    const outcome = await quarantineSlot(primaryText, CATALOG_CORRUPT_KEY);
+    const outcome = await quarantineText(primaryText, CATALOG_CORRUPT_KEY);
     primaryPreserved = outcome !== 'failed';
     quarantined = quarantined || outcome === 'written';
   }
   const backupText = backupRead.text;
   if (backup.corrupt && backupText) {
-    const outcome = await quarantineSlot(backupText, CATALOG_BACKUP_CORRUPT_KEY);
+    const outcome = await quarantineText(backupText, CATALOG_BACKUP_CORRUPT_KEY);
     backupPreserved = outcome !== 'failed';
     quarantined = quarantined || outcome === 'written';
   }
@@ -462,7 +372,7 @@ export async function loadCatalogDetailed(): Promise<LoadedCatalog> {
   // pre-repair JSON so a later save cannot erase the only original.
   let repairedPreserved = true;
   if (chosen?.repaired && chosen.read.text) {
-    const outcome = await quarantineSlot(
+    const outcome = await quarantineText(
       chosen.read.text,
       chosen === primary ? CATALOG_REPAIRED_KEY : CATALOG_BACKUP_REPAIRED_KEY,
     );
@@ -476,7 +386,7 @@ export async function loadCatalogDetailed(): Promise<LoadedCatalog> {
   if (slotsDisagree) {
     const losing = source === 'primary' ? backup : primary;
     if (losing.read.text) {
-      const outcome = await quarantineSlot(
+      const outcome = await quarantineText(
         losing.read.text,
         losing === primary ? CATALOG_DIVERGENT_KEY : CATALOG_BACKUP_DIVERGENT_KEY,
       );
@@ -625,7 +535,7 @@ async function saveCatalogAttempt(catalog: Catalog): Promise<SaveAttempt> {
       } else if (read.text) {
         const slot = decodeSlot(read);
         if (slot.corrupt) {
-          const outcome = await quarantineSlot(read.text, corruptKey);
+          const outcome = await quarantineText(read.text, corruptKey);
           if (outcome === 'failed') {
             skip.value = true;
             noteError(new Error('catalog slot is corrupt and could not be preserved'));
@@ -670,7 +580,7 @@ async function saveCatalogAttempt(catalog: Catalog): Promise<SaveAttempt> {
       }
       const slot = decodeSlot(read);
       if (slot.corrupt) {
-        const outcome = await quarantineSlot(read.text, corruptKey);
+        const outcome = await quarantineText(read.text, corruptKey);
         if (outcome === 'failed') {
           skip.value = true;
           noteError(new Error('catalog slot is corrupt and could not be preserved'));
