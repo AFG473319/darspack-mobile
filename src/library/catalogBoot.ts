@@ -93,6 +93,7 @@ export function isIncompleteCatalogHoldReason(reason: SweepHoldReason | null): b
       return true;
     case 'fresh-start':
     case 'blocker-restore':
+    default:
       return false;
   }
 }
