@@ -2635,6 +2635,7 @@ function AppShell(): JSX.Element {
   /** Re-read both catalog slots; unblocks only on a clean load. */
   const retryCatalogLoad = (): void => {
     void (async () => {
+      if (!libraryRootReliableRef.current) await reloadLibraryRootSetting();
       const detailed = await loadCatalogDetailed();
       await applyLoadedCatalog(detailed);
       if (catalogCorruptBlockedRef.current) {
@@ -3301,13 +3302,14 @@ function AppShell(): JSX.Element {
           };
           imported.push(importedRecord);
           catalogStore.appendFiles([importedRecord]);
-        } catch {
+        } catch (copyError) {
           try {
             const target = new File(libraryDir(), storedName);
             if (target.exists) target.delete();
           } catch {
             // Best-effort cleanup of the failed copy.
           }
+          if (signal?.aborted || token.cancelled) throw copyError;
         }
       }
       return imported;
