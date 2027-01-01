@@ -1346,7 +1346,8 @@ describe('copyIntoLibrary', () => {
 });
 
 describe('file safety regressions', () => {
-  const encBytes = (text: string): Uint8Array => new TextEncoder().encode(text);backups during an orphan sweep', async () => {
+  const encBytes = (text: string): Uint8Array => new TextEncoder().encode(text);
+  it('never deletes set-aside replacement backups during an orphan sweep', async () => {
     const backupUri = `${DEFAULT_LIBRARY}/1-a.txt${PARTIAL_BACKUP_MARKER}-abc-1`;
     setStored(backupUri, { bytes: encBytes('only-surviving-copy') });
     const report = await sweepOrphanedStoredFiles([]);

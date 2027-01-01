@@ -12,7 +12,7 @@
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { JSX } from 'react';
-import { ActivityIndicator, Alert, Animated, BackHandler, Easing, Keyboard, Pressable, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Alert, Animated, AppState, BackHandler, Easing, Keyboard, Pressable, StyleSheet, Text, View } from 'react-native';
 import { useFonts } from 'expo-font';
 import { StatusBar } from 'expo-status-bar';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
@@ -37,8 +37,10 @@ import {
   clearSweepHold,
   decideBlockerRestoreOutcome,
   evaluateCatalogLoad,
+  isIncompleteCatalogHoldReason,
   loadSweepHold,
   setSweepHold,
+  type SweepHoldReason,
 } from './library/catalogBoot';
 import {
   acquireLibraryOperation,
@@ -50,7 +52,7 @@ import {
 } from './library/libraryOperationLock';
 import type { Catalog } from './library/catalog';
 import { todayDateKey } from './core/jalali';
-import { loadTaskStoreDetailed, saveTaskStore } from './planner/tasksStorage';
+import { loadTaskStoreDetailed, saveTaskStore, snapshotTaskStoreRaw } from './planner/tasksStorage';
 import {
   applyTaskValues,
   normalizeTaskValues,
@@ -59,7 +61,7 @@ import {
   withTaskDone,
 } from './planner/tasks';
 import type { PlannerTask, TaskStore, TaskValues } from './planner/tasks';
-import { canonicalSubject, subjectChoices, hintTokensFor } from './library/classify';
+import { canonicalSubject, classifyLimitIssue, classifyLimitIssueMessage, subjectChoices, hintTokensFor } from './library/classify';
 import type { BulkApplyValues, ClassifyValues } from './library/classify';
 import { openBackup } from './library/backup';
 import { extensionForMime, isSupportedDirectFileMime, isSvgHead, sniffMimeType } from './ai/mimeSniff';
@@ -157,6 +159,7 @@ import {
 import { runAgentTurn, type AgentEvent } from './ai/agent';
 import {
   loadAiChatsDetailed,
+  preserveRawChatSnapshot,
   saveAiChat,
   deleteAiChat,
   autoTitle,
@@ -164,7 +167,9 @@ import {
   trimMessagesToTurnBoundary,
   MAX_MESSAGES_PER_CHAT,
 } from './ai/chatStore';
-import { loadApiKey, saveApiKey } from './ai/keyStore';
+import { loadApiKey, loadApiKeyDetailed, saveApiKey } from './ai/keyStore';
+import { createChatPersistenceQueue, type ChatPersistenceQueue } from './ai/chatPersistenceQueue';
+import { createRetryableSave, type RetryableSave } from './core/retryableSave';
 import { invalidateModelCatalog } from './ai/modelCatalog';
 import { assertNotAborted, createLibraryToolExecutor, describeToolAction, MAX_DIRECT_FILE_BYTES, type AiToolContext } from './ai/libraryTools';
 import { delimitedFileNameForModel, generateChatTitle } from './ai/providers';
@@ -200,7 +205,7 @@ import { FadeRise, SECTION_SPRING, useReducedMotion } from './ui/motion';
 import { SectionSwitch } from './ui/SectionSwitch';
 import type { HomeSection } from './ui/SectionSwitch';
 import type { SubjectFilter } from './ui/FilterSheet';
-import { ThemeProvider, useTheme } from './ui/ThemeContext';
+import { ThemeProvider, setThemeStorageErrorListener, useTheme } from './ui/ThemeContext';
 import { isLightPalette } from './ui/theme';
 import type { ThemeTokens } from './ui/theme';
 import { stylesForTheme } from './ui/styleCache';
@@ -242,8 +247,9 @@ interface AiChatBoundCallbacks {
  * import; filename-only hits stay suggestions. Subject never stores. */
 const STORE_CONFIDENCE = 0.6;
 
-const CATALOG_SAVE_ERROR = 'ذخیرهٔ فهرست کتابخانه ناموفق بود؛ تغییرات فقط در حافظهٔ این جلسه مانده است.';
-const CHAT_SAVE_ERROR = 'ذخیرهٔ گفتگوها ناموفق بود؛ تغییرات فقط در حافظهٔ این جلسه مانده است.';
+const CATALOG_SAVE_ERROR = 'ذخیرهٔ فهرست کتابخانه ناموفق بود؛ تغییرات در حافظه مانده است و به‌صورت خودکار دوباره امتحان می‌شود.';
+const CHAT_SAVE_ERROR = 'ذخیرهٔ گفتگوها ناموفق بود؛ تغییرات در صف ذخیره مانده است و دوباره امتحان می‌شود.';
+const TASK_SAVE_ERROR = 'ذخیرهٔ برنامه‌ها ناموفق بود؛ تغییرات در صف ذخیره مانده است و دوباره امتحان می‌شود.';
 const SETTINGS_SAVE_ERROR = 'ذخیرهٔ تنظیمات ناموفق بود؛ تغییر فقط در حافظهٔ این جلسه مانده است.';
 
 const MIME_EXTENSIONS: Record<string, string> = {
@@ -553,6 +559,7 @@ function AppShell(): JSX.Element {
   const catalogCorruptBlockedRef = useRef(false);
   /** Whether unreferenced stored files await an explicit user decision. */
   const [sweepHoldOpen, setSweepHoldOpen] = useState(false);
+  const AI_BACKUP_TTL_MS = 10 * 60 * 1000;
   /** False when the configured library root could not be read at load. */
   const libraryRootReliableRef = useRef(true);
   /**
@@ -564,6 +571,47 @@ function AppShell(): JSX.Element {
   const catalogSweepSafeRef = useRef(false);
   const taskPersistenceBlockedRef = useRef(false);
   const chatPersistenceBlockedRef = useRef(false);
+  const [taskPersistenceBlocked, setTaskPersistenceBlocked] = useState(false);
+  const [chatPersistenceBlocked, setChatPersistenceBlocked] = useState(false);
+  const taskMemoryEditedRef = useRef(false);
+  const chatEditedWhileBlockedRef = useRef(false);
+  const deletedChatIdsWhileBlockedRef = useRef<Set<string>>(new Set());
+  const [sweepHoldReason, setSweepHoldReason] = useState<SweepHoldReason | null>(null);
+  const sweepHoldReasonRef = useRef<SweepHoldReason | null>(null);
+  const [unsavedStoragePending, setUnsavedStoragePending] = useState(false);
+  const taskSaverRef = useRef<RetryableSave<TaskStore> | null>(null);
+  if (taskSaverRef.current === null) {
+    taskSaverRef.current = createRetryableSave<TaskStore>({
+      write: async (next) => {
+        if (taskPersistenceBlockedRef.current) return false;
+        return saveTaskStore(next);
+      },
+      onFailure: () => {
+        setUnsavedStoragePending(true);
+        if (!taskPersistenceBlockedRef.current) reportStorageError(TASK_SAVE_ERROR);
+      },
+      onRecovered: () => {
+        setStorageError((prev) => removeStorageError(prev, TASK_SAVE_ERROR));
+        setUnsavedStoragePending(false);
+      },
+    });
+  }
+  const chatQueueRef = useRef<ChatPersistenceQueue | null>(null);
+  if (chatQueueRef.current === null) {
+    chatQueueRef.current = createChatPersistenceQueue({
+      save: async (chat) => saveAiChat(chat),
+      remove: async (id) => deleteAiChat(id),
+      isBlocked: () => chatPersistenceBlockedRef.current,
+      onFailure: () => {
+        setUnsavedStoragePending(true);
+        if (!chatPersistenceBlockedRef.current) reportStorageError(CHAT_SAVE_ERROR);
+      },
+      onIdle: () => {
+        setStorageError((prev) => removeStorageError(prev, CHAT_SAVE_ERROR));
+        setUnsavedStoragePending(false);
+      },
+    });
+  }
   const pendingShareRef = useRef<PickedSource[]>([]);
   const [aiNotice, setAiNotice] = useState<{ chatId: string } | null>(null);
   const screenRef = useRef<Screen>({ name: 'home' });
@@ -606,7 +654,23 @@ function AppShell(): JSX.Element {
     prunePendingSyncPlans();
     pendingSyncRef.current.set(entry.planId, entry);
   };
-  const pendingBackupRef = useRef<Map<string, { opened: OpenBackup; chatId: string }>>(new Map());
+  const pendingBackupRef = useRef<Map<string, { opened: OpenBackup; chatId: string; expiresAt: number }>>(new Map());
+  const disposePreparedBackup = (entry: { opened: OpenBackup }): void => {
+    try {
+      entry.opened.close?.();
+    } catch {
+      // Releasing a range-reader handle is best-effort.
+    }
+  };
+  const prunePreparedBackups = (chatIdFilter?: string): void => {
+    const now = Date.now();
+    pendingBackupRef.current.forEach((entry, id) => {
+      if (entry.expiresAt <= now || (chatIdFilter !== undefined && entry.chatId === chatIdFilter)) {
+        pendingBackupRef.current.delete(id);
+        disposePreparedBackup(entry);
+      }
+    });
+  };
   const [noticeQueue, setNoticeQueue] = useState<NoticeRequest[]>([]);
   const noticeIdRef = useRef(0);
 
@@ -883,6 +947,10 @@ function AppShell(): JSX.Element {
         );
       }
     }
+    const effectiveHoldReason: SweepHoldReason | null =
+      evaluation.holdReasons[0] ?? (evaluation.holdActive ? (persistedHold?.reason ?? 'unknown') : null);
+    sweepHoldReasonRef.current = effectiveHoldReason;
+    setSweepHoldReason(effectiveHoldReason);
     catalogSweepSafeRef.current = evaluation.sweepSafe && holdPersisted;
     setCatalogRecoveredWarning(
       detailed.corrupt && detailed.recoveredFromBackup && detailed.primaryPreserved !== false,
@@ -903,8 +971,8 @@ function AppShell(): JSX.Element {
     );
   };
 
-  /** Discard unreferenced stored files by explicit user decision. */
-  const handleSweepHoldDiscard = (): void => {
+  /** Discard unreferenced stored files after explicit confirmation. */
+  const performSweepHoldDiscard = (): void => {
     void (async () => {
       if (isLibraryWorkActive()) return;
       const cleared = await clearSweepHold();
@@ -912,18 +980,38 @@ function AppShell(): JSX.Element {
         reportStorageError('برداشتن نگه‌داشت پاک‌سازی خودکار ناموفق بود؛ فایل‌ها دست‌نخورده ماندند.');
         return;
       }
+      sweepHoldReasonRef.current = null;
+      setSweepHoldReason(null);
       catalogSweepSafeRef.current = true;
       setSweepHoldOpen(false);
       sweepOrphansIfIdle();
     })();
   };
 
+  /** Discard unreferenced files; incomplete-catalog holds always ask again first. */
+  const handleSweepHoldDiscard = (): void => {
+    if (isIncompleteCatalogHoldReason(sweepHoldReasonRef.current)) {
+      Alert.alert(
+        'فهرست کتابخانه کامل نیست',
+        'فایل‌هایی که سابقه‌شان فقط در کپی خوانا‌نشده یا متفاوت فهرست است ممکن است در فهرست فعلی دیده نشوند. حذف دائمی می‌تواند این فایل‌ها را برای همیشه پاک کند؛ «بردن به پوشهٔ نگه‌داری» آن‌ها را حذف نمی‌کند.',
+        [
+          { text: 'انصراف', style: 'cancel' },
+          { text: 'حذف دائمی فایل‌ها', style: 'destructive', onPress: performSweepHoldDiscard },
+        ],
+      );
+      return;
+    }
+    performSweepHoldDiscard();
+  };
+
   /** Move unreferenced stored files to the holding folder by explicit user decision. */
   const handleSweepHoldQuarantine = (): void => {
     void (async () => {
       if (isLibraryWorkActive()) return;
-      const report = await quarantineOrphanedStoredFiles(catalogStore.getSnapshot().files);
-      if (report.failed.length > 0) {
+      const report = await quarantineOrphanedStoredFiles(catalogStore.getSnapshot().files, {
+        isBusy: isLibraryWorkActive,
+      });
+      if (report.failed.length > 0 || isLibraryWorkActive()) {
         reportStorageError(
           `همهٔ فایل‌های اضافی جابه‌جا نشدند؛ نگه‌داشت پاک‌سازی خودکار همچنان فعال است.\n\n${report.failed.slice(0, 5).join('\n')}`,
         );
@@ -934,6 +1022,8 @@ function AppShell(): JSX.Element {
         reportStorageError('برداشتن نگه‌داشت پاک‌سازی خودکار ناموفق بود.');
         return;
       }
+      sweepHoldReasonRef.current = null;
+      setSweepHoldReason(null);
       catalogSweepSafeRef.current = true;
       setSweepHoldOpen(false);
       if (report.moved.length > 0) {
@@ -945,6 +1035,51 @@ function AppShell(): JSX.Element {
       sweepOrphansIfIdle();
     })();
   };
+
+  const reloadLibraryRootSetting = async (): Promise<boolean> => {
+    const loadedSettings = await loadAppSettingsDetailed();
+    if (libraryUriReadFailed(loadedSettings)) {
+      libraryRootReliableRef.current = false;
+      return false;
+    }
+    const uri = loadedSettings.settings.libraryUri;
+    updateLibraryUri(uri);
+    setLibraryRoot(uri);
+    libraryRootReliableRef.current = true;
+    return true;
+  };
+
+  // Flush and retry pending persistence on app backgrounding, activation and a
+  // periodic tick, so changes never depend solely on a future UI edit.
+  useEffect(() => {
+    setThemeStorageErrorListener(() => reportStorageError(SETTINGS_SAVE_ERROR));
+    const retryPendingWrites = (): void => {
+      void catalogStore.retryPendingSave();
+      void taskSaverRef.current?.retryNow();
+      void chatQueueRef.current?.flushNow();
+    };
+    const subscription = AppState.addEventListener('change', (state) => {
+      if (state === 'active' || state === 'background' || state === 'inactive') {
+        retryPendingWrites();
+      }
+    });
+    const timer = setInterval(() => {
+      prunePreparedBackups();
+      const pending =
+        catalogStore.isSavePending() ||
+        Boolean(taskSaverRef.current?.hasUnsaved()) ||
+        Boolean(chatQueueRef.current?.hasPending());
+      setUnsavedStoragePending(pending);
+      if (catalogStore.isSavePending()) void catalogStore.retryPendingSave();
+      if (taskSaverRef.current?.hasUnsaved()) void taskSaverRef.current.flush();
+      if (chatQueueRef.current?.hasPending()) void chatQueueRef.current.flush();
+    }, 10_000);
+    return () => {
+      subscription.remove();
+      clearInterval(timer);
+      setThemeStorageErrorListener(null);
+    };
+  }, [catalogStore]);
 
   /** A cancellation token that fires when the given signal aborts. */
   const tokenFromSignal = (signal?: AbortSignal): { cancelled: boolean } => {
@@ -964,13 +1099,95 @@ function AppShell(): JSX.Element {
     });
   };
 
-  const persistTasks = (next: TaskStore): void => {
+  const persistTasks = (next: TaskStore): boolean => {
     taskStoreRef.current = next;
     setTaskStore(next);
-    if (taskPersistenceBlockedRef.current) return;
-    void saveTaskStore(next).then((ok) => {
-      if (!ok) reportStorageError('ذخیرهٔ برنامه‌ها ناموفق بود؛ تغییرات فقط در حافظهٔ این جلسه مانده است.');
-    });
+    taskSaverRef.current?.submit(next);
+    if (taskPersistenceBlockedRef.current) return false;
+    taskMemoryEditedRef.current = true;
+    return true;
+  };
+
+  /** Retry reading and persistence for a blocked task store. */
+  const recoverTaskPersistence = async (forceCurrent: boolean): Promise<boolean> => {
+    const loaded = await loadTaskStoreDetailed();
+    if (!forceCurrent && loaded.status !== 'ok' && loaded.status !== 'missing') {
+      return false;
+    }
+    const snapshotted = await snapshotTaskStoreRaw('darspack.tasks.v1.beforeRecovery');
+    if (!snapshotted) return false;
+    if (!forceCurrent && !taskMemoryEditedRef.current) {
+      taskStoreRef.current = loaded.store;
+      setTaskStore(loaded.store);
+    }
+    taskPersistenceBlockedRef.current = false;
+    setTaskPersistenceBlocked(false);
+    taskMemoryEditedRef.current = false;
+    taskSaverRef.current?.submit(taskStoreRef.current);
+    return (await taskSaverRef.current?.flush()) ?? true;
+  };
+
+  const handleRetryTaskPersistence = (): void => {
+    void (async () => {
+      if (await recoverTaskPersistence(false)) {
+        setStorageError((prev) => removeStorageError(prev, TASK_SAVE_ERROR));
+        Alert.alert('برنامه‌ها', 'خواندن و ذخیره‌سازی برنامه‌ها دوباره فعال شد.');
+        return;
+      }
+      Alert.alert(
+        'برنامه‌ها هنوز خوانده نشدند',
+        'فهرست ذخیره‌شدهٔ برنامه‌ها همچنان خوانا نیست و رونویسی نشد. می‌توانید بعداً دوباره تلاش کنید، یا اگر متن‌های خام خراب در قرنطینه نگه‌داری شده‌اند فهرست فعلی حافظه را جایگزین کنید.',
+        [
+          { text: 'باقی ماندن مسدود', style: 'cancel' },
+          {
+            text: 'جایگزینی با فهرست فعلی',
+            style: 'destructive',
+            onPress: () => {
+              void recoverTaskPersistence(true).then((ok) => {
+                if (!ok) reportStorageError(TASK_SAVE_ERROR);
+                else Alert.alert('برنامه‌ها', 'فهرست فعلی روی حافظه ذخیره شد.');
+              });
+            },
+          },
+        ],
+      );
+    })();
+  };
+
+  const handleRetryChatPersistence = (): void => {
+    void (async () => {
+      if (!chatPersistenceBlockedRef.current) return;
+      const loaded = await loadAiChatsDetailed();
+      if (loaded.status === 'error') {
+        Alert.alert('گفتگوها', 'خواندن فهرست گفتگوها همچنان ناموفق است؛ هیچ چیزی روی داده‌های قبلی نوشته نشد.');
+        return;
+      }
+      const byId = new Map<string, AiChat>();
+      for (const chat of loaded.chats) {
+        if (!deletedChatIdsWhileBlockedRef.current.has(chat.id)) byId.set(chat.id, chat);
+      }
+      for (const local of aiChatsRef.current) {
+        const stored = byId.get(local.id);
+        if (!stored || local.updatedAt >= stored.updatedAt || chatEditedWhileBlockedRef.current) {
+          byId.set(local.id, local);
+        }
+      }
+      const merged = [...byId.values()].sort((a, b) => b.updatedAt - a.updatedAt);
+      aiChatsRef.current = merged;
+      setAiChats(merged);
+      chatPersistenceBlockedRef.current = false;
+      setChatPersistenceBlocked(false);
+      chatEditedWhileBlockedRef.current = false;
+      deletedChatIdsWhileBlockedRef.current.clear();
+      for (const chat of merged) chatQueueRef.current?.upsert(chat);
+      const ok = (await chatQueueRef.current?.flushNow()) ?? false;
+      if (ok) setStorageError((prev) => removeStorageError(prev, CHAT_SAVE_ERROR));
+      else reportStorageError(CHAT_SAVE_ERROR);
+      Alert.alert(
+        'گفتگوها',
+        ok ? 'خواندن و ذخیره‌سازی گفتگوها دوباره فعال شد.' : 'فهرست خوانده شد اما نوشتن روی حافظه هنوز ناموفق است؛ تلاش خودکار ادامه دارد.',
+      );
+    })();
   };
 
   // ----- load -----
@@ -983,8 +1200,8 @@ function AppShell(): JSX.Element {
       loadTaskStoreDetailed(),
       loadAiSettingsDetailed(),
       loadAiChatsDetailed(),
-      loadApiKey('openrouter'),
-      loadApiKey('google'),
+      loadApiKeyDetailed('openrouter'),
+      loadApiKeyDetailed('google'),
     ])
       .then(
         async ([
@@ -994,8 +1211,8 @@ function AppShell(): JSX.Element {
           taskLoad,
           aiSettingsLoad,
           aiChatsLoad,
-          openRouterKey,
-          googleKey,
+          openRouterKeyLoad,
+          googleKeyLoad,
         ]) => {
           if (cancelled) return;
           const settings = appSettings.settings;
@@ -1011,7 +1228,7 @@ function AppShell(): JSX.Element {
           taskStoreRef.current = taskLoad.store;
           setTaskStore(taskLoad.store);
           setAiSettings(aiSettingsLoad.settings);
-          setAiKeyPresent({ openrouter: Boolean(openRouterKey), google: Boolean(googleKey) });
+          setAiKeyPresent({ openrouter: Boolean(openRouterKeyLoad.key), google: Boolean(googleKeyLoad.key) });
 
           const bootProblems: string[] = [];
           if (appSettings.readFailed) {
@@ -1030,12 +1247,21 @@ function AppShell(): JSX.Element {
           }
           if (taskLoad.status === 'read-failed' || taskLoad.status === 'corrupt') {
             taskPersistenceBlockedRef.current = true;
+            setTaskPersistenceBlocked(true);
             bootProblems.push(
-              'برنامه‌های ذخیره‌شده خوانا نبودند؛ ذخیره‌سازی برنامه‌ها در این جلسه متوقف است تا داده‌های قبلی رونویسی نشوند.',
+              'برنامه‌های ذخیره‌شده خوانا نبودند؛ تغییرات جدید برنامه‌ها در حافظه نگه‌داری می‌شوند و با دکمهٔ «بازیابی برنامه‌ها» می‌توانید دوباره تلاش کنید.',
             );
+          } else if (taskLoad.recoveredFromBackup || taskLoad.repaired) {
+            bootProblems.push(
+              'فهرست برنامه‌ها از یک کپی سالم بازیابی یا اصلاح شد؛ نسخهٔ خوانا‌نشده یا خام قبلی در قرنطینه نگه‌داری شد.',
+            );
+          }
+          if (openRouterKeyLoad.readFailed || googleKeyLoad.readFailed) {
+            bootProblems.push('خواندن کلید دستیار از حافظهٔ امن ناموفق بود؛ کلید ممکن است همچنان ذخیره شده باشد.');
           }
           if (aiChatsLoad.status === 'error') {
             chatPersistenceBlockedRef.current = true;
+            setChatPersistenceBlocked(true);
             bootProblems.push(
               'گفتگوهای ذخیره‌شده خوانده نشدند؛ ذخیره‌سازی گفتگوها در این جلسه متوقف است تا داده‌های قبلی رونویسی نشوند.',
             );
@@ -1076,8 +1302,12 @@ function AppShell(): JSX.Element {
           if (aiChatsLoad.status !== 'error') {
             settledChats.forEach((chat, index) => {
               if (chat === chats[index]) return;
-              void saveAiChat(chat).then((ok) => {
-                if (!ok) reportStorageError(CHAT_SAVE_ERROR);
+              void preserveRawChatSnapshot(chat).then((preserved) => {
+                if (!preserved) {
+                  reportStorageError('نسخهٔ پیش از اصلاح یک گفتگو نگه‌داری نشد؛ جایگزینی خودکار انجام نشد.');
+                  return;
+                }
+                saveChatToStore(chat);
               });
             });
           }
@@ -1103,6 +1333,8 @@ function AppShell(): JSX.Element {
         void setSweepHold('unknown');
         taskPersistenceBlockedRef.current = true;
         chatPersistenceBlockedRef.current = true;
+        setTaskPersistenceBlocked(true);
+        setChatPersistenceBlocked(true);
       })
       .finally(() => {
         if (!cancelled) setLoaded(true);
@@ -1656,7 +1888,19 @@ function AppShell(): JSX.Element {
     }
   };
 
+  const rejectOverLimitDrafts = (drafts: Iterable<ClassifyValues>): boolean => {
+    for (const draft of drafts) {
+      const issue = classifyLimitIssue(draft);
+      if (issue) {
+        Alert.alert('ذخیره نشد', classifyLimitIssueMessage(issue));
+        return true;
+      }
+    }
+    return false;
+  };
+
   const handleSaveImport = (drafts: Map<number, ClassifyValues>): void => {
+    if (rejectOverLimitDrafts(drafts.values())) return;
     const saved: LibraryFile[] = [];
     catalogStore.mutateFiles((files) =>
       files.map((file) => {
@@ -1672,6 +1916,7 @@ function AppShell(): JSX.Element {
   };
 
   const handleSaveEdit = (id: number, draft: ClassifyValues): void => {
+    if (rejectOverLimitDrafts([draft])) return;
     const applied = catalogStore.updateFile(id, (file) => applyDraft(file, draft));
     if (!applied) {
       // The file is gone (deleted while the form was open): refuse
@@ -1878,6 +2123,7 @@ function AppShell(): JSX.Element {
   const handleBulkApplyPerFile = (
     items: Array<{ id: number; values: ClassifyValues }>,
   ): void => {
+    if (rejectOverLimitDrafts(items.map((item) => item.values))) return;
     const byId = new Map(items.map((item) => [item.id, item.values]));
     const saved: LibraryFile[] = [];
     catalogStore.mutateFiles((files) =>
@@ -2088,6 +2334,11 @@ function AppShell(): JSX.Element {
   };
 
   const handleChangeLibraryDirectory = (): void => {
+    if (!libraryRootReliableRef.current) {
+      Alert.alert('پوشهٔ کتابخانه خوانده نشد', 'مسیر پوشهٔ کتابخانهٔ فعلی قابل خواندن نیست؛ برای جلوگیری از انتقال از پوشهٔ اشتباه، انتقال متوقف شد. در حال تلاش دوباره برای خواندن تنظیمات…');
+      void reloadLibraryRootSetting();
+      return;
+    }
     if (isLibraryWorkActive()) {
       libraryBusyAlert('تغییر پوشهٔ کتابخانه');
       return;
@@ -2106,6 +2357,7 @@ function AppShell(): JSX.Element {
               const ok = await saveLibraryUri(uri);
               if (!ok) throw new Error('ذخیرهٔ پوشهٔ کتابخانه ناموفق بود.');
               updateLibraryUri(uri);
+              libraryRootReliableRef.current = true;
             },
           });
           handleRevalidate();
@@ -2123,6 +2375,11 @@ function AppShell(): JSX.Element {
   };
 
   const handleResetLibraryDirectory = (): void => {
+    if (!libraryRootReliableRef.current) {
+      Alert.alert('پوشهٔ کتابخانه خوانده نشد', 'مسیر پوشهٔ کتابخانهٔ فعلی قابل خواندن نیست؛ برای جلوگیری از انتقال از پوشهٔ اشتباه، انتقال متوقف شد. در حال تلاش دوباره برای خواندن تنظیمات…');
+      void reloadLibraryRootSetting();
+      return;
+    }
     if (isLibraryWorkActive()) {
       libraryBusyAlert('بازگشت به فضای داخلی');
       return;
@@ -2133,6 +2390,7 @@ function AppShell(): JSX.Element {
         const ok = await saveLibraryUri(null);
         if (!ok) throw new Error('ذخیرهٔ پوشهٔ کتابخانه ناموفق بود.');
         updateLibraryUri(null);
+        libraryRootReliableRef.current = true;
       },
     })
       .then(async () => {
@@ -2233,7 +2491,13 @@ function AppShell(): JSX.Element {
   const applyBackupRestore = async (
     opened: OpenBackup,
     token: { cancelled: boolean },
-  ): Promise<{ restored: number; failed: number; restoredTasks: number; cancelled: boolean }> => {
+  ): Promise<{
+    restored: number;
+    failed: number;
+    restoredTasks: number;
+    cancelled: boolean;
+    tasksPersistenceBlocked: boolean;
+  }> => {
     const entryNames = new Set(opened.entries.map((entry) => entry.name));
     const restored: LibraryFile[] = [];
     let failed = opened.missing + opened.droppedRecords + opened.droppedTasks;
@@ -2255,15 +2519,24 @@ function AppShell(): JSX.Element {
           Boolean(record.deletedAt),
           token,
         );
-        if (record.hash) {
-          const digest = await hashOf(dest);
-          if (!digest || digest.toLowerCase() !== record.hash.toLowerCase()) {
-            removeStoredCopy(storedName, Boolean(record.deletedAt));
-            failed += 1;
-            continue;
-          }
+        const expectedHash = record.hash?.trim() ? record.hash.trim().toLowerCase() : null;
+        const digest = await hashOf(dest);
+        if (
+          (expectedHash && (!digest || digest.toLowerCase() !== expectedHash)) ||
+          (!expectedHash && record.size > 0 && dest.size !== record.size)
+        ) {
+          removeStoredCopy(storedName, Boolean(record.deletedAt));
+          failed += 1;
+          continue;
         }
-        const restoredRecord = { ...record, id: newId, storedName, size: dest.size, available: true };
+        const restoredRecord = {
+          ...record,
+          id: newId,
+          storedName,
+          size: dest.size,
+          hash: expectedHash ?? (digest ? digest.toLowerCase() : null),
+          available: true,
+        };
         restored.push(restoredRecord);
         catalogStore.appendFiles([restoredRecord]);
       } catch {
@@ -2291,7 +2564,13 @@ function AppShell(): JSX.Element {
       });
     }
     sweepOrphansIfIdle();
-    return { restored: restored.length, failed, restoredTasks, cancelled };
+    return {
+      restored: restored.length,
+      failed,
+      restoredTasks,
+      cancelled,
+      tasksPersistenceBlocked: taskPersistenceBlockedRef.current,
+    };
   };
 
   const handleRestoreBackup = (): void => {
@@ -2311,29 +2590,35 @@ function AppShell(): JSX.Element {
         const token = { cancelled: false };
         operationTokenRef.current = token;
         setBusyCancellable(true);
+        let openedBackup: OpenBackup | null = null;
         try {
           const pickedFile = new File(picked.uri);
           if (pickedFile.size > 512 * 1024 * 1024) {
             throw new Error('فایل پشتیبان بزرگ‌تر از حد مجاز (۵۱۲ مگابایت) است.');
           }
           const opened = await openBackup(await openFileRangeReader(pickedFile), { token });
-          const { restored, failed, restoredTasks, cancelled } = await applyBackupRestore(opened, token);
+          openedBackup = opened;
+          const { restored, failed, restoredTasks, cancelled, tasksPersistenceBlocked } = await applyBackupRestore(opened, token);
           const taskSuffix =
             restoredTasks > 0
               ? `\n${persianDigits(String(restoredTasks))} برنامه هم بازیابی شد.`
               : '';
+          const taskBlockedNote = tasksPersistenceBlocked
+            ? '\n\nذخیرهٔ برنامه‌ها همچنان مسدود است؛ برنامه‌های بازیابی‌شده تا رفع انسداد فقط در حافظهٔ این جلسه هستند.'
+            : '';
           Alert.alert(
             'بازیابی پشتیبان',
-            cancelled
+            (cancelled
               ? `بازیابی لغو شد؛ ${persianDigits(String(restored))} فایل تا اینجا بازیابی شده است.${taskSuffix}`
               : failed > 0
                 ? `${persianDigits(String(restored))} فایل بازیابی شد؛ ${persianDigits(String(failed))} فایل ناقص یا خراب بود و جا ماند.${taskSuffix}`
-                : `${persianDigits(String(restored))} فایل با موفقیت بازیابی شد.${taskSuffix}`,
+                : `${persianDigits(String(restored))} فایل با موفقیت بازیابی شد.${taskSuffix}`) + taskBlockedNote,
           );
         } catch (e) {
           const message = e instanceof Error ? e.message : String(e);
           Alert.alert('بازیابی پشتیبان', `بازیابی ناموفق بود.\n\n${message.slice(0, 200)}`);
         } finally {
+          openedBackup?.close?.();
           releaseLibraryOperation(restoreOperation);
           if (operationTokenRef.current === token) operationTokenRef.current = null;
           setBusyCancellable(false);
@@ -2402,6 +2687,16 @@ function AppShell(): JSX.Element {
   /** Explicit fresh start: empty catalog, stored files untouched. */
   const handleFreshStartCatalog = (): void => {
     void (async () => {
+      if (!libraryRootReliableRef.current) {
+        const rootOk = await reloadLibraryRootSetting();
+        if (!rootOk) {
+          Alert.alert(
+            'پوشهٔ کتابخانه خوانده نشد',
+            'مسیر پوشهٔ کتابخانه قابل خواندن نیست؛ شروع تازه در این حالت انجام نمی‌شود تا فهرست تازه به پوشهٔ داخلی یا پوشهٔ دیگری وابسته نشود. ابتدا مسیر را بازیابی کنید.',
+          );
+          return;
+        }
+      }
       // The persisted hold is what stops the next launch from sweeping
       // the stored files this fresh catalog no longer references. Without
       // it durably stored, start nothing: an empty catalog plus leftover
@@ -2425,6 +2720,8 @@ function AppShell(): JSX.Element {
       void saveCatalog(catalogStore.getSnapshot()).catch(() => {
         reportStorageError(CATALOG_SAVE_ERROR);
       });
+      sweepHoldReasonRef.current = 'fresh-start';
+      setSweepHoldReason('fresh-start');
       setSweepHoldOpen(true);
       Alert.alert(
         'شروع تازه',
@@ -2459,14 +2756,20 @@ function AppShell(): JSX.Element {
             throw new Error('فایل پشتیبان بزرگ‌تر از حد مجاز (۵۱۲ مگابایت) است.');
           }
           const opened = await openBackup(await openFileRangeReader(pickedFile), { token });
-          const { restored, failed, restoredTasks, cancelled } = await applyBackupRestore(
-            opened,
-            token,
-          );
+          let restoreSummary;
+          try {
+            restoreSummary = await applyBackupRestore(opened, token);
+          } finally {
+            opened.close?.();
+          }
+          const { restored, failed, restoredTasks, cancelled, tasksPersistenceBlocked } = restoreSummary;
           const taskSuffix =
-            restoredTasks > 0
+            (restoredTasks > 0
               ? `\n${persianDigits(String(restoredTasks))} برنامه هم بازیابی شد.`
-              : '';
+              : '') +
+            (tasksPersistenceBlocked
+              ? '\nتوجه: ذخیرهٔ برنامه‌ها هنوز مسدود است و برنامه‌ها فقط در حافظهٔ این جلسه مانده‌اند.'
+              : '');
           // A cancelled or partially failed restore must not replace
           // the blocked catalog: both stored slots stay untouched
           // until the restore completes cleanly, or the user
@@ -2489,6 +2792,8 @@ function AppShell(): JSX.Element {
             catalogCorruptBlockedRef.current = false;
             setCatalogCorruptOpen(false);
             setCatalogRecoveredWarning(false);
+            sweepHoldReasonRef.current = 'blocker-restore';
+            setSweepHoldReason('blocker-restore');
             setSweepHoldOpen(true);
             void saveCatalog(catalogRef.current).catch(() => {
               reportStorageError(CATALOG_SAVE_ERROR);
@@ -2862,11 +3167,12 @@ function AppShell(): JSX.Element {
   // ----- AI assistant (دستیار هوشمند) -----
   /** Persist one chat; a chat that is no longer in memory is never re-saved. */
   const saveChatToStore = (chat: AiChat): void => {
-    if (chatPersistenceBlockedRef.current) return;
     if (!aiChatsRef.current.some((c) => c.id === chat.id)) return;
-    void saveAiChat(chat).then((ok) => {
-      if (!ok) reportStorageError(CHAT_SAVE_ERROR);
-    });
+    if (chatPersistenceBlockedRef.current) {
+      chatEditedWhileBlockedRef.current = true;
+      deletedChatIdsWhileBlockedRef.current.delete(chat.id);
+    }
+    chatQueueRef.current?.upsert(chat);
   };
 
   const createAiChat = (): void => {
@@ -2925,6 +3231,7 @@ function AppShell(): JSX.Element {
   const handleDeleteAiChat = (id: string): void => {
     stopAiRun(id);
     clearPendingSyncForChat(id);
+    prunePreparedBackups(id);
     aiRunsRef.current.delete(id);
     aiChatUiStateRef.current.delete(id);
     aiChatBoundRef.current.delete(id);
@@ -2935,10 +3242,11 @@ function AppShell(): JSX.Element {
     if (aiNotice?.chatId === id) setAiNotice(null);
     aiChatsRef.current = aiChatsRef.current.filter((c) => c.id !== id);
     setAiChats(aiChatsRef.current);
-    if (chatPersistenceBlockedRef.current) return;
-    void deleteAiChat(id).then((ok) => {
-      if (!ok) reportStorageError(CHAT_SAVE_ERROR);
-    });
+    if (chatPersistenceBlockedRef.current) {
+      chatEditedWhileBlockedRef.current = true;
+      deletedChatIdsWhileBlockedRef.current.add(id);
+    }
+    chatQueueRef.current?.remove(id);
   };
 
   /** Navigation-free AI import: copy + hash, records start unclassified. */
@@ -2962,6 +3270,7 @@ function AppShell(): JSX.Element {
         try {
           const dest = await copyIntoLibrary(source.uri, storedName, token);
           const hash = await hashOf(dest);
+          assertNotAborted(signal);
           // Extensionless picker names (e.g. «image:1000027361») gain
           // their real extension from the file's magic bytes, so the
           // library record carries a usable name and MIME type.
@@ -3386,15 +3695,21 @@ function AppShell(): JSX.Element {
       // Replace only this chat's earlier prepared backup; other
       // chats' prepared backups stay usable. A failed prepare above
       // created no entry, so there is nothing to clean up for them.
+      prunePreparedBackups();
       pendingBackupRef.current.forEach((entry, id) => {
-        if (entry.chatId === chatId) pendingBackupRef.current.delete(id);
+        if (entry.chatId === chatId) {
+          pendingBackupRef.current.delete(id);
+          disposePreparedBackup(entry);
+        }
       });
-      pendingBackupRef.current.set(backupId, { opened, chatId });
-      // Bound the held backups: expire the oldest entries first.
+      pendingBackupRef.current.set(backupId, { opened, chatId, expiresAt: Date.now() + AI_BACKUP_TTL_MS });
+      // Bound the held backups: close and expire the oldest entries first.
       while (pendingBackupRef.current.size > 4) {
         const oldest = pendingBackupRef.current.keys().next().value;
         if (oldest === undefined) break;
+        const evicted = pendingBackupRef.current.get(oldest);
         pendingBackupRef.current.delete(oldest);
+        if (evicted) disposePreparedBackup(evicted);
       }
       return {
         backupId,
@@ -3407,13 +3722,26 @@ function AppShell(): JSX.Element {
     },
     executeBackupRestore: async (backupId, signal) => {
       const entry = pendingBackupRef.current.get(backupId);
-      if (!entry) throw new Error('پشتیبان آماده‌شده پیدا نشد؛ prepare_backup_restore را دوباره صدا بزنید.');
-      pendingBackupRef.current.delete(backupId);
+      if (!entry || entry.expiresAt <= Date.now()) {
+        if (entry) {
+          pendingBackupRef.current.delete(backupId);
+          disposePreparedBackup(entry);
+        }
+        throw new Error('پشتیبان آماده‌شده پیدا نشد یا منقضی شده؛ prepare_backup_restore را دوباره صدا بزنید.');
+      }
       assertNotAborted(signal);
-      const result = await applyBackupRestore(entry.opened, tokenFromSignal(signal));
-      return result;
+      // Close the range-reader handle and release the prepared slot in
+      // either outcome: an aborted restore leaves partial appends that a
+      // blind retry would duplicate, so a retry always re-prepares.
+      try {
+        return await applyBackupRestore(entry.opened, tokenFromSignal(signal));
+      } finally {
+        pendingBackupRef.current.delete(backupId);
+        disposePreparedBackup(entry);
+      }
     },
     describeBackupRestore: (backupId) => {
+      prunePreparedBackups();
       const entry = pendingBackupRef.current.get(backupId);
       if (!entry) return null;
       const opened = entry.opened;
@@ -3537,6 +3865,12 @@ function AppShell(): JSX.Element {
     },
     moveLibrary: async (destination, signal) => {
       assertNotAborted(signal);
+      if (!libraryRootReliableRef.current) {
+        const rootOk = await reloadLibraryRootSetting();
+        if (!rootOk) {
+          throw new Error('مسیر پوشهٔ کتابخانهٔ فعلی خوانده نشد؛ برای جلوگیری از انتقال از پوشهٔ اشتباه، انتقال انجام نشد.');
+        }
+      }
       setLibraryBusy('در حال انتقال کتابخانه با دستیار…');
       try {
         if (destination === 'internal') {
@@ -3930,8 +4264,34 @@ function AppShell(): JSX.Element {
             </Pressable>
           </View>
         ) : null}
+        {(taskPersistenceBlocked || chatPersistenceBlocked) && !catalogCorruptOpen ? (
+          <View style={styles.sweepHoldBanner}>
+            <Text style={styles.storageBannerText}>
+              {taskPersistenceBlocked && chatPersistenceBlocked
+                ? 'ذخیرهٔ برنامه‌ها و گفتگوها به دلیل خوانا نبودن داده‌های قبلی متوقف است. تغییرات جدید تا زمان رفع انسداد در حافظهٔ این جلسه می‌مانند؛ برای خواندن دوباره تلاش کنید.'
+                : taskPersistenceBlocked
+                  ? 'ذخیرهٔ برنامه‌ها به دلیل خوانا نبودن داده‌های قبلی متوقف است. تغییرات جدید تا زمان رفع انسداد در حافظهٔ این جلسه می‌مانند.'
+                  : 'ذخیرهٔ گفتگوها به دلیل خوانا نبودن داده‌های قبلی متوقف است. تغییرات جدید تا زمان رفع انسداد در حافظهٔ این جلسه می‌مانند.'}
+            </Text>
+            {taskPersistenceBlocked ? (
+              <Pressable accessibilityRole="button" onPress={handleRetryTaskPersistence} style={styles.storageCardButton}>
+                <Text style={styles.storageCardButtonText}>بازیابی و تلاش دوبارهٔ برنامه‌ها</Text>
+              </Pressable>
+            ) : null}
+            {chatPersistenceBlocked ? (
+              <Pressable accessibilityRole="button" onPress={handleRetryChatPersistence} style={styles.storageCardButton}>
+                <Text style={styles.storageCardButtonText}>بازیابی و تلاش دوبارهٔ گفتگوها</Text>
+              </Pressable>
+            ) : null}
+          </View>
+        ) : null}
         {sweepHoldOpen && !catalogCorruptOpen ? (
           <View style={styles.sweepHoldBanner}>
+            {isIncompleteCatalogHoldReason(sweepHoldReason) ? (
+              <Text style={styles.storageBannerText}>
+                فهرست فعلی ممکن است همهٔ پرونده‌های فایل‌ها را پوشش ندهد (کپی خراب، متفاوت یا اصلاح‌شده). بردن فایل‌ها به پوشهٔ «نگه‌داری» امن است؛ حذف دائمی نیاز به تأیید جداگانه دارد.
+              </Text>
+            ) : null}
             <Text style={styles.storageBannerText}>
               فایل‌هایی روی گوشی هست که در فهرست فعلی کتابخانه سابقه ندارند و پاک‌سازی خودکارشان متوقف است. می‌توانید آن‌ها را حذف کنید، به پوشهٔ «نگه‌داری» ببرید تا بمانند، یا تصمیم را بگذارید برای بعد.
             </Text>
@@ -3961,6 +4321,20 @@ function AppShell(): JSX.Element {
         {storageError ? (
           <View style={styles.storageBanner}>
             <Text style={styles.storageBannerText}>{storageError}</Text>
+            {(catalogStore.isSavePending() || unsavedStoragePending || !libraryRootReliableRef.current) ? (
+              <Pressable
+                accessibilityRole="button"
+                onPress={() => {
+                  void catalogStore.retryPendingSave();
+                  void taskSaverRef.current?.retryNow();
+                  void chatQueueRef.current?.flushNow();
+                  if (!libraryRootReliableRef.current) void reloadLibraryRootSetting();
+                }}
+                style={styles.storageBannerClose}
+              >
+                <Text style={styles.storageCardButtonText}>تلاش دوباره</Text>
+              </Pressable>
+            ) : null}
             <Pressable
               accessibilityRole="button"
               accessibilityLabel="بستن"
