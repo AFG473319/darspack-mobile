@@ -8,7 +8,7 @@
 // order and report failures instead of throwing.
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { storagePayloadChecksum } from '../core/storageChecksum';
-import { quarantineText } from '../core/storageQuarantine';
+import { quarantineText, snapshotRawValues } from '../core/storageQuarantine';
 import { parseTaskStoreResult, serializeTaskStore, type TaskStore } from './tasks';
 
 export const TASKS_KEY = 'darspack.tasks.v1';
@@ -343,4 +343,19 @@ export function saveTaskStoreDetailed(store: TaskStore): Promise<SaveTaskStoreRe
 
 export async function saveTaskStore(store: TaskStore): Promise<boolean> {
   return (await saveTaskStoreDetailed(store)).ok;
+}
+
+/**
+ * Snapshot whatever raw bytes currently sit in the two task slots
+ * into unique archive keys before a recovery/restore replaces them.
+ * Returns false when a snapshot write failed.
+ */
+export function snapshotTaskStoreRaw(keyPrefix: string): Promise<boolean> {
+  return (async () => {
+    const [primary, backup] = await Promise.all([
+      readSlot(TASKS_KEY),
+      readSlot(TASKS_BACKUP_KEY),
+    ]);
+    return snapshotRawValues([primary.text, backup.text], keyPrefix);
+  })();
 }

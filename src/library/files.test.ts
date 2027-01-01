@@ -1346,23 +1346,23 @@ describe('copyIntoLibrary', () => {
 });
 
 describe('file safety regressions', () => {
-  it('never deletes set-aside replacement backups during an orphan sweep', async () => {
+  const encBytes = (text: string): Uint8Array => new TextEncoder().encode(text);backups during an orphan sweep', async () => {
     const backupUri = `${DEFAULT_LIBRARY}/1-a.txt${PARTIAL_BACKUP_MARKER}-abc-1`;
-    setStored(backupUri, { bytes: enc('only-surviving-copy') });
+    setStored(backupUri, { bytes: encBytes('only-surviving-copy') });
     const report = await sweepOrphanedStoredFiles([]);
     expect(report.removed).toEqual([]);
     expect(hasStored(backupUri)).toBe(true);
-    expect(storedBytes(backupUri)).toEqual(enc('only-surviving-copy'));
+    expect(storedBytes(backupUri)).toEqual(encBytes('only-surviving-copy'));
   });
 
   it('restores the destination copy on a failed move instead of deleting it first', async () => {
-    setStored(`${DEFAULT_LIBRARY}/1-a.txt`, { bytes: enc('source-bytes'), moveFails: true });
-    setStored(`${DEFAULT_TRASH}/1-a.txt`, { bytes: enc('destination-bytes') });
+    setStored(`${DEFAULT_LIBRARY}/1-a.txt`, { bytes: encBytes('source-bytes'), moveFails: true });
+    setStored(`${DEFAULT_TRASH}/1-a.txt`, { bytes: encBytes('destination-bytes') });
     await expect(moveRecordFile(makeRecord(), true)).rejects.toThrow();
     expect(hasStored(`${DEFAULT_LIBRARY}/1-a.txt`)).toBe(true);
-    expect(storedBytes(`${DEFAULT_LIBRARY}/1-a.txt`)).toEqual(enc('source-bytes'));
+    expect(storedBytes(`${DEFAULT_LIBRARY}/1-a.txt`)).toEqual(encBytes('source-bytes'));
     expect(hasStored(`${DEFAULT_TRASH}/1-a.txt`)).toBe(true);
-    expect(storedBytes(`${DEFAULT_TRASH}/1-a.txt`)).toEqual(enc('destination-bytes'));
+    expect(storedBytes(`${DEFAULT_TRASH}/1-a.txt`)).toEqual(encBytes('destination-bytes'));
     expect(isLibraryFileOperationActive()).toBe(false);
   });
 
